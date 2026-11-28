@@ -263,6 +263,7 @@ function startRender(job: RenderJob): RenderHandle {
                 voiceVolume: config.audio.dubVolume,
               }
             : null,
+          subtitleBottomY: config.subtitles.bottomY,
           subtitles: (job.subtitles ?? [])
             .filter((s) => s.end > range.start && s.start < range.end)
             .map((s) => ({

@@ -277,3 +277,33 @@ describe("Burmese subtitles in the export", () => {
     assert.ok(!buildFinalArgs(base).includes("-filter_complex"));
   });
 });
+
+describe("subtitle position", () => {
+  it("export places subtitles at the dragged height (kept inside the picture)", async () => {
+    const { buildFinalArgs } = await import("../render/renderPieces.ts");
+    const base = {
+      listPath: "/l.txt",
+      inputPath: "/in.mp4",
+      outputPath: "/o.mp4",
+      rangeStart: 0,
+      duration: 5,
+      hasAudio: false,
+      source: {
+        width: 720,
+        height: 1280,
+        frameRate: 30,
+        hasAudio: false,
+        videoBitrate: 2_000_000,
+      },
+      encoder: "mpeg4" as const,
+      subtitles: [{ path: "/s.png", start: 0, end: 2 }],
+    };
+    const graph = (bottomY?: number) => {
+      const args = buildFinalArgs({ ...base, subtitleBottomY: bottomY });
+      return args[args.indexOf("-filter_complex") + 1];
+    };
+    assert.match(graph(), /y=main_h\*0\.95-overlay_h/);
+    assert.match(graph(0.6), /y=main_h\*0\.6-overlay_h/);
+    assert.match(graph(5), /y=main_h\*0\.98-overlay_h/);
+  });
+});

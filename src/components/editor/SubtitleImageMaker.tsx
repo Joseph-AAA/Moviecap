@@ -1,14 +1,14 @@
 import {
-  useEffect,
   useImperativeHandle,
   useRef,
   useState,
   type ComponentRef,
   type Ref,
 } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { captureRef } from "react-native-view-shot";
 
+import FitSubtitleText from "@/components/editor/FitSubtitleText";
 import type { DubSegment } from "@/types/edit";
 
 /** A subtitle line drawn as a transparent PNG, for burning into the export. */
@@ -55,13 +55,13 @@ export default function SubtitleImageMaker({
   const [text, setText] = useState("");
   const drawnRef = useRef<(() => void) | null>(null);
 
-  // Resolve the waiting capture once the new text has been drawn.
-  useEffect(() => {
+  // Resolve the waiting capture once the new text is fitted and drawn.
+  const handleFitted = () => {
     const resolve = drawnRef.current;
     if (!resolve) return;
     drawnRef.current = null;
     void nextFrame().then(resolve);
-  }, [text]);
+  };
 
   useImperativeHandle(ref, () => ({
     make: async (lines, onProgress) => {
@@ -93,9 +93,12 @@ export default function SubtitleImageMaker({
     <View pointerEvents="none" style={styles.offscreen}>
       <View ref={viewRef} collapsable={false} style={styles.area}>
         {text ? (
-          <Text style={styles.subtitle} numberOfLines={4}>
-            {text}
-          </Text>
+          <FitSubtitleText
+            text={text}
+            baseSize={FONT_SIZE}
+            style={styles.subtitle}
+            onFitted={handleFitted}
+          />
         ) : null}
       </View>
     </View>

@@ -857,6 +857,14 @@ export default function EditorScreen() {
                               rect={rect}
                               visible={showSubtitles}
                               onToggle={toggleSubtitles}
+                              bottomY={editConfig?.subtitles.bottomY}
+                              onMove={(bottomY) =>
+                                editNow((base) => ({
+                                  ...base,
+                                  subtitles: { ...base.subtitles, bottomY },
+                                }))
+                              }
+                              onDraggingChange={handleDraggingChange}
                             />
                           )}
                         </>

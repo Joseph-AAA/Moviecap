@@ -171,6 +171,11 @@ export interface SubtitleSettings {
   showInPreview: boolean;
   /** Draw subtitles into the exported video. */
   burnIn: boolean;
+  /**
+   * Where ALL subtitles sit: their bottom edge as a fraction of the picture
+   * height (default 0.95). Set by dragging a subtitle on the preview.
+   */
+  bottomY?: number;
 }
 
 export interface EditConfig {

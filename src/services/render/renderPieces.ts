@@ -36,6 +36,7 @@ import type {
   ZoomDirection,
 } from "@/types/edit";
 import { buildBlurFilter } from "../timeline/blur.ts";
+import { clampSubtitleY, DEFAULT_SUBTITLE_Y } from "../dub/subtitleStyle.ts";
 
 export interface SourceInfo {
   /** Display width/height (rotation applied). */
@@ -437,6 +438,8 @@ export interface FinalArgsInput {
    * already relative to the exported range. Drawn last: above the blur.
    */
   subtitles?: { path: string; start: number; end: number }[];
+  /** Bottom edge of the subtitles as a fraction of the height (default 0.95). */
+  subtitleBottomY?: number;
 }
 
 /**
@@ -490,6 +493,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   // Subtitle images: one input each, overlaid at the bottom (5% up),
   // centred, scaled to 94% of the video width, only during their line.
   const subtitles = (input.subtitles ?? []).filter((s) => s.end > s.start);
+  const subtitleY = clampSubtitleY(input.subtitleBottomY ?? DEFAULT_SUBTITLE_Y);
   const firstSubtitleIndex = 1 + (hasAudio ? 1 : 0) + (dub ? 1 : 0);
   const subtitleInputs = subtitles.flatMap((s) => ["-i", s.path]);
   let subtitleFilter: string | null = null;
@@ -501,7 +505,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
       const next = i === subtitles.length - 1 ? "vout" : `vs${i}`;
       parts.push(
         `[${firstSubtitleIndex + i}:v]scale=${subWidth}:-1[sub${i}]`,
-        `[${current}][sub${i}]overlay=x=(main_w-overlay_w)/2:y=main_h*0.95-overlay_h:` +
+        `[${current}][sub${i}]overlay=x=(main_w-overlay_w)/2:y=main_h*${num(subtitleY)}-overlay_h:` +
           `enable='between(t,${num(s.start)},${num(s.end)})'[${next}]`,
       );
       current = next;
