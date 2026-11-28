@@ -70,6 +70,10 @@ class MoviecapFfmpegModule : Module() {
           promise.reject(e)
         } catch (e: Exception) {
           promise.reject(ProbeFailedException(e.message ?: "Probe failed."))
+        } catch (e: Throwable) {
+          // e.g. FFmpegKit's native libraries missing (x86 emulator): reject
+          // instead of crashing the whole app.
+          promise.reject(ProbeFailedException(unavailableMessage(e)))
         }
       }.start()
     }
@@ -80,6 +84,7 @@ class MoviecapFfmpegModule : Module() {
      * Resolves { sessionId, logTail } on success; rejects on failure/cancel.
      */
     AsyncFunction("execute") { jobId: String, args: List<String>, promise: Promise ->
+      try {
       FFmpegKit.executeWithArgumentsAsync(
         args.toTypedArray(),
         { session ->
@@ -110,11 +115,18 @@ class MoviecapFfmpegModule : Module() {
           )
         },
       )
+      } catch (e: Throwable) {
+        promise.reject(FfmpegFailedException(unavailableMessage(e)))
+      }
     }
 
     /** Cancel one session (or all FFmpeg work when sessionId is null). */
     Function("cancel") { sessionId: Double? ->
-      if (sessionId == null) FFmpegKit.cancel() else FFmpegKit.cancel(sessionId.toLong())
+      try {
+        if (sessionId == null) FFmpegKit.cancel() else FFmpegKit.cancel(sessionId.toLong())
+      } catch (ignored: Throwable) {
+        // Nothing running / FFmpeg not available on this device.
+      }
     }
   }
 
@@ -141,4 +153,13 @@ class MoviecapFfmpegModule : Module() {
       value.toDoubleOrNull() ?: 0.0
     }
   }
+
+  private fun unavailableMessage(e: Throwable): String =
+    if (e is UnsatisfiedLinkError || e.cause is UnsatisfiedLinkError || e is NoClassDefFoundError ||
+      (e.message ?: "").contains("FFmpegKit failed to start")
+    ) {
+      "Video processing isn't available on this device (FFmpeg can't run here, e.g. an x86 emulator). Please use the phone app."
+    } else {
+      e.message ?: "FFmpeg could not start."
+    }
 }

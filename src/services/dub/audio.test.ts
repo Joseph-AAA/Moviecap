@@ -205,3 +205,75 @@ describe("Burmese voice in the export", () => {
     assert.ok(!plain.includes("-filter_complex") && plain.includes("1:a:0"));
   });
 });
+
+describe("Burmese subtitles in the export", () => {
+  const base = {
+    listPath: "/l.txt",
+    inputPath: "/in.mp4",
+    outputPath: "/o.mp4",
+    rangeStart: 0,
+    duration: 20,
+    hasAudio: true,
+    source: {
+      width: 720,
+      height: 1280,
+      frameRate: 30,
+      hasAudio: true,
+      videoBitrate: 2_000_000,
+    },
+    encoder: "mpeg4" as const,
+  };
+  const blur = {
+    id: "b",
+    start: 0,
+    end: 30,
+    x: 0.1,
+    y: 0.8,
+    width: 0.8,
+    height: 0.1,
+    intensity: 7,
+    shape: "rectangle" as const,
+  };
+
+  it("overlays each line's image during its time, after the blur (on top)", async () => {
+    const { buildFinalArgs } = await import("../render/renderPieces.ts");
+    const args = buildFinalArgs({
+      ...base,
+      blurs: [blur],
+      dub: { path: "/v.m4a", originalVolume: 0, voiceVolume: 0.4 },
+      subtitles: [
+        { path: "/s1.png", start: 1, end: 3 },
+        { path: "/s2.png", start: 4, end: 6 },
+      ],
+    });
+    // Inputs: 0 pieces, 1 original audio, 2 voice, 3-4 subtitle images.
+    assert.equal(args[args.indexOf("/s1.png") - 1], "-i");
+    const graph = args[args.indexOf("-filter_complex") + 1];
+    assert.match(graph, /\[vblur\]/); // blur output feeds the subtitles
+    assert.match(graph, /\[3:v\]scale=676:-1\[sub0\]/);
+    assert.match(
+      graph,
+      /\[vblur\]\[sub0\]overlay=[^;]*between\(t,1,3\)[^;]*\[vs0\]/,
+    );
+    assert.match(
+      graph,
+      /\[vs0\]\[sub1\]overlay=[^;]*between\(t,4,6\)[^;]*\[vout\]/,
+    );
+    assert.ok(
+      graph.indexOf("gblur") < graph.indexOf("overlay=x=(main_w"),
+      "blur first, subtitles above",
+    );
+    assert.equal(args[args.indexOf("-map") + 1], "[vout]");
+  });
+
+  it("works without blur and leaves plain exports alone", async () => {
+    const { buildFinalArgs } = await import("../render/renderPieces.ts");
+    const args = buildFinalArgs({
+      ...base,
+      subtitles: [{ path: "/s.png", start: 0, end: 2 }],
+    });
+    const graph = args[args.indexOf("-filter_complex") + 1];
+    assert.match(graph, /^\[2:v\]scale=676:-1\[sub0\];\[0:v\]\[sub0\]overlay=/);
+    assert.ok(!buildFinalArgs(base).includes("-filter_complex"));
+  });
+});

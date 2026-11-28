@@ -22,7 +22,8 @@ import {
   type TtsApi,
 } from "@/services/dub/geminiTts";
 import { createProjectDirectory } from "@/services/videoStorage";
-import type { DubSegment, DubVoice } from "@/types/edit";
+import { voiceChanges } from "@/services/dub/lines";
+import type { DubSegment, DubVoice, DubVoiceLine } from "@/types/edit";
 
 export class VoiceCancelledError extends Error {
   constructor() {
@@ -127,34 +128,84 @@ async function speakLine(
   );
 }
 
-/** Speed a line up with FFmpeg (pitch kept) so it fits its time. */
-async function speedUp(
+/** All pieces are placed at this rate (Gemini speaks 24 kHz). */
+const TRACK_RATE = 24000;
+
+/**
+ * Make a piece ready to place: speed it up (pitch kept) when it must fit a
+ * shorter slot, and bring it to the track's sample rate.
+ */
+async function preparePiece(
   pcm: Pcm,
   speed: number,
   workDir: Directory,
   name: string,
 ): Promise<Pcm> {
   const native = MoviecapFfmpeg;
-  if (!native || speed <= 1) return pcm;
+  if (!native || (speed <= 1 && pcm.sampleRate === TRACK_RATE)) return pcm;
   const input = new File(workDir, `${name}-in.wav`);
-  const output = new File(workDir, `${name}-fast.wav`);
+  const output = new File(workDir, `${name}-out.wav`);
   await input.write(wavBytes(pcm.samples, pcm.sampleRate));
-  await native.execute(`voice-${name}`, [
+  await native.execute(`voice-${name}-${Date.now()}`, [
     "-y",
     "-i",
     toFsPath(input.uri),
-    "-filter:a",
-    `atempo=${speed}`,
+    ...(speed > 1 ? ["-filter:a", `atempo=${speed}`] : []),
     "-ac",
     "1",
     "-ar",
-    String(pcm.sampleRate),
+    String(TRACK_RATE),
     "-c:a",
     "pcm_s16le",
     toFsPath(output.uri),
   ]);
-  const fast = parseWav(await output.bytes());
-  return fast ?? pcm;
+  return parseWav(await output.bytes()) ?? pcm;
+}
+
+/** Read a saved piece (.wav). */
+async function readPiece(uri: string): Promise<Pcm | null> {
+  const file = new File(uri);
+  if (!file.exists) return null;
+  return parseWav(await file.bytes());
+}
+
+/**
+ * Voices made before line editing have no pieces: cut each line out of
+ * the old track (from its start until the next line starts).
+ */
+async function cutFromTrack(
+  trackUri: string,
+  start: number,
+  until: number,
+  workDir: Directory,
+  name: string,
+): Promise<Pcm | null> {
+  const native = MoviecapFfmpeg;
+  if (!native) return null;
+  const output = new File(workDir, `${name}-cut.wav`);
+  await native.execute(`voice-cut-${name}-${Date.now()}`, [
+    "-y",
+    "-ss",
+    String(start),
+    "-t",
+    String(Math.max(0.3, until - start)),
+    "-i",
+    toFsPath(trackUri),
+    "-ac",
+    "1",
+    "-ar",
+    String(TRACK_RATE),
+    "-c:a",
+    "pcm_s16le",
+    toFsPath(output.uri),
+  ]);
+  const pcm = parseWav(await output.bytes());
+  return pcm
+    ? {
+        sampleRate: pcm.sampleRate,
+        samples: trimSilence(pcm.samples, pcm.sampleRate),
+      }
+    : null;
 }
 
 export interface VoiceHandle {
@@ -163,9 +214,11 @@ export interface VoiceHandle {
 }
 
 /**
- * AI Dub step 3: speak every Burmese line with one Gemini voice and place
- * each at its time, making one voice track for the whole video (.m4a in
- * the project folder). The video itself is never changed.
+ * AI Dub voice. With no `existing` voice (or a different voice name) every
+ * line is spoken. With an existing voice, ONLY lines whose words changed are
+ * spoken again; moved lines are just re-placed and the rest are reused, so
+ * Gemini is asked only for what changed. Each line's piece is kept in the
+ * project folder; the whole-video track (.m4a) is rebuilt from the pieces.
  */
 export function makeBurmeseVoice(
   projectId: string,
@@ -174,6 +227,7 @@ export function makeBurmeseVoice(
   apiKey: string,
   duration: number,
   onProgress: (done: number, total: number) => void,
+  existing?: DubVoice | null,
 ): VoiceHandle {
   const abort = new AbortController();
 
@@ -186,39 +240,49 @@ export function makeBurmeseVoice(
     if (segments.length === 0)
       throw new Error("There are no Burmese lines to speak.");
 
+    const reuse = existing && existing.name === voice ? existing : null;
+    const oldLines = reuse?.lines ?? {};
+    const respeak = new Set(
+      reuse
+        ? voiceChanges(segments, reuse.lines).respeak
+        : segments.map((s) => s.id),
+    );
+
+    const projectDir = createProjectDirectory(projectId);
+    const dubDir = new Directory(projectDir, "dub");
+    const piecesDir = new Directory(dubDir, "lines");
+    piecesDir.create({ intermediates: true, idempotent: true });
     const workDir = new Directory(Paths.cache, `voice-${Date.now()}`);
     workDir.create({ intermediates: true, idempotent: true });
+
     try {
-      const placed: { start: number; samples: Int16Array }[] = [];
-      let sampleRate = 24000;
+      const pieces: Record<string, DubVoiceLine> = {};
+      const toSpeak = segments.filter((s) => respeak.has(s.id));
       let finished = 0;
       let failed = 0;
       let firstError: unknown = null;
-      onProgress(0, segments.length);
+      onProgress(0, toSpeak.length);
 
-      // Two lines at a time: quicker, but gentle on the free per-minute limit.
+      // 1. Speak only the lines that need it (two at a time).
       let next = 0;
       const worker = async () => {
-        while (next < segments.length) {
-          const index = next++;
-          const segment = segments[index];
+        while (next < toSpeak.length) {
+          const segment = toSpeak[next++];
           try {
-            let pcm = await speakLine(
+            const pcm = await speakLine(
               segment.text,
               voice,
               apiKey,
               abort.signal,
             );
-            sampleRate = pcm.sampleRate;
-            const available =
-              (segments[index + 1]?.start ?? duration) - segment.start;
-            const speed = fitSpeed(
-              pcm.samples.length / pcm.sampleRate,
-              available,
-            );
-            if (speed > 1)
-              pcm = await speedUp(pcm, speed, workDir, `l${index}`);
-            placed.push({ start: segment.start, samples: pcm.samples });
+            const file = new File(piecesDir, `${segment.id}-${Date.now()}.wav`);
+            await file.write(wavBytes(pcm.samples, pcm.sampleRate));
+            pieces[segment.id] = {
+              uri: file.uri,
+              text: segment.text,
+              start: segment.start,
+              end: segment.end,
+            };
           } catch (error) {
             if (abort.signal.aborted) throw new VoiceCancelledError();
             const kind = error instanceof GeminiError ? error.kind : "other";
@@ -234,21 +298,71 @@ export function makeBurmeseVoice(
             firstError ??= error;
           }
           finished++;
-          onProgress(finished, segments.length);
+          onProgress(finished, toSpeak.length);
         }
       };
       await Promise.all([worker(), worker()]);
       if (abort.signal.aborted) throw new VoiceCancelledError();
-      if (placed.length === 0)
+
+      // 2. Reuse every other line's piece (old voices: cut from the old track).
+      const oldStarts = Object.values(oldLines)
+        .map((l) => l.start)
+        .sort((x, y) => x - y);
+      for (const segment of segments) {
+        if (pieces[segment.id] || respeak.has(segment.id)) continue;
+        const old = oldLines[segment.id];
+        if (!old) continue;
+        if (old.uri && new File(old.uri).exists) {
+          pieces[segment.id] = {
+            ...old,
+            start: segment.start,
+            end: segment.end,
+          };
+          continue;
+        }
+        if (reuse?.trackUri) {
+          const until = oldStarts.find((t) => t > old.start + 0.01) ?? duration;
+          const pcm = await cutFromTrack(
+            reuse.trackUri,
+            old.start,
+            until,
+            workDir,
+            segment.id,
+          );
+          if (pcm && pcm.samples.length > 0) {
+            const file = new File(piecesDir, `${segment.id}-${Date.now()}.wav`);
+            await file.write(wavBytes(pcm.samples, pcm.sampleRate));
+            pieces[segment.id] = {
+              uri: file.uri,
+              text: segment.text,
+              start: segment.start,
+              end: segment.end,
+            };
+          }
+        }
+      }
+      if (Object.keys(pieces).length === 0)
         throw firstError ?? new Error("No line could be spoken.");
 
-      // One track for the whole video, then a small .m4a for playback/export.
-      const track = placeLines(placed, sampleRate, duration);
+      // 3. Place every piece at its line's time (sped up only if it can't fit).
+      const placed: { start: number; samples: Int16Array }[] = [];
+      for (let i = 0; i < segments.length; i++) {
+        const segment = segments[i];
+        const piece = pieces[segment.id];
+        if (!piece) continue;
+        const pcm = await readPiece(piece.uri);
+        if (!pcm) continue;
+        const available = (segments[i + 1]?.start ?? duration) - segment.start;
+        const speed = fitSpeed(pcm.samples.length / pcm.sampleRate, available);
+        const ready = await preparePiece(pcm, speed, workDir, `p${i}`);
+        placed.push({ start: segment.start, samples: ready.samples });
+      }
+
+      // 4. One track for the whole video (.m4a) for playback and export.
+      const track = placeLines(placed, TRACK_RATE, duration);
       const wav = new File(workDir, "voice.wav");
-      await wav.write(wavBytes(track, sampleRate));
-      const folder = new Directory(createProjectDirectory(projectId), "dub");
-      folder.create({ intermediates: true, idempotent: true });
-      const output = new File(folder, `voice-${Date.now()}.m4a`);
+      await wav.write(wavBytes(track, TRACK_RATE));
+      const output = new File(dubDir, `voice-${Date.now()}.m4a`);
       await native.execute(`voice-track-${Date.now()}`, [
         "-y",
         "-i",
@@ -266,13 +380,23 @@ export function makeBurmeseVoice(
       if (!output.exists || output.size === 0)
         throw new Error("Could not save the voice track.");
 
-      // Only one voice track per project: remove older ones.
-      for (const item of folder.list()) {
+      // Tidy up: older tracks, and pieces no longer used.
+      const keep = new Set(Object.values(pieces).map((p) => p.uri));
+      for (const item of dubDir.list()) {
         if (
           item instanceof File &&
           item.uri !== output.uri &&
           item.name.startsWith("voice-")
         ) {
+          try {
+            item.delete();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      for (const item of piecesDir.list()) {
+        if (item instanceof File && !keep.has(item.uri)) {
           try {
             item.delete();
           } catch {
@@ -288,6 +412,7 @@ export function makeBurmeseVoice(
         trackUri: output.uri,
         lineCount: placed.length,
         generatedAt: new Date().toISOString(),
+        lines: pieces,
       };
     } finally {
       try {
@@ -299,6 +424,22 @@ export function makeBurmeseVoice(
   })();
 
   return { done, cancel: () => abort.abort() };
+}
+
+/**
+ * Voices made before line editing existed have no pieces. Record what each
+ * line said and where (no files yet), so later edits can be detected; the
+ * pieces are cut from the old track the next time the voice is updated.
+ */
+export function withLineRecords(
+  voice: DubVoice,
+  segments: DubSegment[],
+): DubVoice {
+  if (voice.lines) return voice;
+  const lines: Record<string, DubVoiceLine> = {};
+  for (const s of segments)
+    lines[s.id] = { uri: "", text: s.text, start: s.start, end: s.end };
+  return { ...voice, lines };
 }
 
 /** "Try voice": speak one line and save it in the cache to play once. */

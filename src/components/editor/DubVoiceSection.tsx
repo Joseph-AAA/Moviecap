@@ -23,6 +23,10 @@ interface DubVoiceSectionProps {
   originalVolume: number;
   voiceVolume: number;
   onMake: (voiceName: string) => void;
+  /** Lines edited since the voice was made: total, and how many need new words spoken. */
+  pending: { total: number; respeak: number };
+  /** Update the voice for the edited lines only. */
+  onApplyChanges: () => void;
   onCancel: () => void;
   /** Speak one line with this voice; resolves with a playable file URI. */
   onTry: (voiceName: string) => Promise<string>;
@@ -43,6 +47,8 @@ export default function DubVoiceSection({
   originalVolume,
   voiceVolume,
   onMake,
+  pending,
+  onApplyChanges,
   onCancel,
   onTry,
   onVolume,
@@ -102,7 +108,7 @@ export default function DubVoiceSection({
         <View style={styles.busyRow}>
           <ActivityIndicator color={C.primaryLight} />
           <Text style={styles.busyText}>
-            Applying the voice… {progress.done} / {progress.total} lines
+            Making voice… {progress.done} / {progress.total} lines
           </Text>
           <Pressable onPress={onCancel} hitSlop={8}>
             <Text style={styles.link}>Cancel</Text>
@@ -166,6 +172,24 @@ export default function DubVoiceSection({
             <Text style={styles.link}>Change voice</Text>
           </Pressable>
         </View>
+      )}
+
+      {voice && !busy && !changing && pending.total > 0 && (
+        <Pressable
+          onPress={onApplyChanges}
+          disabled={disabled}
+          style={[styles.changesButton, disabled && { opacity: 0.5 }]}
+        >
+          <Text style={styles.makeText}>
+            🗣 Apply changes ({pending.total}{" "}
+            {pending.total === 1 ? "line" : "lines"})
+          </Text>
+          <Text style={styles.changesHint}>
+            {pending.respeak > 0
+              ? `${pending.respeak} new ${pending.respeak === 1 ? "voice" : "voices"} · other lines keep their voice`
+              : "only times changed · no Gemini credit used"}
+          </Text>
+        </Pressable>
       )}
 
       {error && !busy && <Text style={styles.error}>{error}</Text>}
@@ -360,6 +384,19 @@ const styles = StyleSheet.create({
     color: "#fff",
     fontSize: 14,
     fontWeight: "700",
+    textAlign: "center",
+  },
+  changesButton: {
+    alignItems: "center",
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: "#16A34A",
+    gap: 2,
+  },
+  changesHint: {
+    color: "rgba(255,255,255,0.85)",
+    fontSize: 12,
     textAlign: "center",
   },
   busyRow: { flexDirection: "row", alignItems: "center", gap: 10 },

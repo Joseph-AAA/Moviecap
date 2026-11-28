@@ -115,7 +115,9 @@ export const DEFAULT_RULES = {
 } as const;
 
 export function defaultRuleFor(duration: number) {
-  return duration >= LONG_VIDEO_SECONDS ? DEFAULT_RULES.long : DEFAULT_RULES.short;
+  return duration >= LONG_VIDEO_SECONDS
+    ? DEFAULT_RULES.long
+    : DEFAULT_RULES.short;
 }
 
 /**
@@ -134,15 +136,21 @@ export function generateDefaultEdit(
 ): DefaultEdit {
   const random = createRandom(seed);
   const rule = defaultRuleFor(duration);
-  const pick = <T,>(list: readonly T[]): T => list[Math.floor(random() * list.length)];
+  const pick = <T>(list: readonly T[]): T =>
+    list[Math.floor(random() * list.length)];
 
   const transitions: TransitionEffect[] = [];
   const freezes: FreezeEffect[] = [];
 
-  for (let index = 1; index * rule.step <= duration - MIN_CUT_EDGE_DISTANCE; index++) {
+  for (
+    let index = 1;
+    index * rule.step <= duration - MIN_CUT_EDGE_DISTANCE;
+    index++
+  ) {
     const at = roundTime(index * rule.step);
     const wantsFreeze = random() < 0.5;
-    const freezeFits = at + rule.freezeSeconds <= duration - MIN_CUT_EDGE_DISTANCE;
+    const freezeFits =
+      at + rule.freezeSeconds <= duration - MIN_CUT_EDGE_DISTANCE;
 
     if (wantsFreeze && freezeFits) {
       freezes.push({
@@ -214,7 +222,15 @@ export function hasEditEffects(config: EditConfig): boolean {
     config.custom.transitions.length > 0 ||
     config.custom.freezes.length > 0 ||
     config.custom.blurs.length > 0 ||
-    Boolean(config.dub?.voice)
+    Boolean(config.dub?.voice) ||
+    hasBurnInSubtitles(config)
+  );
+}
+
+/** Burmese subtitles will be written into the exported video. */
+export function hasBurnInSubtitles(config: EditConfig): boolean {
+  return (
+    Boolean(config.dub?.segments.length) && config.subtitles.burnIn !== false
   );
 }
 
@@ -281,7 +297,9 @@ export function resolveFreezes(config: EditConfig): FreezeEffect[] {
     .filter((f) => f.sourceTime >= 0 && f.sourceTime < config.sourceDuration)
     .map((f) => ({
       ...f,
-      duration: roundTime(Math.min(f.duration, config.sourceDuration - f.sourceTime)),
+      duration: roundTime(
+        Math.min(f.duration, config.sourceDuration - f.sourceTime),
+      ),
     }))
     .filter((f) => f.duration >= MIN_FREEZE_DURATION)
     .sort((a, b) => a.sourceTime - b.sourceTime);
@@ -289,7 +307,10 @@ export function resolveFreezes(config: EditConfig): FreezeEffect[] {
   const resolved: FreezeEffect[] = [];
   for (const freeze of all) {
     const previous = resolved.at(-1);
-    if (previous && freeze.sourceTime < previous.sourceTime + previous.duration - TIME_EPSILON) {
+    if (
+      previous &&
+      freeze.sourceTime < previous.sourceTime + previous.duration - TIME_EPSILON
+    ) {
       continue;
     }
     resolved.push(freeze);
@@ -299,7 +320,9 @@ export function resolveFreezes(config: EditConfig): FreezeEffect[] {
 
 function insideFreeze(time: number, freezes: FreezeEffect[]): boolean {
   return freezes.some(
-    (f) => time > f.sourceTime + TIME_EPSILON && time < f.sourceTime + f.duration - TIME_EPSILON,
+    (f) =>
+      time > f.sourceTime + TIME_EPSILON &&
+      time < f.sourceTime + f.duration - TIME_EPSILON,
   );
 }
 
@@ -358,7 +381,12 @@ export function buildTimeline(config: EditConfig): Timeline {
   }
 
   const points = [...splitTimes]
-    .filter((t) => t > TIME_EPSILON && t < duration - TIME_EPSILON && !insideFreeze(t, freezes))
+    .filter(
+      (t) =>
+        t > TIME_EPSILON &&
+        t < duration - TIME_EPSILON &&
+        !insideFreeze(t, freezes),
+    )
     .sort((a, b) => a - b)
     .filter((t, i, all) => i === 0 || !sameTime(t, all[i - 1]));
 
@@ -444,10 +472,15 @@ export function buildTimeline(config: EditConfig): Timeline {
  * - Cuts at or outside the range edges are dropped; transitions are
  *   re-clamped to the shorter items.
  */
-export function cropTimeline(timeline: Timeline, start: number, end: number): Timeline {
+export function cropTimeline(
+  timeline: Timeline,
+  start: number,
+  end: number,
+): Timeline {
   const from = Math.max(0, start);
   const to = Math.min(timeline.outputDuration, end);
-  if (to - from <= TIME_EPSILON) return { items: [], cuts: [], outputDuration: 0 };
+  if (to - from <= TIME_EPSILON)
+    return { items: [], cuts: [], outputDuration: 0 };
 
   const keptIndex = new Map<number, number>();
   const items: TimelineItem[] = [];
@@ -462,7 +495,13 @@ export function cropTimeline(timeline: Timeline, start: number, end: number): Ti
     keptIndex.set(index, items.length);
 
     if (item.type === "clip") {
-      items.push({ ...item, sourceStart: roundTime(s), sourceEnd: roundTime(e), outputStart, outputEnd });
+      items.push({
+        ...item,
+        sourceStart: roundTime(s),
+        sourceEnd: roundTime(e),
+        outputStart,
+        outputEnd,
+      });
       return;
     }
 
@@ -471,7 +510,10 @@ export function cropTimeline(timeline: Timeline, start: number, end: number): Ti
     const zoomAt = (t: number) => {
       const p = Math.min(1, Math.max(0, (t - item.sourceStart) / full));
       const eased = p * p * (3 - 2 * p);
-      return item.freeze.zoomFrom + (item.freeze.zoomTo - item.freeze.zoomFrom) * eased;
+      return (
+        item.freeze.zoomFrom +
+        (item.freeze.zoomTo - item.freeze.zoomFrom) * eased
+      );
     };
 
     items.push({
@@ -499,7 +541,13 @@ export function cropTimeline(timeline: Timeline, start: number, end: number): Ti
       items[after].outputEnd - items[after].outputStart,
     );
     const duration = Math.min(cut.transition.duration, roundTime(shortest));
-    return [{ ...cut, afterItemIndex: before, transition: { ...cut.transition, duration } }];
+    return [
+      {
+        ...cut,
+        afterItemIndex: before,
+        transition: { ...cut.transition, duration },
+      },
+    ];
   });
 
   return { items, cuts, outputDuration: roundTime(to - from) };
@@ -510,7 +558,10 @@ export function cropTimeline(timeline: Timeline, start: number, end: number): Ti
  * keeps playing, so this is the identity; it exists so dubbing/subtitle code
  * has one place to change if the timing model ever changes again.
  */
-export function mapSourceToOutput(_config: EditConfig, sourceTime: number): number {
+export function mapSourceToOutput(
+  _config: EditConfig,
+  sourceTime: number,
+): number {
   return roundTime(sourceTime);
 }
 
@@ -523,7 +574,8 @@ export const CUSTOM_TRANSITION_DURATIONS = [3, 4, 5, 7, 8, 9, 10] as const;
 /** New cuts must be at least this far from the video's start and end. */
 export const MIN_CUT_EDGE_DISTANCE = 0.5;
 
-export type TransitionSlotSource = "default" | "custom" | "freeze-exit" | "none";
+export type TransitionSlotSource =
+  "default" | "custom" | "freeze-exit" | "none";
 
 /** One editable cut in the timeline, for the Transitions list. */
 export interface TransitionSlot {
@@ -540,9 +592,13 @@ export function listTransitionSlots(config: EditConfig): TransitionSlot[] {
   const timeline = buildTimeline(config);
 
   return timeline.cuts.map((cut) => {
-    const custom = config.custom.transitions.find((t) => sameTime(t.at, cut.sourceTime)) ?? null;
+    const custom =
+      config.custom.transitions.find((t) => sameTime(t.at, cut.sourceTime)) ??
+      null;
     const def =
-      config.defaultEdit?.transitions.find((t) => sameTime(t.at, cut.sourceTime)) ?? null;
+      config.defaultEdit?.transitions.find((t) =>
+        sameTime(t.at, cut.sourceTime),
+      ) ?? null;
 
     let source: TransitionSlotSource = "none";
     if (custom && cut.transition) source = "custom";
@@ -562,8 +618,14 @@ export function listTransitionSlots(config: EditConfig): TransitionSlot[] {
  * Why a new cut can't go at `at`, or null if it can. Cuts inside a freeze
  * or too close to the video's ends are refused.
  */
-export function cutPlacementProblem(config: EditConfig, at: number): string | null {
-  if (at < MIN_CUT_EDGE_DISTANCE || at > config.sourceDuration - MIN_CUT_EDGE_DISTANCE) {
+export function cutPlacementProblem(
+  config: EditConfig,
+  at: number,
+): string | null {
+  if (
+    at < MIN_CUT_EDGE_DISTANCE ||
+    at > config.sourceDuration - MIN_CUT_EDGE_DISTANCE
+  ) {
     return "Move the playhead away from the very start or end of the video.";
   }
   if (insideFreeze(at, resolveFreezes(config))) {
@@ -633,7 +695,11 @@ export function createStarterPreset(now: Date = new Date()): MyDefaultPreset {
     version: 2,
     repeat: true,
     patternLength: STARTER_PATTERN_LENGTH,
-    transitions: [15, 30, 45].map((at) => ({ at, kind: "fade" as const, duration: 3 })),
+    transitions: [15, 30, 45].map((at) => ({
+      at,
+      kind: "fade" as const,
+      duration: 3,
+    })),
     freezes: [8, 36].map((at) => ({
       at,
       duration: DEFAULT_FREEZE_DURATION,
@@ -652,7 +718,8 @@ function roundStarts(duration: number, preset: MyDefaultPreset): number[] {
   if (!preset.repeat) return [0];
   const length = Math.max(1, preset.patternLength);
   const starts: number[] = [];
-  for (let start = 0; start < duration - TIME_EPSILON; start += length) starts.push(start);
+  for (let start = 0; start < duration - TIME_EPSILON; start += length)
+    starts.push(start);
   return starts;
 }
 
@@ -685,9 +752,17 @@ export function generateFromPreset(
 
   const cutTimes = starts
     .flatMap((start, round) =>
-      preset.transitions.map((t, i) => ({ ...t, at: roundTime(start + t.at), key: `${round}-${i}` })),
+      preset.transitions.map((t, i) => ({
+        ...t,
+        at: roundTime(start + t.at),
+        key: `${round}-${i}`,
+      })),
     )
-    .filter((t) => t.at >= MIN_CUT_EDGE_DISTANCE && t.at <= duration - MIN_CUT_EDGE_DISTANCE)
+    .filter(
+      (t) =>
+        t.at >= MIN_CUT_EDGE_DISTANCE &&
+        t.at <= duration - MIN_CUT_EDGE_DISTANCE,
+    )
     .sort((a, b) => a.at - b.at)
     .filter((t, i, all) => i === 0 || !sameTime(t.at, all[i - 1].at));
 
@@ -786,16 +861,27 @@ export function presetFromConfig(
 export function parseMyDefaultPreset(json: string): MyDefaultPreset | null {
   try {
     const value = JSON.parse(json) as Record<string, unknown> | null;
-    if (!value || !Array.isArray(value.transitions) || !Array.isArray(value.freezes)) return null;
+    if (
+      !value ||
+      !Array.isArray(value.transitions) ||
+      !Array.isArray(value.freezes)
+    )
+      return null;
 
     if (value.version === 2) {
-      if (typeof value.patternLength !== "number" || typeof value.repeat !== "boolean") return null;
+      if (
+        typeof value.patternLength !== "number" ||
+        typeof value.repeat !== "boolean"
+      )
+        return null;
       return value as unknown as MyDefaultPreset;
     }
 
     if (value.version === 1) {
       const length =
-        typeof value.referenceDuration === "number" ? value.referenceDuration : 120;
+        typeof value.referenceDuration === "number"
+          ? value.referenceDuration
+          : 120;
       type V1Item = { position: number } & Record<string, unknown>;
       const toSeconds = (item: V1Item) => {
         const { position, ...rest } = item;
@@ -807,7 +893,10 @@ export function parseMyDefaultPreset(json: string): MyDefaultPreset | null {
         patternLength: length,
         transitions: (value.transitions as V1Item[]).map(toSeconds),
         freezes: (value.freezes as V1Item[]).map(toSeconds),
-        updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : new Date().toISOString(),
+        updatedAt:
+          typeof value.updatedAt === "string"
+            ? value.updatedAt
+            : new Date().toISOString(),
       } as MyDefaultPreset;
     }
 

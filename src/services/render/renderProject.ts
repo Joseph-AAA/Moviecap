@@ -62,16 +62,23 @@ function even(value: number): number {
 async function cleanUpRenderLeftovers(projectId: string): Promise<void> {
   try {
     for (const item of new Directory(Paths.cache).list()) {
-      if (item instanceof Directory && item.name.startsWith("render-job-")) item.delete();
+      if (item instanceof Directory && item.name.startsWith("render-job-"))
+        item.delete();
     }
 
     // Compare by FILE NAME (unique per render), not full URI, so a different
     // URI spelling can never make a real clip look like an orphan.
     const recorded = new Set(
-      (await getProjectExports(projectId)).map((e) => decodeURI(e.uri).split("/").pop()),
+      (await getProjectExports(projectId)).map((e) =>
+        decodeURI(e.uri).split("/").pop(),
+      ),
     );
     for (const item of createProjectDirectory(projectId).list()) {
-      if (item instanceof File && /^edit-\d+\.mp4$/.test(item.name) && !recorded.has(item.name)) {
+      if (
+        item instanceof File &&
+        /^edit-\d+\.mp4$/.test(item.name) &&
+        !recorded.has(item.name)
+      ) {
         item.delete();
       }
     }
@@ -84,7 +91,16 @@ async function cleanUpRenderLeftovers(projectId: string): Promise<void> {
 /** Share of the progress bar used by the pieces; the rest is the final encode. */
 const PIECES_SHARE = 0.65;
 
+/** A subtitle image with SOURCE times (see SubtitleImageMaker). */
+export interface SubtitleImageInput {
+  start: number;
+  end: number;
+  uri: string;
+}
+
 interface RenderJob {
+  /** Burmese subtitles to burn in (drawn on top of everything). */
+  subtitles?: SubtitleImageInput[];
   config: EditConfig;
   range: { start: number; end: number };
   output: File;
@@ -111,7 +127,9 @@ function startRender(job: RenderJob): RenderHandle {
   if (!native) {
     return {
       done: Promise.reject(
-        new Error("This app version can't render effects yet. Install the latest build."),
+        new Error(
+          "This app version can't render effects yet. Install the latest build.",
+        ),
       ),
       cancel: () => {},
     };
@@ -131,7 +149,10 @@ function startRender(job: RenderJob): RenderHandle {
   const subscription = native.addListener("onProgress", (event) => {
     if (event.jobId !== jobId) return;
     sessionId = event.sessionId;
-    const inRun = Math.min(1, ((event.timeMs / 1000) * fps) / Math.max(1, runFrames));
+    const inRun = Math.min(
+      1,
+      ((event.timeMs / 1000) * fps) / Math.max(1, runFrames),
+    );
     onProgress(Math.min(0.999, progressBase + progressSpan * inRun));
   });
 
@@ -145,13 +166,16 @@ function startRender(job: RenderJob): RenderHandle {
     const workDir = new Directory(Paths.cache, `render-${jobId}`);
 
     try {
-      if (timeline.items.length === 0) throw new Error("The selected range is empty.");
+      if (timeline.items.length === 0)
+        throw new Error("The selected range is empty.");
       await job.beforeStart?.();
 
       const inputPath = toFsPath(config.sourceUri);
       const probe = await native.probe(inputPath);
       const scale =
-        job.maxWidth && probe.width > job.maxWidth ? job.maxWidth / probe.width : 1;
+        job.maxWidth && probe.width > job.maxWidth
+          ? job.maxWidth / probe.width
+          : 1;
       const source: SourceInfo = {
         width: even(probe.width * scale),
         height: even(probe.height * scale),
@@ -163,11 +187,14 @@ function startRender(job: RenderJob): RenderHandle {
 
       const pieces = planPieces(timeline, fps);
       const totalFrames = pieces.reduce((sum, p) => sum + p.frames, 0);
-      if (pieces.length === 0 || totalFrames === 0) throw new Error("The selected range is empty.");
+      if (pieces.length === 0 || totalFrames === 0)
+        throw new Error("The selected range is empty.");
 
       workDir.create({ intermediates: true, idempotent: true });
       const piecePath = (i: number) =>
-        toFsPath(new File(workDir, `piece-${String(i).padStart(4, "0")}.mp4`).uri);
+        toFsPath(
+          new File(workDir, `piece-${String(i).padStart(4, "0")}.mp4`).uri,
+        );
 
       const renderAll = async (encoder: VideoEncoder) => {
         let framesDone = 0;
@@ -197,7 +224,10 @@ function startRender(job: RenderJob): RenderHandle {
         await renderAll(encoder);
       } catch (error) {
         if (cancelled || isCancelError(error)) throw new RenderCancelledError();
-        console.warn("Hardware encoder failed, rendering again with software:", error);
+        console.warn(
+          "Hardware encoder failed, rendering again with software:",
+          error,
+        );
         onProgress(0);
         encoder = "mpeg4";
         await renderAll(encoder);
@@ -208,7 +238,9 @@ function startRender(job: RenderJob): RenderHandle {
       listFile.create({ overwrite: true });
       // write() is async in this expo-file-system version: wait for it, or
       // FFmpeg reads an empty list ("No files to concat").
-      await listFile.write(buildConcatList(pieces.map((p) => piecePath(p.index))));
+      await listFile.write(
+        buildConcatList(pieces.map((p) => piecePath(p.index))),
+      );
 
       progressBase = PIECES_SHARE;
       progressSpan = 1 - PIECES_SHARE;
@@ -231,12 +263,23 @@ function startRender(job: RenderJob): RenderHandle {
                 voiceVolume: config.audio.dubVolume,
               }
             : null,
+          subtitles: (job.subtitles ?? [])
+            .filter((s) => s.end > range.start && s.start < range.end)
+            .map((s) => ({
+              path: toFsPath(s.uri),
+              start: Math.max(0, s.start - range.start),
+              end: Math.min(range.end, s.end) - range.start,
+            })),
         });
       try {
         await run(finalArgs(encoder));
       } catch (error) {
-        if (cancelled || isCancelError(error) || encoder === "mpeg4") throw error;
-        console.warn("Hardware encoder failed on the final step, using software:", error);
+        if (cancelled || isCancelError(error) || encoder === "mpeg4")
+          throw error;
+        console.warn(
+          "Hardware encoder failed on the final step, using software:",
+          error,
+        );
         await run(finalArgs("mpeg4"));
       }
 
@@ -254,7 +297,9 @@ function startRender(job: RenderJob): RenderHandle {
       } catch (cleanupError) {
         console.warn("Could not remove partial render:", cleanupError);
       }
-      throw isCancelError(error) || cancelled ? new RenderCancelledError() : error;
+      throw isCancelError(error) || cancelled
+        ? new RenderCancelledError()
+        : error;
     } finally {
       subscription.remove();
       try {
@@ -282,12 +327,20 @@ export function renderProjectEdit(
   projectId: string,
   config: EditConfig,
   onProgress: (fraction: number) => void,
-  range: { start: number; end: number } = { start: 0, end: config.sourceDuration },
+  range: { start: number; end: number } = {
+    start: 0,
+    end: config.sourceDuration,
+  },
+  subtitles?: SubtitleImageInput[],
 ): RenderHandle {
-  const output = new File(createProjectDirectory(projectId), `edit-${Date.now()}.mp4`);
+  const output = new File(
+    createProjectDirectory(projectId),
+    `edit-${Date.now()}.mp4`,
+  );
   return startRender({
     config,
     range,
+    subtitles,
     output,
     onProgress,
     beforeStart: () => cleanUpRenderLeftovers(projectId),
@@ -309,7 +362,10 @@ function editFingerprint(config: EditConfig): string {
     source: config.sourceUri,
     duration: Math.round(config.sourceDuration * 1000),
     segments: config.defaultEdit?.segments ?? [],
-    transitions: [...(config.defaultEdit?.transitions ?? []), ...config.custom.transitions],
+    transitions: [
+      ...(config.defaultEdit?.transitions ?? []),
+      ...config.custom.transitions,
+    ],
     freezes: [...(config.defaultEdit?.freezes ?? []), ...config.custom.freezes],
     blurs: config.custom.blurs,
   });

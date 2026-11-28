@@ -8,6 +8,7 @@ import {
   RenderCancelledError,
   renderProjectEdit,
   type RenderHandle,
+  type SubtitleImageInput,
 } from "@/services/render/renderProject";
 import { hasEditEffects } from "@/services/timeline/editTimeline";
 import type { EditConfig } from "@/types/edit";
@@ -27,6 +28,8 @@ interface ExportCardProps {
   onExportStart?: () => void;
   /** Called when exporting ends, whatever the result. */
   onExportEnd?: () => void;
+  /** Draws the Burmese subtitle images to burn in (or undefined: none). */
+  prepareSubtitles?: () => Promise<SubtitleImageInput[]>;
 }
 
 const MIN_EXPORT_SECONDS = 0.5;
@@ -48,6 +51,7 @@ export default function ExportCard({
   onExported,
   onExportStart,
   onExportEnd,
+  prepareSubtitles,
 }: ExportCardProps) {
   const [progress, setProgress] = useState<number | null>(null);
   const [isTrimming, setIsTrimming] = useState(false);
@@ -97,10 +101,27 @@ export default function ExportCard({
   const exportWithEffects = async () => {
     if (!config) return;
     setProgress(0);
-    const handle = renderProjectEdit(projectId, config, setProgress, range);
-    renderRef.current = handle;
-
     try {
+      // Burmese subtitles: drawn by the phone as images, burned in on top.
+      let subtitles: SubtitleImageInput[] | undefined;
+      if (prepareSubtitles) {
+        try {
+          subtitles = await prepareSubtitles();
+        } catch (error) {
+          console.warn("Subtitle images failed:", error);
+          throw new Error(
+            "Could not draw the Burmese subtitles. Please try again.",
+          );
+        }
+      }
+      const handle = renderProjectEdit(
+        projectId,
+        config,
+        setProgress,
+        range,
+        subtitles,
+      );
+      renderRef.current = handle;
       await handle.done;
       done();
     } catch (error) {

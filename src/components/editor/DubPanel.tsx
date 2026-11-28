@@ -7,6 +7,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -37,6 +38,13 @@ interface DubPanelProps {
   onCancel: () => void;
   onSaveKey: (key: string | null) => void;
   onSeek: (time: number) => void;
+  /** Open the editor for a line. */
+  onEditLine: (id: string) => void;
+  /** Lines edited since the voice was made (voice not updated yet). */
+  editedIds: Set<string>;
+  /** Burn the Burmese subtitles into the exported video. */
+  burnIn: boolean;
+  onBurnInChange: (value: boolean) => void;
   /** Voice + volume controls, shown once there are lines. */
   children?: ReactNode;
 }
@@ -62,6 +70,10 @@ export default function DubPanel({
   onCancel,
   onSaveKey,
   onSeek,
+  onEditLine,
+  editedIds,
+  burnIn,
+  onBurnInChange,
   children,
 }: DubPanelProps) {
   const [keyOpen, setKeyOpen] = useState(false);
@@ -157,9 +169,22 @@ export default function DubPanel({
                     onPress={() => onSeek(s.start)}
                     style={[styles.line, isNow && styles.lineNow]}
                   >
-                    <Text style={styles.lineTime}>
-                      {formatTime(s.start)} – {formatTime(s.end)}
-                    </Text>
+                    <View style={styles.lineHeader}>
+                      <Text style={styles.lineTime}>
+                        {formatTime(s.start)} – {formatTime(s.end)}
+                        {editedIds.has(s.id)
+                          ? "  ·  ✎ edited, voice not updated"
+                          : ""}
+                      </Text>
+                      <Pressable
+                        onPress={() => onEditLine(s.id)}
+                        hitSlop={8}
+                        style={styles.editButton}
+                        accessibilityLabel="Edit this line"
+                      >
+                        <Text style={styles.editText}>✎ Edit</Text>
+                      </Pressable>
+                    </View>
                     <Text style={styles.lineText}>{s.text}</Text>
                     {s.original ? (
                       <Text style={styles.lineOriginal}>{s.original}</Text>
@@ -168,6 +193,14 @@ export default function DubPanel({
                 );
               })}
             </ScrollView>
+          )}
+          {dub.segments.length > 0 && (
+            <View style={styles.burnRow}>
+              <Text style={styles.burnText}>
+                Burmese subtitles in exported video
+              </Text>
+              <Switch value={burnIn} onValueChange={onBurnInChange} />
+            </View>
           )}
           {dub.segments.length > 0 && children}
         </>
@@ -338,7 +371,33 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   lineNow: { borderWidth: 1, borderColor: C.primaryLight },
-  lineTime: { color: C.secondaryText, fontSize: 11, fontWeight: "700" },
+  burnRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  burnText: { flex: 1, color: C.text, fontSize: 13, fontWeight: "600" },
+  lineHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  editButton: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.primary,
+  },
+  editText: { color: C.primaryLight, fontSize: 12, fontWeight: "700" },
+  lineTime: {
+    flex: 1,
+    color: C.secondaryText,
+    fontSize: 11,
+    fontWeight: "700",
+  },
   lineText: { color: C.text, fontSize: 15, lineHeight: 24 },
   lineOriginal: { color: C.secondaryText, fontSize: 12 },
   keyLink: { color: C.secondaryText, fontSize: 12 },

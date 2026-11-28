@@ -1,8 +1,18 @@
 import BlurOverlay from "@/components/editor/BlurOverlay";
 import BlurPanel from "@/components/editor/BlurPanel";
 import DefaultEditPanel from "@/components/editor/DefaultEditPanel";
+import DubLineEditor from "@/components/editor/DubLineEditor";
 import DubPanel from "@/components/editor/DubPanel";
 import DubVoiceSection from "@/components/editor/DubVoiceSection";
+import SubtitleImageMaker, {
+  type SubtitleImageMakerHandle,
+} from "@/components/editor/SubtitleImageMaker";
+import SubtitleOverlay from "@/components/editor/SubtitleOverlay";
+import {
+  removeSegment,
+  updateSegment,
+  voiceChanges,
+} from "@/services/dub/lines";
 import SplitDivider, {
   DEFAULT_SPLIT,
   MAX_SPLIT,
@@ -47,7 +57,12 @@ import {
   resolveFreezes,
   unapplyDefaultEdit,
 } from "@/services/timeline/editTimeline";
-import type { DubSegment, EditConfig, MyDefaultPreset } from "@/types/edit";
+import type {
+  DubSegment,
+  DubVoice,
+  EditConfig,
+  MyDefaultPreset,
+} from "@/types/edit";
 import type { ProjectExport, VideoProject } from "@/types/project";
 import { clipDisplayName, formatClipDuration } from "@/utils/exportFormat";
 import {
@@ -59,6 +74,7 @@ import {
 import {
   makeBurmeseVoice,
   tryVoice,
+  withLineRecords,
   VoiceCancelledError,
   type VoiceHandle,
 } from "@/services/dub/voice";
@@ -356,7 +372,11 @@ export default function EditorScreen() {
   const voiceHandleRef = useRef<VoiceHandle | null>(null);
   useEffect(() => () => voiceHandleRef.current?.cancel(), []);
 
-  const handleMakeVoice = (voiceName: string, lines?: DubSegment[]) => {
+  const handleMakeVoice = (
+    voiceName: string,
+    lines?: DubSegment[],
+    options?: { existing?: DubVoice | null },
+  ) => {
     const segments = lines ?? dub?.segments;
     if (!project || !videoDuration || !geminiKey || !segments?.length) return;
     setVoiceError(null);
@@ -368,6 +388,7 @@ export default function EditorScreen() {
       geminiKey,
       videoDuration,
       (done, total) => setVoiceProgress({ done, total }),
+      options?.existing ?? null,
     );
     voiceHandleRef.current = handle;
     handle.done
@@ -451,6 +472,114 @@ export default function EditorScreen() {
     }));
   };
   const voiceTrack = dub?.voice ?? null;
+
+  // ---- Editing lines: only edited lines get a new voice ("Apply changes").
+  const [editingLineId, setEditingLineId] = useState<string | null>(null);
+  const editingLine = dub?.segments.find((s) => s.id === editingLineId) ?? null;
+  // Voices made before line editing: note what each line said (once).
+  useEffect(() => {
+    // Wait for the video length too (editing needs it).
+    if (!dub?.voice || dub.voice.lines || !videoDuration) return;
+    editNow((base) =>
+      base.dub?.voice && !base.dub.voice.lines
+        ? {
+            ...base,
+            dub: {
+              ...base.dub,
+              voice: withLineRecords(base.dub.voice, base.dub.segments),
+            },
+          }
+        : base,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dub?.voice, videoDuration]);
+  const changes =
+    dub && voiceTrack?.lines
+      ? voiceChanges(dub.segments, voiceTrack.lines)
+      : null;
+  const editedIds = new Set(
+    changes ? [...changes.respeak, ...changes.moved] : [],
+  );
+  const pendingVoice = {
+    total: changes
+      ? changes.respeak.length + changes.moved.length + changes.removed.length
+      : 0,
+    respeak: changes?.respeak.length ?? 0,
+  };
+  const handleSaveLine = (patch: {
+    text: string;
+    start: number;
+    end: number;
+  }) => {
+    const id = editingLineId;
+    setEditingLineId(null);
+    if (!id || !videoDuration) return;
+    editNow((base) =>
+      base.dub
+        ? {
+            ...base,
+            dub: {
+              ...base.dub,
+              segments: updateSegment(
+                base.dub.segments,
+                id,
+                patch,
+                videoDuration,
+              ),
+            },
+          }
+        : base,
+    );
+  };
+  const handleDeleteLine = () => {
+    const id = editingLineId;
+    setEditingLineId(null);
+    if (!id) return;
+    editNow((base) =>
+      base.dub
+        ? {
+            ...base,
+            dub: {
+              ...base.dub,
+              segments: removeSegment(base.dub.segments, id),
+            },
+          }
+        : base,
+    );
+  };
+  const handleApplyChanges = () => {
+    if (!voiceTrack) return;
+    handleMakeVoice(voiceTrack.name, undefined, { existing: voiceTrack });
+  };
+
+  // Burmese subtitles burned into the export: drawn as images on Export.
+  const subtitleMakerRef = useRef<SubtitleImageMakerHandle>(null);
+  const burnIn = editConfig?.subtitles.burnIn !== false;
+  const prepareSubtitles =
+    !clip && burnIn && dub && dub.segments.length > 0
+      ? async () => {
+          const maker = subtitleMakerRef.current;
+          if (!maker)
+            throw new Error("The subtitle drawing board is not ready.");
+          return maker.make(dub.segments);
+        }
+      : undefined;
+  const setBurnIn = (value: boolean) =>
+    editNow((base) => ({
+      ...base,
+      subtitles: { ...base.subtitles, burnIn: value },
+    }));
+
+  // Burmese subtitles on the preview (CC), drawn above the blur boxes.
+  const showSubtitles = editConfig?.subtitles.showInPreview ?? true;
+  const toggleSubtitles = () =>
+    editNow((base) => ({
+      ...base,
+      subtitles: {
+        ...base.subtitles,
+        showInPreview: !base.subtitles.showInPreview,
+      },
+    }));
   const [seekRequest, setSeekRequest] = useState<{
     time: number;
     key: number;
@@ -706,20 +835,31 @@ export default function EditorScreen() {
                   clip
                     ? undefined
                     : ({ currentTime, rect, isPlaying, blurTarget }) => (
-                        <BlurOverlay
-                          blurs={blurs}
-                          currentTime={currentTime}
-                          rect={rect}
-                          isPlaying={isPlaying}
-                          blurTarget={blurTarget}
-                          selectedId={selectedBlurId}
-                          onSelect={setSelectedBlurId}
-                          onCommit={(blurId, box) =>
-                            editNow((base) => updateBlur(base, blurId, box))
-                          }
-                          onDelete={handleDeleteBlur}
-                          onDraggingChange={handleDraggingChange}
-                        />
+                        <>
+                          <BlurOverlay
+                            blurs={blurs}
+                            currentTime={currentTime}
+                            rect={rect}
+                            isPlaying={isPlaying}
+                            blurTarget={blurTarget}
+                            selectedId={selectedBlurId}
+                            onSelect={setSelectedBlurId}
+                            onCommit={(blurId, box) =>
+                              editNow((base) => updateBlur(base, blurId, box))
+                            }
+                            onDelete={handleDeleteBlur}
+                            onDraggingChange={handleDraggingChange}
+                          />
+                          {dub && dub.segments.length > 0 && (
+                            <SubtitleOverlay
+                              segments={dub.segments}
+                              currentTime={currentTime}
+                              rect={rect}
+                              visible={showSubtitles}
+                              onToggle={toggleSubtitles}
+                            />
+                          )}
+                        </>
                       )
                 }
                 aboveTimeline={
@@ -789,6 +929,7 @@ export default function EditorScreen() {
                   // export's cleanup), then resume it.
                   onExportStart={() => previewHandleRef.current?.cancel()}
                   onExportEnd={() => setPreviewRun((n) => n + 1)}
+                  prepareSubtitles={prepareSubtitles}
                 />
               )}
 
@@ -842,6 +983,10 @@ export default function EditorScreen() {
                   onCancel={handleCancelDub}
                   onSaveKey={handleSaveKey}
                   onSeek={(time) => setSeekRequest({ time, key: Date.now() })}
+                  onEditLine={setEditingLineId}
+                  editedIds={editedIds}
+                  burnIn={burnIn}
+                  onBurnInChange={setBurnIn}
                 >
                   <DubVoiceSection
                     voice={voiceTrack}
@@ -850,13 +995,23 @@ export default function EditorScreen() {
                     disabled={!videoDuration || !geminiKey || dubStage !== null}
                     originalVolume={originalVolume}
                     voiceVolume={voiceVolume}
-                    onMake={handleMakeVoice}
+                    onMake={(name) => handleMakeVoice(name)}
+                    pending={pendingVoice}
+                    onApplyChanges={handleApplyChanges}
                     onCancel={handleCancelVoice}
                     onTry={handleTryVoice}
                     onVolume={handleVolume}
                     onDraggingChange={handleDraggingChange}
                   />
                 </DubPanel>
+              )}
+              {!clip && (
+                <DubLineEditor
+                  line={editingLine}
+                  onClose={() => setEditingLineId(null)}
+                  onSave={handleSaveLine}
+                  onDelete={handleDeleteLine}
+                />
               )}
 
               <View style={styles.info}>
@@ -872,6 +1027,7 @@ export default function EditorScreen() {
           </View>
         </ScrollView>
       ) : null}
+      {!clip && <SubtitleImageMaker ref={subtitleMakerRef} />}
     </SafeAreaView>
   );
 }

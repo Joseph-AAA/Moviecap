@@ -139,6 +139,22 @@ export interface DubVoice {
   /** Lines that got a voice (some may fail and be skipped). */
   lineCount: number;
   generatedAt: string;
+  /**
+   * Each line's own voice piece (by segment id), so an edited line can be
+   * re-spoken alone. Missing on voices made before line editing existed.
+   */
+  lines?: Record<string, DubVoiceLine>;
+}
+
+/** One line's voice piece and what it was made from. */
+export interface DubVoiceLine {
+  /** file:// URI of the spoken line (.wav, silence trimmed, normal speed). */
+  uri: string;
+  /** The Burmese text it speaks. */
+  text: string;
+  /** The line's times when the voice track was last built. */
+  start: number;
+  end: number;
 }
 
 export interface AudioSettings {

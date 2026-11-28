@@ -432,6 +432,11 @@ export interface FinalArgsInput {
    * the original sound. Volumes are 0-1 (1 = unchanged).
    */
   dub?: { path: string; originalVolume: number; voiceVolume: number } | null;
+  /**
+   * Burmese subtitles as transparent images (plain paths), with times
+   * already relative to the exported range. Drawn last: above the blur.
+   */
+  subtitles?: { path: string; start: number; end: number }[];
 }
 
 /**
@@ -482,11 +487,41 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     audioFilter = `[${dubIndex}:a]volume=${num(dub.voiceVolume)},apad[aout]`;
   }
 
-  const graph = [blurFilter, audioFilter].filter(Boolean).join(";");
+  // Subtitle images: one input each, overlaid at the bottom (5% up),
+  // centred, scaled to 94% of the video width, only during their line.
+  const subtitles = (input.subtitles ?? []).filter((s) => s.end > s.start);
+  const firstSubtitleIndex = 1 + (hasAudio ? 1 : 0) + (dub ? 1 : 0);
+  const subtitleInputs = subtitles.flatMap((s) => ["-i", s.path]);
+  let subtitleFilter: string | null = null;
+  if (subtitles.length > 0) {
+    const subWidth = even(source.width * 0.94);
+    let current = blurFilter ? "vblur" : "0:v";
+    const parts: string[] = [];
+    subtitles.forEach((s, i) => {
+      const next = i === subtitles.length - 1 ? "vout" : `vs${i}`;
+      parts.push(
+        `[${firstSubtitleIndex + i}:v]scale=${subWidth}:-1[sub${i}]`,
+        `[${current}][sub${i}]overlay=x=(main_w-overlay_w)/2:y=main_h*0.95-overlay_h:` +
+          `enable='between(t,${num(s.start)},${num(s.end)})'[${next}]`,
+      );
+      current = next;
+    });
+    subtitleFilter = parts.join(";");
+  }
+  // With subtitles, the blur's output feeds them instead of being final.
+  const blurPart =
+    blurFilter && subtitleFilter
+      ? blurFilter.replace(/\[vout\]$/, "[vblur]")
+      : blurFilter;
+  const videoOut = blurFilter || subtitleFilter ? "[vout]" : "0:v:0";
+
+  const graph = [blurPart, subtitleFilter, audioFilter]
+    .filter(Boolean)
+    .join(";");
   const video = [
     ...(graph ? ["-filter_complex", graph] : []),
     "-map",
-    blurFilter ? "[vout]" : "0:v:0",
+    videoOut,
   ];
   const audioCodec = ["-c:a", "aac", "-b:a", "160k", "-ar", String(AUDIO_RATE)];
   const audioOutput = audioFilter
@@ -505,6 +540,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     listPath,
     ...audioInput,
     ...dubInput,
+    ...subtitleInputs,
     ...video,
     ...audioOutput,
     ...videoCodecArgs(encoder, source, "final"),
