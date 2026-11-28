@@ -1,6 +1,7 @@
 import BlurOverlay from "@/components/editor/BlurOverlay";
 import BlurPanel from "@/components/editor/BlurPanel";
 import DefaultEditPanel from "@/components/editor/DefaultEditPanel";
+import DubPanel from "@/components/editor/DubPanel";
 import ExportCard from "@/components/editor/ExportCard";
 import EditedPreviewBar, {
   type EditedPreviewStatus,
@@ -14,10 +15,12 @@ import {
 import VideoPreview from "@/components/editor/VideoPreview";
 import { MovieCapColors as C } from "@/constants/theme";
 import {
+  getGeminiKey,
   getMyDefaultPreset,
   getProjectById,
   getProjectEdit,
   getProjectExportById,
+  saveGeminiKey,
   saveMyDefaultPreset,
   saveProjectEdit,
 } from "@/services/database";
@@ -34,6 +37,12 @@ import {
 import type { EditConfig, MyDefaultPreset } from "@/types/edit";
 import type { ProjectExport, VideoProject } from "@/types/project";
 import { clipDisplayName, formatClipDuration } from "@/utils/exportFormat";
+import {
+  TranscribeCancelledError,
+  transcribeToBurmese,
+  type TranscribeHandle,
+  type TranscribeStage,
+} from "@/services/dub/transcribe";
 import { addBlur, deleteBlur, updateBlur } from "@/services/timeline/blur";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -78,8 +87,14 @@ export default function EditorScreen() {
   // Playhead is kept in a ref: it changes 10x per second and only matters
   // when "Add at playhead" is pressed, so it must not re-render the screen.
   const playheadRef = useRef(0);
+  const dubSegmentsRef = useRef<{ start: number; end: number }[]>([]);
+  const [dubLineStart, setDubLineStart] = useState(-1);
   const handlePlayheadChange = useCallback((time: number) => {
     playheadRef.current = time;
+    const line = dubSegmentsRef.current.find(
+      (s) => time >= s.start && time < s.end,
+    );
+    setDubLineStart(line ? line.start : -1);
   }, []);
 
   // The user's reusable My Default; reloaded when returning from its setup.
@@ -226,6 +241,66 @@ export default function EditorScreen() {
     editNow((base) => deleteBlur(base, blurId));
     setSelectedBlurId((current) => (current === blurId ? null : current));
   };
+  // ---- AI Dub step 1: listen & translate with the user's Gemini key.
+  const [geminiKey, setGeminiKey] = useState<string | null | undefined>(
+    undefined,
+  );
+  useEffect(() => {
+    getGeminiKey()
+      .then(setGeminiKey)
+      .catch(() => setGeminiKey(null));
+  }, []);
+  const handleSaveKey = (key: string | null) => {
+    setGeminiKey(key);
+    saveGeminiKey(key).catch((err) => {
+      console.error("Failed to save Gemini key:", err);
+      Alert.alert("Could not save the key", "Please try again.");
+    });
+  };
+  const [dubStage, setDubStage] = useState<TranscribeStage | null>(null);
+  const [dubError, setDubError] = useState<string | null>(null);
+  const dubHandleRef = useRef<TranscribeHandle | null>(null);
+  useEffect(() => () => dubHandleRef.current?.cancel(), []);
+  const dub = editConfig?.dub ?? null;
+  useEffect(() => {
+    dubSegmentsRef.current = dub?.segments ?? [];
+  }, [dub]);
+
+  const handleStartDub = () => {
+    if (!project || !videoDuration || !geminiKey) return;
+    setDubError(null);
+    setDubStage("audio");
+    const handle = transcribeToBurmese(
+      project.originalUri,
+      videoDuration,
+      geminiKey,
+      setDubStage,
+    );
+    dubHandleRef.current = handle;
+    handle.done
+      .then((track) => {
+        editNow((base) => ({ ...base, dub: track }));
+      })
+      .catch((err) => {
+        if (err instanceof TranscribeCancelledError) return;
+        console.warn("AI Dub failed:", err);
+        setDubError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (dubHandleRef.current === handle) dubHandleRef.current = null;
+        setDubStage(null);
+      });
+  };
+  const handleCancelDub = () => {
+    dubHandleRef.current?.cancel();
+    dubHandleRef.current = null;
+    setDubStage(null);
+  };
+  const [seekRequest, setSeekRequest] = useState<{
+    time: number;
+    key: number;
+  } | null>(null);
+
   const changeBlurIntensity = (blurId: string, intensity: number) =>
     editNow((base) => updateBlur(base, blurId, { intensity }));
   const blurs = editConfig?.custom.blurs ?? [];
@@ -421,6 +496,7 @@ export default function EditorScreen() {
                 onDurationLoaded={setVideoDuration}
                 onPlayheadChange={handlePlayheadChange}
                 onZoomChange={setVideoZoomed}
+                seekRequest={seekRequest}
                 videoHeight={
                   isLandscape ? Math.round(window.height * 0.42) : undefined
                 }
@@ -539,6 +615,21 @@ export default function EditorScreen() {
                   onSelect={setSelectedBlurId}
                   onChangeTimes={() => {}}
                   onChangeIntensity={changeBlurIntensity}
+                />
+              )}
+
+              {!clip && (
+                <DubPanel
+                  dub={dub}
+                  apiKey={geminiKey}
+                  stage={dubStage}
+                  error={dubError}
+                  disabled={!videoDuration}
+                  currentTime={dubLineStart}
+                  onStart={handleStartDub}
+                  onCancel={handleCancelDub}
+                  onSaveKey={handleSaveKey}
+                  onSeek={(time) => setSeekRequest({ time, key: Date.now() })}
                 />
               )}
 

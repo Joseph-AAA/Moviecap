@@ -583,3 +583,31 @@ export async function deleteProjectExport(
 //     id,
 //   );
 // }
+
+// ---- AI Dub: the user's own free Gemini key (stored only on this phone).
+const GEMINI_KEY = "gemini_api_key";
+
+export async function getGeminiKey(): Promise<string | null> {
+  await initializeDatabase();
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<{ value: string }>(
+    "SELECT value FROM app_settings WHERE key = ?",
+    GEMINI_KEY,
+  );
+  return row?.value ? row.value : null;
+}
+
+export async function saveGeminiKey(key: string | null): Promise<void> {
+  await initializeDatabase();
+  const db = await getDatabase();
+  if (!key) {
+    await db.runAsync("DELETE FROM app_settings WHERE key = ?", GEMINI_KEY);
+    return;
+  }
+  await db.runAsync(
+    `INSERT OR REPLACE INTO app_settings (key, value, updatedAt) VALUES (?, ?, ?)`,
+    GEMINI_KEY,
+    key,
+    new Date().toISOString(),
+  );
+}

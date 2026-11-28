@@ -106,6 +106,28 @@ export interface DefaultEdit {
   freezes: FreezeEffect[];
 }
 
+/** One spoken line: the original words and the Burmese to show and speak. */
+export interface DubSegment {
+  id: string;
+  /** Source times (seconds). */
+  start: number;
+  end: number;
+  /** What was said, in the video's language. */
+  original: string;
+  /** Burmese (Myanmar Unicode); the user can edit it. */
+  text: string;
+}
+
+/** The AI's listening + translation result for the whole source video. */
+export interface DubTrack {
+  /** Language heard in the video, e.g. "English". */
+  sourceLanguage: string;
+  segments: DubSegment[];
+  /** Which AI made it (e.g. "gemini-3.5-flash-lite"). */
+  model: string;
+  generatedAt: string;
+}
+
 export interface AudioSettings {
   /** Burmese voice volume, 0–2 (1 = unchanged). */
   dubVolume: number;
@@ -135,6 +157,8 @@ export interface EditConfig {
   };
   audio: AudioSettings;
   subtitles: SubtitleSettings;
+  /** AI Dub: Burmese lines (missing on edits saved before AI Dub). */
+  dub?: DubTrack | null;
   updatedAt: string;
 }
 
