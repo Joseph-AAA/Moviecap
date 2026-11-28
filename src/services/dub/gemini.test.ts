@@ -162,6 +162,13 @@ describe("Gemini errors", () => {
       ).kind,
       "quota",
     );
+    assert.match(
+      classifyGeminiError(
+        402,
+        '{"error":{"message":"Prepayment credits are depleted."}}',
+      ).message,
+      /credit is used up/,
+    );
     assert.equal(
       classifyGeminiError(404, '{"error":{"message":"models/x is not found"}}')
         .kind,

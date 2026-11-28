@@ -164,12 +164,24 @@ export function classifyGeminiError(status: number, body: string): GeminiError {
     );
   }
   if (
+    status === 402 ||
+    text.includes("prepay") ||
+    text.includes("insufficient credit") ||
+    text.includes("credits are depleted")
+  ) {
+    return new GeminiError(
+      "Your Gemini credit is used up. Add more in Google AI Studio → Billing (e.g. MYR 20), then try again.",
+      "quota",
+      status,
+    );
+  }
+  if (
     status === 429 ||
     text.includes("quota") ||
     text.includes("resource_exhausted")
   ) {
     return new GeminiError(
-      "Gemini's free limit is used up for now. Please wait a little (or until tomorrow) and try again.",
+      "Gemini's limit is reached for now (on the free plan: the daily limit). Please wait a little and try again.",
       "quota",
       status,
     );
