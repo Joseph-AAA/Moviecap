@@ -224,6 +224,13 @@ function startRender(job: RenderJob): RenderHandle {
           source,
           encoder: finalEncoder,
           blurs: config.custom.blurs,
+          dub: config.dub?.voice
+            ? {
+                path: toFsPath(config.dub.voice.trackUri),
+                originalVolume: config.audio.originalVolume,
+                voiceVolume: config.audio.dubVolume,
+              }
+            : null,
         });
       try {
         await run(finalArgs(encoder));

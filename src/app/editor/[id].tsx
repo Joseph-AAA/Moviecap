@@ -2,6 +2,7 @@ import BlurOverlay from "@/components/editor/BlurOverlay";
 import BlurPanel from "@/components/editor/BlurPanel";
 import DefaultEditPanel from "@/components/editor/DefaultEditPanel";
 import DubPanel from "@/components/editor/DubPanel";
+import DubVoiceSection from "@/components/editor/DubVoiceSection";
 import ExportCard from "@/components/editor/ExportCard";
 import EditedPreviewBar, {
   type EditedPreviewStatus,
@@ -43,6 +44,12 @@ import {
   type TranscribeHandle,
   type TranscribeStage,
 } from "@/services/dub/transcribe";
+import {
+  makeBurmeseVoice,
+  tryVoice,
+  VoiceCancelledError,
+  type VoiceHandle,
+} from "@/services/dub/voice";
 import { addBlur, deleteBlur, updateBlur } from "@/services/timeline/blur";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -296,6 +303,103 @@ export default function EditorScreen() {
     dubHandleRef.current = null;
     setDubStage(null);
   };
+
+  // ---- AI Dub step 3: the Burmese voice track + the two volumes.
+  const [voiceProgress, setVoiceProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const voiceHandleRef = useRef<VoiceHandle | null>(null);
+  useEffect(() => () => voiceHandleRef.current?.cancel(), []);
+
+  const handleMakeVoice = (voiceName: string) => {
+    if (!project || !videoDuration || !geminiKey || !dub) return;
+    setVoiceError(null);
+    setVoiceProgress({ done: 0, total: dub.segments.length });
+    const handle = makeBurmeseVoice(
+      project.id,
+      dub.segments,
+      voiceName,
+      geminiKey,
+      videoDuration,
+      (done, total) => setVoiceProgress({ done, total }),
+    );
+    voiceHandleRef.current = handle;
+    handle.done
+      .then((voice) => {
+        editNow((base) => {
+          if (!base.dub) return base;
+          const first = !base.dub.voice;
+          return {
+            ...base,
+            dub: { ...base.dub, voice },
+            // First voice: the Burmese leads, the original stays softly underneath.
+            audio: first
+              ? { ...base.audio, originalVolume: 0.3, dubVolume: 1 }
+              : base.audio,
+          };
+        });
+      })
+      .catch((err) => {
+        if (err instanceof VoiceCancelledError) return;
+        console.warn("Burmese voice failed:", err);
+        setVoiceError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (voiceHandleRef.current === handle) voiceHandleRef.current = null;
+        setVoiceProgress(null);
+      });
+  };
+  const handleCancelVoice = () => {
+    voiceHandleRef.current?.cancel();
+    voiceHandleRef.current = null;
+    setVoiceProgress(null);
+  };
+  const handleTryVoice = (voiceName: string) => {
+    if (!geminiKey || !dub || dub.segments.length === 0) {
+      return Promise.reject(new Error("There are no Burmese lines yet."));
+    }
+    // The line under the playhead, else the first one.
+    const time = playheadRef.current;
+    const line =
+      dub.segments.find((s) => time >= s.start && time < s.end) ??
+      dub.segments[0];
+    return tryVoice(
+      line.text,
+      voiceName,
+      geminiKey,
+      new AbortController().signal,
+    );
+  };
+
+  // Volumes: heard live while dragging, saved on release.
+  const [volumeDraft, setVolumeDraft] = useState<{
+    original?: number;
+    voice?: number;
+  }>({});
+  const originalVolume =
+    volumeDraft.original ?? editConfig?.audio.originalVolume ?? 1;
+  const voiceVolume = volumeDraft.voice ?? editConfig?.audio.dubVolume ?? 1;
+  const handleVolume = (
+    kind: "original" | "voice",
+    value: number,
+    final: boolean,
+  ) => {
+    if (!final) {
+      setVolumeDraft((d) => ({ ...d, [kind]: value }));
+      return;
+    }
+    setVolumeDraft((d) => ({ ...d, [kind]: undefined }));
+    editNow((base) => ({
+      ...base,
+      audio:
+        kind === "original"
+          ? { ...base.audio, originalVolume: value }
+          : { ...base.audio, dubVolume: value },
+    }));
+  };
+  const voiceTrack = dub?.voice ?? null;
   const [seekRequest, setSeekRequest] = useState<{
     time: number;
     key: number;
@@ -361,7 +465,12 @@ export default function EditorScreen() {
   const motionConfig = useMemo(
     () =>
       editConfig
-        ? { ...editConfig, custom: { ...editConfig.custom, blurs: [] } }
+        ? {
+            ...editConfig,
+            custom: { ...editConfig.custom, blurs: [] },
+            // The voice is played live too; it never needs a preview render.
+            dub: null,
+          }
         : null,
     [editConfig],
   );
@@ -497,6 +606,15 @@ export default function EditorScreen() {
                 onPlayheadChange={handlePlayheadChange}
                 onZoomChange={setVideoZoomed}
                 seekRequest={seekRequest}
+                dubAudio={
+                  voiceTrack && !clip
+                    ? {
+                        trackUri: voiceTrack.trackUri,
+                        originalVolume,
+                        voiceVolume,
+                      }
+                    : null
+                }
                 videoHeight={
                   isLandscape ? Math.round(window.height * 0.42) : undefined
                 }
@@ -630,7 +748,21 @@ export default function EditorScreen() {
                   onCancel={handleCancelDub}
                   onSaveKey={handleSaveKey}
                   onSeek={(time) => setSeekRequest({ time, key: Date.now() })}
-                />
+                >
+                  <DubVoiceSection
+                    voice={voiceTrack}
+                    progress={voiceProgress}
+                    error={voiceError}
+                    disabled={!videoDuration || !geminiKey || dubStage !== null}
+                    originalVolume={originalVolume}
+                    voiceVolume={voiceVolume}
+                    onMake={handleMakeVoice}
+                    onCancel={handleCancelVoice}
+                    onTry={handleTryVoice}
+                    onVolume={handleVolume}
+                    onDraggingChange={handleDraggingChange}
+                  />
+                </DubPanel>
               )}
 
               <View style={styles.info}>

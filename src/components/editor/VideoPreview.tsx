@@ -21,6 +21,7 @@ import {
 } from "react-native";
 
 import { liveBlur } from "@/components/editor/liveBlur";
+import { useDubPlayback } from "@/components/editor/useDubPlayback";
 import EffectsPreviewOverlay, {
   type PreviewTransition,
 } from "@/components/editor/EffectsPreviewOverlay";
@@ -59,6 +60,8 @@ interface VideoPreviewProps {
   onZoomChange?: (zoomed: boolean) => void;
   /** Fixed picture height (landscape: smaller, so the timelines fit). */
   videoHeight?: number;
+  /** AI Dub: Burmese voice track played with the video, and both volumes (0-1). */
+  dubAudio?: { trackUri: string; originalVolume: number; voiceVolume: number } | null;
 }
 
 /** Where the picture sits inside the player area (black bars excluded). */
@@ -98,6 +101,7 @@ export default function VideoPreview({
   aboveTimeline,
   videoHeight,
   onZoomChange,
+  dubAudio,
 }: VideoPreviewProps) {
   const videoUri = useMemo(() => new File(uri).contentUri, [uri]);
   const player = useVideoPlayer(videoUri);
@@ -108,6 +112,13 @@ export default function VideoPreview({
   });
 
   const [currentTime, setCurrentTime] = useState(0);
+  useDubPlayback(player, {
+    trackUri: dubAudio?.trackUri,
+    isPlaying,
+    currentTime,
+    originalVolume: dubAudio?.originalVolume ?? 1,
+    voiceVolume: dubAudio?.voiceVolume ?? 1,
+  });
   const [duration, setDuration] = useState(0);
   const [barWidth, setBarWidth] = useState(0);
 

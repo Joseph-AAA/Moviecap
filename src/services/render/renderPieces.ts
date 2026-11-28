@@ -28,7 +28,13 @@
  * Only filters present in the bundled FFmpegKit "min" build are used.
  */
 
-import type { BlurRegion, FreezeEffect, Timeline, TransitionKind, ZoomDirection } from "@/types/edit";
+import type {
+  BlurRegion,
+  FreezeEffect,
+  Timeline,
+  TransitionKind,
+  ZoomDirection,
+} from "@/types/edit";
 import { buildBlurFilter } from "../timeline/blur.ts";
 
 export interface SourceInfo {
@@ -53,13 +59,22 @@ export interface PiecePlan {
   frames: number;
   content:
     | { type: "clip"; sourceStart: number }
-    | { type: "freeze"; freeze: FreezeEffect; zoomFrom: number; zoomTo: number };
+    | {
+        type: "freeze";
+        freeze: FreezeEffect;
+        zoomFrom: number;
+        zoomTo: number;
+      };
   /**
    * Transition INTO this piece. The outgoing layer is the last `frames` of
    * the previous piece's rendered file (`fromPiece`), so it already contains
    * a freeze's zoom, and nothing re-reads the long source video.
    */
-  transitionIn: { kind: TransitionKind; frames: number; fromPiece: number } | null;
+  transitionIn: {
+    kind: TransitionKind;
+    frames: number;
+    fromPiece: number;
+  } | null;
 }
 
 /**
@@ -201,7 +216,11 @@ export function planPieces(timeline: Timeline, fps: number): PiecePlan[] {
     );
     if (frames < 2) continue; // too short to see; plain cut
 
-    plans[afterPlan].transitionIn = { kind: cut.transition.kind, frames, fromPiece: beforePlan };
+    plans[afterPlan].transitionIn = {
+      kind: cut.transition.kind,
+      frames,
+      fromPiece: beforePlan,
+    };
   }
 
   return plans;
@@ -219,16 +238,27 @@ export interface PieceArgsInput {
 
 /** FFmpeg arguments that render ONE piece (video only, exact frame count). */
 export function buildPieceArgs(input: PieceArgsInput): string[] {
-  const { piece, source, inputPath, outputPath, encoder, previousPiecePath } = input;
+  const { piece, source, inputPath, outputPath, encoder, previousPiecePath } =
+    input;
   const width = even(source.width);
   const height = even(source.height);
   const fps = outputFps(source);
   const normalise = `fps=${fps},scale=${width}:${height}:flags=bicubic,setsar=1,format=yuv420p,settb=AVTB`;
 
-  const zoomStill = (label: string, freeze: FreezeEffect, frames: number, from: number, to: number, out: string) => {
+  const zoomStill = (
+    label: string,
+    freeze: FreezeEffect,
+    frames: number,
+    from: number,
+    to: number,
+    out: string,
+  ) => {
     // Smoothstep easing: gradual start and gradual stop (cinematic, no jerk).
     const p = `(on/${Math.max(1, frames - 1)})`;
-    const zoom = from === to ? num(to) : `${num(from)}+(${num(to - from)})*${p}*${p}*(3-2*${p})`;
+    const zoom =
+      from === to
+        ? num(to)
+        : `${num(from)}+(${num(to - from)})*${p}*${p}*(3-2*${p})`;
     const origin = zoomOrigin(freeze.zoomDirection);
     return (
       `[${label}]trim=end_frame=1,setpts=PTS-STARTPTS,` +
@@ -246,8 +276,22 @@ export function buildPieceArgs(input: PieceArgsInput): string[] {
   const STILL_READ_SECONDS = 0.25;
   const inputs: string[] =
     piece.content.type === "clip"
-      ? ["-ss", num(piece.content.sourceStart), "-t", num(piece.frames / fps + 0.5), "-i", inputPath]
-      : ["-ss", num(piece.content.freeze.sourceTime), "-t", num(STILL_READ_SECONDS), "-i", inputPath];
+      ? [
+          "-ss",
+          num(piece.content.sourceStart),
+          "-t",
+          num(piece.frames / fps + 0.5),
+          "-i",
+          inputPath,
+        ]
+      : [
+          "-ss",
+          num(piece.content.freeze.sourceTime),
+          "-t",
+          num(STILL_READ_SECONDS),
+          "-i",
+          inputPath,
+        ];
   const filters: string[] = [];
   const own = piece.transitionIn ? "o" : "v";
 
@@ -255,13 +299,21 @@ export function buildPieceArgs(input: PieceArgsInput): string[] {
     filters.push(`[0:v]${normalise}[${own}]`);
   } else {
     filters.push(
-      zoomStill("0:v", piece.content.freeze, piece.frames, piece.content.zoomFrom, piece.content.zoomTo, own),
+      zoomStill(
+        "0:v",
+        piece.content.freeze,
+        piece.frames,
+        piece.content.zoomFrom,
+        piece.content.zoomTo,
+        own,
+      ),
     );
   }
 
   if (piece.transitionIn) {
     const { kind, frames } = piece.transitionIn;
-    if (!previousPiecePath) throw new Error("A transition needs the previous piece's file.");
+    if (!previousPiecePath)
+      throw new Error("A transition needs the previous piece's file.");
     // Input 1: the LAST `frames` of the previous piece, still MOVING (an
     // overlap transition between two different moments, so the effect is
     // clearly visible). -sseof seeks that far before its end; -t limits the
@@ -283,7 +335,9 @@ export function buildPieceArgs(input: PieceArgsInput): string[] {
 
     if (!mask) {
       filters.push(outgoing(frames));
-      filters.push(`[h][o]xfade=${xfadeTransition(kind)}:duration=${num(frames / fps, 4)}:offset=0[v]`);
+      filters.push(
+        `[h][o]xfade=${xfadeTransition(kind)}:duration=${num(frames / fps, 4)}:offset=0[v]`,
+      );
     } else {
       // Mask transitions: the pattern is computed on a TINY image and
       // enlarged with hard edges, then mixes old (A) into new (B). This is
@@ -328,16 +382,36 @@ export function videoCodecArgs(
   stage: "piece" | "final",
 ): string[] {
   const fps = outputFps(source);
-  const base = source.videoBitrate > 0 ? Math.round(source.videoBitrate) : FALLBACK_BITRATE;
+  const base =
+    source.videoBitrate > 0
+      ? Math.round(source.videoBitrate)
+      : FALLBACK_BITRATE;
   const bitrate = Math.min(MAX_BITRATE, stage === "piece" ? base * 2 : base);
   return encoder === "h264_mediacodec"
-    ? ["-c:v", "h264_mediacodec", "-b:v", String(bitrate), "-g", String(Math.round(fps))]
-    : ["-c:v", "mpeg4", "-q:v", stage === "piece" ? "2" : "3", "-g", String(Math.round(fps))];
+    ? [
+        "-c:v",
+        "h264_mediacodec",
+        "-b:v",
+        String(bitrate),
+        "-g",
+        String(Math.round(fps)),
+      ]
+    : [
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        stage === "piece" ? "2" : "3",
+        "-g",
+        String(Math.round(fps)),
+      ];
 }
 
 /** Contents of the concat-demuxer list file. */
 export function buildConcatList(piecePaths: string[]): string {
-  return piecePaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join("\n") + "\n";
+  return (
+    piecePaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join("\n") +
+    "\n"
+  );
 }
 
 export interface FinalArgsInput {
@@ -353,6 +427,11 @@ export interface FinalArgsInput {
   encoder: VideoEncoder;
   /** User blur regions (source times); applied in this final encode. */
   blurs?: BlurRegion[];
+  /**
+   * AI Dub: the Burmese voice track (source timeline, plain path) mixed with
+   * the original sound. Volumes are 0-1 (1 = unchanged).
+   */
+  dub?: { path: string; originalVolume: number; voiceVolume: number } | null;
 }
 
 /**
@@ -361,7 +440,16 @@ export interface FinalArgsInput {
  * audio for the same range.
  */
 export function buildFinalArgs(input: FinalArgsInput): string[] {
-  const { listPath, inputPath, outputPath, rangeStart, duration, hasAudio, source, encoder } = input;
+  const {
+    listPath,
+    inputPath,
+    outputPath,
+    rangeStart,
+    duration,
+    hasAudio,
+    source,
+    encoder,
+  } = input;
 
   // Output time == source time - rangeStart (effects never change timing).
   const blurFilter = buildBlurFilter(
@@ -373,22 +461,57 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     "0:v",
     "vout",
   );
-  const video = blurFilter ? ["-filter_complex", blurFilter, "-map", "[vout]"] : ["-map", "0:v:0"];
-  // Input 1: the original audio for the range; mapped after the video.
-  const audioInput = hasAudio ? ["-ss", num(rangeStart), "-t", num(duration), "-i", inputPath] : [];
-  const audioOutput = hasAudio
-    ? ["-map", "1:a:0", "-c:a", "aac", "-b:a", "160k", "-ar", String(AUDIO_RATE)]
+  // Inputs: 0 = joined pieces (video); 1 = original audio for the range
+  // (if any); then the Burmese voice track for the same range (if any).
+  const { dub } = input;
+  const audioInput = hasAudio
+    ? ["-ss", num(rangeStart), "-t", num(duration), "-i", inputPath]
     : [];
+  const dubIndex = hasAudio ? 2 : 1;
+  const dubInput = dub
+    ? ["-ss", num(rangeStart), "-t", num(duration), "-i", dub.path]
+    : [];
+
+  let audioFilter: string | null = null;
+  if (dub && hasAudio) {
+    audioFilter =
+      `[1:a]volume=${num(dub.originalVolume)}[orig];` +
+      `[${dubIndex}:a]volume=${num(dub.voiceVolume)}[voice];` +
+      `[orig][voice]amix=inputs=2:duration=first:normalize=0[aout]`;
+  } else if (dub) {
+    audioFilter = `[${dubIndex}:a]volume=${num(dub.voiceVolume)},apad[aout]`;
+  }
+
+  const graph = [blurFilter, audioFilter].filter(Boolean).join(";");
+  const video = [
+    ...(graph ? ["-filter_complex", graph] : []),
+    "-map",
+    blurFilter ? "[vout]" : "0:v:0",
+  ];
+  const audioCodec = ["-c:a", "aac", "-b:a", "160k", "-ar", String(AUDIO_RATE)];
+  const audioOutput = audioFilter
+    ? ["-map", "[aout]", ...audioCodec]
+    : hasAudio
+      ? ["-map", "1:a:0", ...audioCodec]
+      : [];
 
   return [
     "-y",
-    "-f", "concat", "-safe", "0", "-i", listPath,
+    "-f",
+    "concat",
+    "-safe",
+    "0",
+    "-i",
+    listPath,
     ...audioInput,
+    ...dubInput,
     ...video,
     ...audioOutput,
     ...videoCodecArgs(encoder, source, "final"),
-    "-t", num(duration),
-    "-movflags", "+faststart",
+    "-t",
+    num(duration),
+    "-movflags",
+    "+faststart",
     outputPath,
   ];
 }

@@ -204,13 +204,17 @@ export function createEmptyEditConfig(
   };
 }
 
-/** True when the edit changes the picture (default or custom effects). */
+/**
+ * True when Export must render (picture effects, blur, or a Burmese voice
+ * track) instead of a plain trim.
+ */
 export function hasEditEffects(config: EditConfig): boolean {
   return (
     config.defaultEdit !== null ||
     config.custom.transitions.length > 0 ||
     config.custom.freezes.length > 0 ||
-    config.custom.blurs.length > 0
+    config.custom.blurs.length > 0 ||
+    Boolean(config.dub?.voice)
   );
 }
 

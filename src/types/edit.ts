@@ -126,6 +126,19 @@ export interface DubTrack {
   /** Which AI made it (e.g. "gemini-3.5-flash-lite"). */
   model: string;
   generatedAt: string;
+  /** The spoken Burmese track (made in step 3), or missing. */
+  voice?: DubVoice | null;
+}
+
+/** All Burmese lines spoken and placed at their times, as one audio file. */
+export interface DubVoice {
+  /** Gemini voice name, e.g. "Kore". */
+  name: string;
+  /** file:// URI of the whole-video voice track (.m4a, source timeline). */
+  trackUri: string;
+  /** Lines that got a voice (some may fail and be skipped). */
+  lineCount: number;
+  generatedAt: string;
 }
 
 export interface AudioSettings {

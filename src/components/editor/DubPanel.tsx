@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -37,6 +37,8 @@ interface DubPanelProps {
   onCancel: () => void;
   onSaveKey: (key: string | null) => void;
   onSeek: (time: number) => void;
+  /** Voice + volume controls, shown once there are lines. */
+  children?: ReactNode;
 }
 
 const formatTime = (seconds: number) => {
@@ -60,6 +62,7 @@ export default function DubPanel({
   onCancel,
   onSaveKey,
   onSeek,
+  children,
 }: DubPanelProps) {
   const [keyOpen, setKeyOpen] = useState(false);
   const busy = stage !== null;
@@ -166,6 +169,7 @@ export default function DubPanel({
               })}
             </ScrollView>
           )}
+          {dub.segments.length > 0 && children}
         </>
       )}
 
