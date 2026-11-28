@@ -34,9 +34,17 @@ export default function RootLayout() {
               backgroundColor: "#101014",
             },
             animation: "ios_from_right",
+            // Every screen stays upright; only the Edit page can turn.
+            orientation: "portrait",
           }}
         >
           <Stack.Screen name="(tabs)" />
+
+          {/* Edit page: turn the phone for video on the left, tools on the right. */}
+          <Stack.Screen
+            name="editor/[id]"
+            options={{ orientation: "default" }}
+          />
 
           <Stack.Screen
             name="import-video"

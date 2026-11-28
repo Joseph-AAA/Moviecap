@@ -106,7 +106,7 @@ export default function DefaultEditPanel({
   const handleUnapplyPress = () => {
     Alert.alert(
       "Unapply Default Edit?",
-      "Removes the automatic cuts, transitions and freeze frames. Your own effects, blur and the original video are kept.",
+      "Removes all transitions and the automatic freeze frames. Blur and the original video are kept.",
       [
         { text: "Cancel", style: "cancel" },
         { text: "Unapply", style: "destructive", onPress: onUnapply },
@@ -308,10 +308,6 @@ export default function DefaultEditPanel({
             </Text>
           ))}
 
-          <Text style={{ color: C.secondaryText, fontSize: 11 }}>
-            Press play to preview. The preview is approximate; the exported
-            video is rendered exactly.
-          </Text>
         </View>
       )}
     </View>

@@ -223,6 +223,7 @@ function startRender(job: RenderJob): RenderHandle {
           hasAudio: source.hasAudio,
           source,
           encoder: finalEncoder,
+          blurs: config.custom.blurs,
         });
       try {
         await run(finalArgs(encoder));
@@ -290,52 +291,6 @@ export function renderProjectEdit(
         duration,
         `Edited · ${new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" })}`,
       ),
-  });
-}
-
-/** Seconds of normal video shown before and after a previewed transition. */
-const PREVIEW_MARGIN_SECONDS = 1.5;
-const PREVIEW_MAX_WIDTH = 360;
-
-/** Where a transition preview at `cutTime` starts and ends (source seconds). */
-export function transitionPreviewRange(
-  config: EditConfig,
-  cutTime: number,
-  transitionSeconds: number,
-): { start: number; end: number } {
-  // The outgoing layer is the last `transitionSeconds` before the cut, so
-  // start early enough to include it plus a short lead-in.
-  return {
-    start: Math.max(0, cutTime - transitionSeconds - PREVIEW_MARGIN_SECONDS),
-    end: Math.min(config.sourceDuration, cutTime + transitionSeconds + PREVIEW_MARGIN_SECONDS),
-  };
-}
-
-/**
- * Preview: render ONE transition exactly like the export will (same engine),
- * but small (360 px wide) and only around the cut, into a temporary file.
- * Nothing is saved to the project; older previews are deleted first.
- */
-export function renderTransitionPreview(
-  config: EditConfig,
-  cutTime: number,
-  transitionSeconds: number,
-  onProgress: (fraction: number) => void,
-): RenderHandle {
-  const previews = new Directory(Paths.cache, "transition-previews");
-  try {
-    if (previews.exists) previews.delete();
-    previews.create({ intermediates: true, idempotent: true });
-  } catch (error) {
-    console.warn("Could not reset preview folder:", error);
-  }
-
-  return startRender({
-    config,
-    range: transitionPreviewRange(config, cutTime, transitionSeconds),
-    output: new File(previews, `preview-${Date.now()}.mp4`),
-    onProgress,
-    maxWidth: PREVIEW_MAX_WIDTH,
   });
 }
 

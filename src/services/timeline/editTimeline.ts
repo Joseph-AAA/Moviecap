@@ -245,12 +245,22 @@ export function applyDefaultEdit(
   };
 }
 
-/** Remove ONLY the Default Edit. Custom effects and settings are untouched. */
+/**
+ * Remove the Default / My Default edit AND every custom transition, so one
+ * button always returns a clean video (transitions are designed in My
+ * Default now; there is no per-video transition list any more). Custom
+ * freezes and blur regions are kept: Default never touches them.
+ */
 export function unapplyDefaultEdit(
   config: EditConfig,
   now: Date = new Date(),
 ): EditConfig {
-  return { ...config, defaultEdit: null, updatedAt: now.toISOString() };
+  return {
+    ...config,
+    defaultEdit: null,
+    custom: { ...config.custom, transitions: [] },
+    updatedAt: now.toISOString(),
+  };
 }
 
 // ---------------------------------------------------------------------------

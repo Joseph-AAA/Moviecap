@@ -1,9 +1,7 @@
+import BlurOverlay from "@/components/editor/BlurOverlay";
+import BlurPanel from "@/components/editor/BlurPanel";
 import DefaultEditPanel from "@/components/editor/DefaultEditPanel";
 import ExportCard from "@/components/editor/ExportCard";
-import TransitionPreview, {
-  type TransitionPreviewRequest,
-} from "@/components/editor/TransitionPreview";
-import TransitionsPanel from "@/components/editor/TransitionsPanel";
 import EditedPreviewBar, {
   type EditedPreviewStatus,
 } from "@/components/editor/EditedPreviewBar";
@@ -30,14 +28,13 @@ import {
   createEmptyEditConfig,
   hasEditEffects,
   presetFromConfig,
-  removeCustomTransition,
   resolveFreezes,
-  setCustomTransition,
   unapplyDefaultEdit,
 } from "@/services/timeline/editTimeline";
-import type { EditConfig, MyDefaultPreset, TransitionKind } from "@/types/edit";
+import type { EditConfig, MyDefaultPreset } from "@/types/edit";
 import type { ProjectExport, VideoProject } from "@/types/project";
 import { clipDisplayName, formatClipDuration } from "@/utils/exportFormat";
+import { addBlur, deleteBlur, updateBlur } from "@/services/timeline/blur";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -47,6 +44,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -83,7 +81,6 @@ export default function EditorScreen() {
   const handlePlayheadChange = useCallback((time: number) => {
     playheadRef.current = time;
   }, []);
-  const [seekRequest, setSeekRequest] = useState<{ time: number; key: number } | null>(null);
 
   // The user's reusable My Default; reloaded when returning from its setup.
   const [myDefault, setMyDefault] = useState<MyDefaultPreset | null>(null);
@@ -175,11 +172,71 @@ export default function EditorScreen() {
       setEditConfig(next);
     } catch (err) {
       console.error("Failed to save edit:", err);
-      Alert.alert("Could not save", "Your edit was not changed. Please try again.");
+      Alert.alert(
+        "Could not save",
+        "Your edit was not changed. Please try again.",
+      );
     } finally {
       setIsSavingEdit(false);
     }
   };
+
+  // ---- Blur Tool: changes show IMMEDIATELY and are saved in order in the
+  // background, so quick drags are never dropped (updateEdit above skips
+  // changes made while a save is running, which suits buttons, not drags).
+  const [selectedBlurId, setSelectedBlurId] = useState<string | null>(null);
+  const latestEditRef = useRef<EditConfig | null>(null);
+  useEffect(() => {
+    latestEditRef.current = editConfig;
+  }, [editConfig]);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  const editNow = (makeNext: (base: EditConfig) => EditConfig) => {
+    if (!project || !videoDuration) return;
+    const current = latestEditRef.current;
+    const base = current
+      ? { ...current, sourceDuration: videoDuration }
+      : createEmptyEditConfig(project.originalUri, videoDuration);
+    const next = makeNext(base);
+    latestEditRef.current = next;
+    setEditConfig(next);
+
+    const projectId = project.id;
+    saveQueueRef.current = saveQueueRef.current
+      .then(() => saveProjectEdit(projectId, next))
+      .catch((err) => {
+        console.error("Failed to save blur:", err);
+        Alert.alert(
+          "Could not save",
+          "Your last blur change was not saved. Please try again.",
+        );
+      });
+  };
+
+  const handleAddBlur = () => {
+    let newId: string | null = null;
+    editNow((base) => {
+      const result = addBlur(base);
+      newId = result.id;
+      return result.config;
+    });
+    if (newId) setSelectedBlurId(newId);
+  };
+  const handleDeleteBlur = (blurId: string) => {
+    editNow((base) => deleteBlur(base, blurId));
+    setSelectedBlurId((current) => (current === blurId ? null : current));
+  };
+  const changeBlurIntensity = (blurId: string, intensity: number) =>
+    editNow((base) => updateBlur(base, blurId, { intensity }));
+  const blurs = editConfig?.custom.blurs ?? [];
+
+  const window = useWindowDimensions();
+  const isLandscape = window.width > window.height;
+  // Landscape: each column scrolls inside the visible page height.
+  const [pageHeight, setPageHeight] = useState(0);
+  // Zoomed-in video: the page holds still so drags move the video.
+  const [videoZoomed, setVideoZoomed] = useState(false);
+  const canScroll = isScrollEnabled && !videoZoomed;
 
   const handleApplyDefault = (regenerate: boolean) =>
     void updateEdit((base) => applyDefaultEdit(base, { regenerate }));
@@ -195,7 +252,10 @@ export default function EditorScreen() {
   const handleSaveAsMine = async () => {
     if (!editConfig) return;
     try {
-      const preset = presetFromConfig({ ...editConfig, sourceDuration: videoDuration || editConfig.sourceDuration });
+      const preset = presetFromConfig({
+        ...editConfig,
+        sourceDuration: videoDuration || editConfig.sourceDuration,
+      });
       await saveMyDefaultPreset(preset);
       setMyDefault(preset);
       Alert.alert(
@@ -206,44 +266,6 @@ export default function EditorScreen() {
       console.error("Failed to save My Default:", err);
       Alert.alert("Could not save", "Please try again.");
     }
-  };
-
-  const handleSaveTransition = (at: number, kind: TransitionKind, duration: number) =>
-    void updateEdit((base) => setCustomTransition(base, at, kind, duration));
-
-  const handleRemoveTransition = (at: number) =>
-    void updateEdit((base) => removeCustomTransition(base, at));
-
-  // Exact preview of one transition (rendered like the export). Unsaved
-  // choices from the editor sheet are applied to a temporary copy only.
-  const [previewRequest, setPreviewRequest] = useState<TransitionPreviewRequest | null>(null);
-  const handlePreviewTransition = (at: number, kind: TransitionKind, duration: number) => {
-    const base =
-      editConfig ?? (project ? createEmptyEditConfig(project.originalUri, videoDuration) : null);
-    if (!base) return;
-
-    if (!isRenderingAvailable()) {
-      // Older app build: fall back to watching the cut in the live preview.
-      setSeekRequest({ time: Math.max(0, at - 1.5), key: Date.now() });
-      return;
-    }
-
-    const config = { ...base, sourceDuration: videoDuration || base.sourceDuration };
-    const current = buildTimeline(config).cuts.find((c) => Math.abs(c.sourceTime - at) < 0.05);
-    const isUnsaved =
-      !current?.transition ||
-      current.transition.kind !== kind ||
-      current.transition.duration !== duration;
-    const previewConfig = isUnsaved ? setCustomTransition(config, at, kind, duration) : config;
-    // Use the length that will really be rendered (long ones are shortened to fit).
-    const resolved = buildTimeline(previewConfig).cuts.find((c) => Math.abs(c.sourceTime - at) < 0.05);
-
-    setPreviewRequest({
-      config: previewConfig,
-      at,
-      kind,
-      duration: resolved?.transition?.duration ?? duration,
-    });
   };
 
   // What the live preview should show (approximate; export is exact).
@@ -258,17 +280,43 @@ export default function EditorScreen() {
   const [showEdited, setShowEdited] = useState(true);
   const [previewRun, setPreviewRun] = useState(0);
   const previewHandleRef = useRef<RenderHandle | null>(null);
+  // Blur is NOT rendered into the preview: it's drawn live on top, so
+  // moving, resizing or changing a blur never re-runs "Applying effects".
+  // (Export still renders everything together.)
+  const motionConfig = useMemo(
+    () =>
+      editConfig
+        ? { ...editConfig, custom: { ...editConfig.custom, blurs: [] } }
+        : null,
+    [editConfig],
+  );
+  const motionKey = motionConfig
+    ? JSON.stringify([
+        motionConfig.defaultEdit,
+        motionConfig.custom,
+        motionConfig.sourceDuration,
+      ])
+    : "";
+  const motionConfigRef = useRef(motionConfig);
+  useEffect(() => {
+    motionConfigRef.current = motionConfig;
+  }, [motionConfig]);
   const wantsEditedPreview =
-    !clip && project !== null && editConfig !== null && hasEditEffects(editConfig) && isRenderingAvailable();
+    !clip &&
+    project !== null &&
+    motionConfig !== null &&
+    hasEditEffects(motionConfig) &&
+    isRenderingAvailable();
 
   useEffect(() => {
-    if (!wantsEditedPreview || !project || !editConfig) return;
+    const previewConfig = motionConfigRef.current;
+    if (!wantsEditedPreview || !project || !previewConfig) return;
 
     let active = true;
     let handle: RenderHandle | null = null;
     const timer = setTimeout(() => {
       setEditedPreview({ status: "rendering", progress: 0, uri: null });
-      handle = renderEditedPreview(project.id, editConfig, (progress) => {
+      handle = renderEditedPreview(project.id, previewConfig, (progress) => {
         if (active) setEditedPreview((p) => ({ ...p, progress }));
       });
       previewHandleRef.current = handle;
@@ -288,10 +336,14 @@ export default function EditorScreen() {
       clearTimeout(timer);
       handle?.cancel();
     };
-  }, [wantsEditedPreview, project, editConfig, previewRun]);
+    // Re-render only when transitions/freezes change (motionKey), not blur.
+  }, [wantsEditedPreview, project, motionKey, previewRun]);
 
   const showingEdited =
-    wantsEditedPreview && showEdited && editedPreview.status === "ready" && editedPreview.uri !== null;
+    wantsEditedPreview &&
+    showEdited &&
+    editedPreview.status === "ready" &&
+    editedPreview.uri !== null;
 
   const effectsPreview = useMemo(() => {
     if (clip || !editConfig) return null;
@@ -309,7 +361,7 @@ export default function EditorScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
+      <View style={[styles.header, isLandscape && styles.headerLandscape]}>
         <Pressable onPress={() => router.back()} style={styles.backButton}>
           <Text style={styles.backText}>‹</Text>
         </Pressable>
@@ -334,98 +386,175 @@ export default function EditorScreen() {
           <Text style={styles.message}>{error}</Text>
         </View>
       ) : project ? (
+        // One structure for both orientations, so turning the phone never
+        // reloads the video or loses the trim: portrait = the outer page
+        // scrolls; landscape = video (left) and tools (right) scroll apart.
         <ScrollView
           style={styles.scroll}
-          contentContainerStyle={styles.content}
-          scrollEnabled={isScrollEnabled}
+          contentContainerStyle={isLandscape ? styles.fill : undefined}
+          scrollEnabled={!isLandscape && canScroll}
+          onLayout={(e) => setPageHeight(e.nativeEvent.layout.height)}
         >
-          {/* key resets the player when switching between original and clip */}
-          <VideoPreview
-            key={clip?.uri ?? project.originalUri}
-            uri={showingEdited ? editedPreview.uri! : (clip?.uri ?? project.originalUri)}
-            onTrimChange={handleTrimChange}
-            onDraggingChange={handleDraggingChange}
-            onDurationLoaded={setVideoDuration}
-            onPlayheadChange={handlePlayheadChange}
-            seekRequest={seekRequest}
-            // The edited preview already contains the real effects.
-            effectsPreview={showingEdited ? null : effectsPreview}
-          />
+          <View
+            style={
+              isLandscape && pageHeight > 0
+                ? [styles.columnsRow, { height: pageHeight }]
+                : undefined
+            }
+          >
+            <ScrollView
+              style={isLandscape ? styles.videoColumn : undefined}
+              contentContainerStyle={styles.content}
+              scrollEnabled={isLandscape && canScroll}
+              nestedScrollEnabled
+            >
+              {/* key resets the player when switching between original and clip */}
+              <VideoPreview
+                key={clip?.uri ?? project.originalUri}
+                uri={
+                  showingEdited
+                    ? editedPreview.uri!
+                    : (clip?.uri ?? project.originalUri)
+                }
+                onTrimChange={handleTrimChange}
+                onDraggingChange={handleDraggingChange}
+                onDurationLoaded={setVideoDuration}
+                onPlayheadChange={handlePlayheadChange}
+                onZoomChange={setVideoZoomed}
+                videoHeight={
+                  isLandscape ? Math.round(window.height * 0.42) : undefined
+                }
+                // The edited preview already contains the real effects.
+                effectsPreview={showingEdited ? null : effectsPreview}
+                videoOverlay={
+                  clip
+                    ? undefined
+                    : ({ currentTime, rect, isPlaying, blurTarget }) => (
+                        <BlurOverlay
+                          blurs={blurs}
+                          currentTime={currentTime}
+                          rect={rect}
+                          isPlaying={isPlaying}
+                          blurTarget={blurTarget}
+                          selectedId={selectedBlurId}
+                          onSelect={setSelectedBlurId}
+                          onCommit={(blurId, box) =>
+                            editNow((base) => updateBlur(base, blurId, box))
+                          }
+                          onDelete={handleDeleteBlur}
+                          onDraggingChange={handleDraggingChange}
+                        />
+                      )
+                }
+                aboveTimeline={
+                  clip
+                    ? undefined
+                    : ({ currentTime, duration }) => (
+                        <BlurPanel
+                          part="timeline"
+                          blurs={blurs}
+                          duration={duration}
+                          currentTime={currentTime}
+                          selectedId={selectedBlurId}
+                          onAdd={handleAddBlur}
+                          onSelect={setSelectedBlurId}
+                          onChangeTimes={(blurId, start, end) =>
+                            editNow((base) =>
+                              updateBlur(base, blurId, { start, end }),
+                            )
+                          }
+                          onChangeIntensity={changeBlurIntensity}
+                          onDraggingChange={handleDraggingChange}
+                        />
+                      )
+                }
+              />
 
-          {wantsEditedPreview && (
-            <EditedPreviewBar
-              status={editedPreview.status}
-              progress={editedPreview.progress}
-              showEdited={showEdited}
-              onShowEditedChange={setShowEdited}
-            />
-          )}
+              {wantsEditedPreview && (
+                <EditedPreviewBar
+                  status={editedPreview.status}
+                  progress={editedPreview.progress}
+                  showEdited={showEdited}
+                  onShowEditedChange={setShowEdited}
+                />
+              )}
+            </ScrollView>
 
-          {/* The ONE Export: trim selection, with effects when applied. */}
-          {videoDuration > 0 && trimRange.end > trimRange.start && (
-            <ExportCard
-              projectId={project.id}
-              sourceUri={clip?.uri ?? project.originalUri}
-              config={clip ? null : editConfig}
-              range={trimRange}
-              videoDuration={videoDuration}
-              // Pause the background preview while exporting (CPU and the
-              // export's cleanup), then resume it.
-              onExportStart={() => previewHandleRef.current?.cancel()}
-              onExportEnd={() => setPreviewRun((n) => n + 1)}
-            />
-          )}
+            <ScrollView
+              style={isLandscape ? styles.toolsColumn : undefined}
+              contentContainerStyle={[
+                styles.content,
+                !isLandscape && styles.toolsPortrait,
+              ]}
+              scrollEnabled={isLandscape}
+              nestedScrollEnabled
+            >
+              {/* The ONE Export: trim selection, with effects when applied. */}
+              {videoDuration > 0 && trimRange.end > trimRange.start && (
+                <ExportCard
+                  projectId={project.id}
+                  sourceUri={clip?.uri ?? project.originalUri}
+                  config={clip ? null : editConfig}
+                  range={trimRange}
+                  videoDuration={videoDuration}
+                  // Pause the background preview while exporting (CPU and the
+                  // export's cleanup), then resume it.
+                  onExportStart={() => previewHandleRef.current?.cancel()}
+                  onExportEnd={() => setPreviewRun((n) => n + 1)}
+                />
+              )}
 
-          {!clip && (
-            <DefaultEditPanel
-              config={editConfig}
-              isReady={videoDuration > 0}
-              isBusy={isSavingEdit}
-              onApply={handleApplyDefault}
-              onUnapply={handleUnapplyDefault}
-              hasMyDefault={myDefault !== null}
-              onApplyMine={handleApplyMine}
-              onSetUpMine={() =>
-                router.push({
-                  pathname: "/my-default",
-                  // The real length, for "exact times" and the result list.
-                  params: { videoDuration: String(videoDuration) },
-                })
-              }
-              onSaveAsMine={() => void handleSaveAsMine()}
-              canSaveAsMine={editConfig !== null && hasEditEffects(editConfig)}
-            />
-          )}
+              {!clip && (
+                <DefaultEditPanel
+                  config={editConfig}
+                  isReady={videoDuration > 0}
+                  isBusy={isSavingEdit}
+                  onApply={handleApplyDefault}
+                  onUnapply={handleUnapplyDefault}
+                  hasMyDefault={myDefault !== null}
+                  onApplyMine={handleApplyMine}
+                  onSetUpMine={() =>
+                    router.push({
+                      pathname: "/my-default",
+                      // The real length, for "exact times" and the result list.
+                      params: { videoDuration: String(videoDuration) },
+                    })
+                  }
+                  onSaveAsMine={() => void handleSaveAsMine()}
+                  canSaveAsMine={
+                    editConfig !== null && hasEditEffects(editConfig)
+                  }
+                />
+              )}
 
-          {!clip && videoDuration > 0 && (
-            <TransitionsPanel
-              config={
-                editConfig ??
-                createEmptyEditConfig(project.originalUri, videoDuration)
-              }
-              isBusy={isSavingEdit}
-              getPlayheadTime={() => playheadRef.current}
-              onPreviewTransition={handlePreviewTransition}
-              onSave={handleSaveTransition}
-              onRemoveCustom={handleRemoveTransition}
-            />
-          )}
+              {!clip && (
+                <BlurPanel
+                  part="tools"
+                  blurs={blurs}
+                  duration={videoDuration}
+                  currentTime={0}
+                  selectedId={selectedBlurId}
+                  disabled={!videoDuration}
+                  onAdd={handleAddBlur}
+                  onSelect={setSelectedBlurId}
+                  onChangeTimes={() => {}}
+                  onChangeIntensity={changeBlurIntensity}
+                />
+              )}
 
-
-          <View style={styles.info}>
-            <Text style={styles.projectName}>{project.name}</Text>
-            <Text style={styles.subtitle}>
-              {clip
-                ? `Editing a ${formatClipDuration(clip.duration)} trimmed clip. ` +
-                  "New exports are saved to this project; the clip itself is unchanged."
-                : "Your video is ready for editing."}
-            </Text>
+              <View style={styles.info}>
+                <Text style={styles.projectName}>{project.name}</Text>
+                <Text style={styles.subtitle}>
+                  {clip
+                    ? `Editing a ${formatClipDuration(clip.duration)} trimmed clip. ` +
+                      "New exports are saved to this project; the clip itself is unchanged."
+                    : "Your video is ready for editing."}
+                </Text>
+              </View>
+            </ScrollView>
           </View>
         </ScrollView>
       ) : null}
-      {previewRequest && (
-        <TransitionPreview request={previewRequest} onClose={() => setPreviewRequest(null)} />
-      )}
     </SafeAreaView>
   );
 }
@@ -475,6 +604,27 @@ const styles = StyleSheet.create({
   },
   scroll: {
     flex: 1,
+  },
+  fill: {
+    flexGrow: 1,
+  },
+  headerLandscape: {
+    paddingVertical: 2,
+  },
+  columnsRow: {
+    flexDirection: "row",
+  },
+  videoColumn: {
+    flex: 11,
+  },
+  toolsColumn: {
+    flex: 9,
+    borderLeftWidth: 1,
+    borderLeftColor: C.border,
+  },
+  // Portrait: the two columns read as one page.
+  toolsPortrait: {
+    paddingTop: 0,
   },
   content: {
     padding: 16,

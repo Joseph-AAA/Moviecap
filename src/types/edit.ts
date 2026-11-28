@@ -78,6 +78,8 @@ export interface FreezeEffect {
  */
 export interface BlurRegion {
   id: string;
+  /** Shown as "Blur N"; never reused while the blur exists. */
+  number?: number;
   start: number;
   end: number;
   x: number;

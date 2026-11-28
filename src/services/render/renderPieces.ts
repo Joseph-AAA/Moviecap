@@ -28,7 +28,8 @@
  * Only filters present in the bundled FFmpegKit "min" build are used.
  */
 
-import type { FreezeEffect, Timeline, TransitionKind, ZoomDirection } from "@/types/edit";
+import type { BlurRegion, FreezeEffect, Timeline, TransitionKind, ZoomDirection } from "@/types/edit";
+import { buildBlurFilter } from "../timeline/blur.ts";
 
 export interface SourceInfo {
   /** Display width/height (rotation applied). */
@@ -350,26 +351,41 @@ export interface FinalArgsInput {
   hasAudio: boolean;
   source: SourceInfo;
   encoder: VideoEncoder;
+  /** User blur regions (source times); applied in this final encode. */
+  blurs?: BlurRegion[];
 }
 
 /**
  * Join the pieces (re-encoding the video ONCE, so the file has a single
- * consistent H.264 header) and add the original audio for the same range.
+ * consistent H.264 header), apply any blur regions, and add the original
+ * audio for the same range.
  */
 export function buildFinalArgs(input: FinalArgsInput): string[] {
   const { listPath, inputPath, outputPath, rangeStart, duration, hasAudio, source, encoder } = input;
-  const audio = hasAudio
-    ? [
-        "-ss", num(rangeStart), "-t", num(duration), "-i", inputPath,
-        "-map", "0:v:0", "-map", "1:a:0",
-        "-c:a", "aac", "-b:a", "160k", "-ar", String(AUDIO_RATE),
-      ]
-    : ["-map", "0:v:0"];
+
+  // Output time == source time - rangeStart (effects never change timing).
+  const blurFilter = buildBlurFilter(
+    input.blurs ?? [],
+    even(source.width),
+    even(source.height),
+    rangeStart,
+    rangeStart + duration,
+    "0:v",
+    "vout",
+  );
+  const video = blurFilter ? ["-filter_complex", blurFilter, "-map", "[vout]"] : ["-map", "0:v:0"];
+  // Input 1: the original audio for the range; mapped after the video.
+  const audioInput = hasAudio ? ["-ss", num(rangeStart), "-t", num(duration), "-i", inputPath] : [];
+  const audioOutput = hasAudio
+    ? ["-map", "1:a:0", "-c:a", "aac", "-b:a", "160k", "-ar", String(AUDIO_RATE)]
+    : [];
 
   return [
     "-y",
     "-f", "concat", "-safe", "0", "-i", listPath,
-    ...audio,
+    ...audioInput,
+    ...video,
+    ...audioOutput,
     ...videoCodecArgs(encoder, source, "final"),
     "-t", num(duration),
     "-movflags", "+faststart",

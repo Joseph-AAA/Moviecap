@@ -115,7 +115,7 @@ describe("Apply / Unapply Default", () => {
     assert.equal(regenerated.defaultEdit!.seed, 2);
   });
 
-  it("Unapply removes only default effects and keeps custom ones", () => {
+  it("Unapply removes the default and ALL transitions, but keeps blur and custom freezes", () => {
     const custom: TransitionEffect = {
       id: "c1",
       origin: "custom",
@@ -139,7 +139,9 @@ describe("Apply / Unapply Default", () => {
     const restored = unapplyDefaultEdit(applied, NOW);
 
     assert.equal(restored.defaultEdit, null);
-    assert.deepEqual(restored.custom, withCustom.custom);
+    assert.deepEqual(restored.custom.transitions, []);
+    assert.deepEqual(restored.custom.blurs, withCustom.custom.blurs);
+    assert.deepEqual(restored.custom.freezes, withCustom.custom.freezes);
     assert.equal(restored.sourceUri, base.sourceUri);
     // Inputs are never mutated.
     assert.notEqual(applied.defaultEdit, null);
@@ -278,13 +280,13 @@ describe("custom transitions (Phase 8)", () => {
     assert.equal(twice.custom.transitions[0].kind, "fadeblack");
   });
 
-  it("adds a new cut at the playhead without Default Edit, and survives Unapply", () => {
+  it("adds a new cut at the playhead without Default Edit; Unapply clears it", () => {
     const withCut = setCustomTransition(config(60), 20, "dissolve", 0.4, NOW);
     assert.deepEqual(buildTimeline(withCut).items.map((i) => i.type), ["clip", "clip"]);
 
     const applied = applyDefaultEdit(withCut, { seed: 3, now: NOW });
     const unapplied = unapplyDefaultEdit(applied, NOW);
-    assert.deepEqual(unapplied.custom.transitions, withCut.custom.transitions);
+    assert.deepEqual(unapplied.custom.transitions, []);
   });
 
   it("refuses cuts inside a freeze or at the very ends", () => {
@@ -343,7 +345,7 @@ describe("My Default preset (seconds; repeat or exact)", () => {
     assert.equal(freezes.at(-1)!.duration, 2); // 120 + 5 would pass 122
   });
 
-  it("segments always cover the whole video, and Unapply keeps custom transitions", () => {
+  it("segments always cover the whole video, and Unapply gives a clean video", () => {
     const edit = generateFromPreset(160, pattern(), NOW);
     assert.equal(edit.segments[0].start, 0);
     assert.equal(edit.segments.at(-1)!.end, 160);
@@ -351,7 +353,9 @@ describe("My Default preset (seconds; repeat or exact)", () => {
     const withCustom = setCustomTransition(config(160), 30, "fade", 3, NOW);
     const applied = applyMyDefault(withCustom, pattern(), NOW);
     assert.equal(applied.defaultEdit!.source, "mine");
-    assert.deepEqual(unapplyDefaultEdit(applied, NOW).custom.transitions, withCustom.custom.transitions);
+    const cleaned = unapplyDefaultEdit(applied, NOW);
+    assert.equal(cleaned.defaultEdit, null);
+    assert.deepEqual(cleaned.custom.transitions, []);
   });
 
   it("starter preset repeats and fits its own round", () => {
