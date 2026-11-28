@@ -117,14 +117,15 @@ describe("blur in the export", () => {
     assert.match(filter, /between\(t,0,5\)/);
   });
 
-  it("Max shrinks a subtitle band to a few pixels (unreadable)", () => {
-    const max = { ...region("a", 0, 10), x: 0.05, y: 0.8, width: 0.9, height: 0.12, intensity: 10 };
-    const filter = buildBlurFilter([max], 720, 1280, 0, 40, "0:v", "vout")!;
-    const [, tw, th] = filter.match(/scale=(\d+):(\d+):flags=area/)!.map(Number);
-    assert.ok(tw <= 6 && th <= 2, `shrunk to ${tw}x${th}`);
-    const light = buildBlurFilter([{ ...max, intensity: 3 }], 720, 1280, 0, 40, "0:v", "vout")!;
-    const [, lw] = light.match(/scale=(\d+):(\d+):flags=area/)!.map(Number);
-    assert.ok(lw > tw * 5, "Light keeps much more detail than Max");
+  it("each level is stronger than the one below (Light < Medium < Strong < Max)", () => {
+    const band = { ...region("a", 0, 10), x: 0.05, y: 0.8, width: 0.9, height: 0.12 };
+    const shrunkWidth = (intensity: number) => {
+      const filter = buildBlurFilter([{ ...band, intensity }], 720, 1280, 0, 40, "0:v", "vout")!;
+      return Number(filter.match(/scale=(\d+):(\d+):flags=area/)![1]);
+    };
+    // Fewer pixels left = stronger blur.
+    const [light, medium, strong, max] = [3, 5, 7, 10].map(shrunkWidth);
+    assert.ok(light > medium && medium > strong && strong > max, `${light} ${medium} ${strong} ${max}`);
   });
 
   it("final step uses the blur filter only when there are blurs", () => {

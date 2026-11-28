@@ -175,13 +175,15 @@ function even(value: number): number {
  */
 /**
  * Size (px on a 720-wide picture) that each averaged cell covers.
- * Light 3 -> 10 px, Medium 5 -> 22 px, Strong 7 -> 45 px, Max 10 -> 160 px
- * (a subtitle band becomes a few colours: nothing can be read).
+ * Light 4 px, Medium 6 px, Strong 9 px, Max 13 px. (Max is the earlier
+ * "Light": the user found the earlier levels too strong.)
  */
 export function blurCellSize(intensity: number): number {
   const level = clamp(intensity, 1, 10);
-  if (level >= 10) return 160;
-  return round(6 * Math.pow(1.47, level - 1) , 1);
+  if (level >= 10) return 13;
+  if (level >= 7) return 9;
+  if (level >= 5) return 6;
+  return 4;
 }
 
 export function buildBlurFilter(

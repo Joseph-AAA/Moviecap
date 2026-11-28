@@ -15,16 +15,16 @@ export const liveBlur: typeof ExpoBlur | null = requireOptionalNativeModule(
 
 /**
  * Live preview strength per blur level (Android blur radius =
- * intensity / reductionFactor). Intensity is kept low because it also sets
- * the tint's opacity; the reduction factor makes the blur itself strong.
- * Close to the export: Max hides everything underneath.
+ * intensity / reductionFactor; intensity also sets the tint, so it stays
+ * low). Max is the earlier "Light" (~15); the others are softer.
+ * Matches the export levels in services/timeline/blur.ts.
  */
 export function liveBlurSettings(level: number): {
   intensity: number;
   reductionFactor: number;
 } {
-  if (level >= 10) return { intensity: 30, reductionFactor: 0.15 }; // Max  ~200
-  if (level >= 7) return { intensity: 18, reductionFactor: 0.28 }; // Strong ~64
-  if (level >= 5) return { intensity: 14, reductionFactor: 0.45 }; // Medium ~31
-  return { intensity: 12, reductionFactor: 0.8 }; // Light ~15
+  if (level >= 10) return { intensity: 12, reductionFactor: 0.8 }; // Max ~15
+  if (level >= 7) return { intensity: 10, reductionFactor: 1 }; // Strong ~10
+  if (level >= 5) return { intensity: 8, reductionFactor: 1.35 }; // Medium ~6
+  return { intensity: 6, reductionFactor: 2 }; // Light ~3
 }
