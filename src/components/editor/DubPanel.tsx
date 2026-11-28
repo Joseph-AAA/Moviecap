@@ -313,11 +313,17 @@ const styles = StyleSheet.create({
   meta: { color: C.secondaryText, fontSize: 12 },
   mainButton: {
     alignItems: "center",
+    paddingHorizontal: 10,
     paddingVertical: 12,
     borderRadius: 10,
     backgroundColor: C.primary,
   },
-  mainButtonText: { color: "#fff", fontSize: 15, fontWeight: "700" },
+  mainButtonText: {
+    color: "#fff",
+    fontSize: 15,
+    fontWeight: "700",
+    textAlign: "center",
+  },
   busyRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   busyText: { flex: 1, color: C.text, fontSize: 13 },
   link: { color: C.primaryLight, fontSize: 14, fontWeight: "700" },

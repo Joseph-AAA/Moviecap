@@ -25,13 +25,17 @@ export const DUB_VOICES = [
   { name: "Puck", label: "Puck", gender: "male" },
   { name: "Orus", label: "Orus", gender: "male" },
 ] as const;
-export const DEFAULT_VOICE = "Kore";
+export const DEFAULT_VOICE = "Charon";
+/** Volumes when a voice is first applied: Burmese 40%, original muted. */
+export const DEFAULT_VOICE_VOLUME = 0.4;
+export const DEFAULT_ORIGINAL_VOLUME = 0;
 
 export type TtsApi = "generateContent" | "interactions";
 
-/** The spoken text, with a short style hint the TTS models understand. */
+/** The text to speak (exactly the Burmese line). */
 export function ttsText(burmese: string): string {
-  return `Say in Burmese, clearly and naturally, like a lively movie-recap narrator: ${burmese}`;
+  // Only the Burmese: an English style hint in front was spoken aloud.
+  return burmese.trim();
 }
 
 export function buildTtsRequest(

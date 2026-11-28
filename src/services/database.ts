@@ -326,7 +326,9 @@ export async function getMyDefaultPreset(): Promise<MyDefaultPreset | null> {
   return row ? parseMyDefaultPreset(row.value) : null;
 }
 
-export async function saveMyDefaultPreset(preset: MyDefaultPreset): Promise<void> {
+export async function saveMyDefaultPreset(
+  preset: MyDefaultPreset,
+): Promise<void> {
   await initializeDatabase();
   const db = await getDatabase();
 
@@ -368,9 +370,7 @@ export async function getProjectExportById(
 
 // Retrieve the newest exported clips across all projects.
 // Pass no limit to get every clip (SQLite treats LIMIT -1 as "no limit").
-export async function getRecentExports(
-  limit = -1,
-): Promise<RecentExport[]> {
+export async function getRecentExports(limit = -1): Promise<RecentExport[]> {
   await initializeDatabase();
   const db = await getDatabase();
 
@@ -608,6 +608,31 @@ export async function saveGeminiKey(key: string | null): Promise<void> {
     `INSERT OR REPLACE INTO app_settings (key, value, updatedAt) VALUES (?, ?, ?)`,
     GEMINI_KEY,
     key,
+    new Date().toISOString(),
+  );
+}
+
+// ---- Small app preferences (e.g. the landscape divider position).
+export async function getAppSetting(key: string): Promise<string | null> {
+  await initializeDatabase();
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<{ value: string }>(
+    "SELECT value FROM app_settings WHERE key = ?",
+    `pref:${key}`,
+  );
+  return row?.value ?? null;
+}
+
+export async function saveAppSetting(
+  key: string,
+  value: string,
+): Promise<void> {
+  await initializeDatabase();
+  const db = await getDatabase();
+  await db.runAsync(
+    `INSERT OR REPLACE INTO app_settings (key, value, updatedAt) VALUES (?, ?, ?)`,
+    `pref:${key}`,
+    value,
     new Date().toISOString(),
   );
 }

@@ -86,6 +86,8 @@ describe("Gemini voice request", () => {
     assert.deepEqual(config.responseModalities, ["AUDIO"]);
     assert.match(JSON.stringify(body), /"voiceName":"Kore"/);
     assert.match(JSON.stringify(body), /မင်္ဂလာပါ/);
+    // Nothing but the Burmese is spoken (no English instruction).
+    assert.ok(!/Say|Burmese,/.test(JSON.stringify(body)));
   });
 
   it("reads audio from either API's answer", () => {

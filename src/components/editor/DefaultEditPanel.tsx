@@ -178,6 +178,8 @@ export default function DefaultEditPanel({
           style={{
             flex: 1,
             minHeight: 44,
+            paddingHorizontal: 8,
+            paddingVertical: 6,
             borderRadius: 10,
             backgroundColor: C.primary,
             alignItems: "center",
@@ -188,7 +190,14 @@ export default function DefaultEditPanel({
           {isBusy ? (
             <ActivityIndicator color="#fff" />
           ) : (
-            <Text style={{ color: "#fff", fontSize: 14, fontWeight: "700" }}>
+            <Text
+              style={{
+                color: "#fff",
+                fontSize: 14,
+                fontWeight: "700",
+                textAlign: "center",
+              }}
+            >
               {isApplied && !isMine ? "Regenerate" : "Apply Default"}
             </Text>
           )}
@@ -200,6 +209,8 @@ export default function DefaultEditPanel({
           style={{
             flex: 1,
             minHeight: 44,
+            paddingHorizontal: 8,
+            paddingVertical: 6,
             borderRadius: 10,
             borderWidth: 1,
             borderColor: C.border,
@@ -209,7 +220,14 @@ export default function DefaultEditPanel({
             opacity: !isApplied || isBusy ? 0.4 : 1,
           }}
         >
-          <Text style={{ color: C.text, fontSize: 14, fontWeight: "600" }}>
+          <Text
+            style={{
+              color: C.text,
+              fontSize: 14,
+              fontWeight: "600",
+              textAlign: "center",
+            }}
+          >
             Unapply Default
           </Text>
         </Pressable>
@@ -222,6 +240,8 @@ export default function DefaultEditPanel({
           style={{
             flex: 1,
             minHeight: 44,
+            paddingHorizontal: 8,
+            paddingVertical: 6,
             borderRadius: 10,
             borderWidth: 1,
             borderColor: C.primary,
@@ -230,7 +250,14 @@ export default function DefaultEditPanel({
             opacity: !isReady || isBusy ? 0.5 : 1,
           }}
         >
-          <Text style={{ color: C.primaryLight, fontSize: 14, fontWeight: "700" }}>
+          <Text
+            style={{
+              color: C.primaryLight,
+              fontSize: 14,
+              fontWeight: "700",
+              textAlign: "center",
+            }}
+          >
             {hasMyDefault ? "Apply My Default" : "Set up My Default"}
           </Text>
         </Pressable>
@@ -255,7 +282,11 @@ export default function DefaultEditPanel({
       </View>
 
       {canSaveAsMine && (
-        <Pressable onPress={handleSaveAsMinePress} disabled={isBusy} hitSlop={6}>
+        <Pressable
+          onPress={handleSaveAsMinePress}
+          disabled={isBusy}
+          hitSlop={6}
+        >
           <Text style={{ color: C.primaryLight, fontSize: 12 }}>
             ★ Save this edit as My Default
           </Text>
@@ -301,13 +332,15 @@ export default function DefaultEditPanel({
           </Text>
 
           {defaultEdit.freezes.map((freeze) => (
-            <Text key={freeze.id} style={{ color: C.primaryLight, fontSize: 12 }}>
+            <Text
+              key={freeze.id}
+              style={{ color: C.primaryLight, fontSize: 12 }}
+            >
               ❄ Freeze {formatTimestamp(freeze.sourceTime)}–
               {formatTimestamp(freeze.sourceTime + freeze.duration)} · zoom to{" "}
               {freeze.zoomTo}× · audio continues
             </Text>
           ))}
-
         </View>
       )}
     </View>

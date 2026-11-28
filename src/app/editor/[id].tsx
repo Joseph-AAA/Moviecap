@@ -3,6 +3,16 @@ import BlurPanel from "@/components/editor/BlurPanel";
 import DefaultEditPanel from "@/components/editor/DefaultEditPanel";
 import DubPanel from "@/components/editor/DubPanel";
 import DubVoiceSection from "@/components/editor/DubVoiceSection";
+import SplitDivider, {
+  DEFAULT_SPLIT,
+  MAX_SPLIT,
+  MIN_SPLIT,
+} from "@/components/editor/SplitDivider";
+import {
+  DEFAULT_ORIGINAL_VOLUME,
+  DEFAULT_VOICE,
+  DEFAULT_VOICE_VOLUME,
+} from "@/services/dub/geminiTts";
 import ExportCard from "@/components/editor/ExportCard";
 import EditedPreviewBar, {
   type EditedPreviewStatus,
@@ -16,11 +26,13 @@ import {
 import VideoPreview from "@/components/editor/VideoPreview";
 import { MovieCapColors as C } from "@/constants/theme";
 import {
+  getAppSetting,
   getGeminiKey,
   getMyDefaultPreset,
   getProjectById,
   getProjectEdit,
   getProjectExportById,
+  saveAppSetting,
   saveGeminiKey,
   saveMyDefaultPreset,
   saveProjectEdit,
@@ -35,7 +47,7 @@ import {
   resolveFreezes,
   unapplyDefaultEdit,
 } from "@/services/timeline/editTimeline";
-import type { EditConfig, MyDefaultPreset } from "@/types/edit";
+import type { DubSegment, EditConfig, MyDefaultPreset } from "@/types/edit";
 import type { ProjectExport, VideoProject } from "@/types/project";
 import { clipDisplayName, formatClipDuration } from "@/utils/exportFormat";
 import {
@@ -273,7 +285,11 @@ export default function EditorScreen() {
     dubSegmentsRef.current = dub?.segments ?? [];
   }, [dub]);
 
-  const handleStartDub = () => {
+  // The voice step is defined further down; reached through this ref.
+  const makeVoiceRef = useRef<
+    ((voice: string, lines?: DubSegment[]) => void) | null
+  >(null);
+  const handleStartDub = (options: { thenVoice?: boolean } = {}) => {
     if (!project || !videoDuration || !geminiKey) return;
     setDubError(null);
     setDubStage("audio");
@@ -287,6 +303,10 @@ export default function EditorScreen() {
     handle.done
       .then((track) => {
         editNow((base) => ({ ...base, dub: track }));
+        // Auto-dub: go straight on to the default Burmese voice.
+        if (options.thenVoice && track.segments.length > 0) {
+          makeVoiceRef.current?.(DEFAULT_VOICE, track.segments);
+        }
       })
       .catch((err) => {
         if (err instanceof TranscribeCancelledError) return;
@@ -298,6 +318,26 @@ export default function EditorScreen() {
         setDubStage(null);
       });
   };
+  // A freshly imported video is dubbed automatically the first time it is
+  // opened here (translate, then the default voice). Only once, only with a
+  // saved Gemini key, and never for older projects.
+  const autoDubCheckedRef = useRef(false);
+  useEffect(() => {
+    if (autoDubCheckedRef.current || !project || clip || !videoDuration) return;
+    if (!geminiKey || editConfig?.dub) return;
+    autoDubCheckedRef.current = true;
+    const key = `autoDub:${project.id}`;
+    getAppSetting(key)
+      .then((value) => {
+        if (value !== "1") return;
+        saveAppSetting(key, "done").catch(() => {});
+        handleStartDub({ thenVoice: true });
+      })
+      .catch(() => {});
+    // Runs once the project, video length and key are known.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, clip, videoDuration, geminiKey, editConfig?.dub]);
+
   const handleCancelDub = () => {
     dubHandleRef.current?.cancel();
     dubHandleRef.current = null;
@@ -313,13 +353,14 @@ export default function EditorScreen() {
   const voiceHandleRef = useRef<VoiceHandle | null>(null);
   useEffect(() => () => voiceHandleRef.current?.cancel(), []);
 
-  const handleMakeVoice = (voiceName: string) => {
-    if (!project || !videoDuration || !geminiKey || !dub) return;
+  const handleMakeVoice = (voiceName: string, lines?: DubSegment[]) => {
+    const segments = lines ?? dub?.segments;
+    if (!project || !videoDuration || !geminiKey || !segments?.length) return;
     setVoiceError(null);
-    setVoiceProgress({ done: 0, total: dub.segments.length });
+    setVoiceProgress({ done: 0, total: segments.length });
     const handle = makeBurmeseVoice(
       project.id,
-      dub.segments,
+      segments,
       voiceName,
       geminiKey,
       videoDuration,
@@ -334,9 +375,13 @@ export default function EditorScreen() {
           return {
             ...base,
             dub: { ...base.dub, voice },
-            // First voice: the Burmese leads, the original stays softly underneath.
+            // First voice: Burmese at 40%, the original sound muted (defaults).
             audio: first
-              ? { ...base.audio, originalVolume: 0.3, dubVolume: 1 }
+              ? {
+                  ...base.audio,
+                  originalVolume: DEFAULT_ORIGINAL_VOLUME,
+                  dubVolume: DEFAULT_VOICE_VOLUME,
+                }
               : base.audio,
           };
         });
@@ -351,6 +396,9 @@ export default function EditorScreen() {
         setVoiceProgress(null);
       });
   };
+  useEffect(() => {
+    makeVoiceRef.current = handleMakeVoice;
+  });
   const handleCancelVoice = () => {
     voiceHandleRef.current?.cancel();
     voiceHandleRef.current = null;
@@ -413,6 +461,28 @@ export default function EditorScreen() {
   const isLandscape = window.width > window.height;
   // Landscape: each column scrolls inside the visible page height.
   const [pageHeight, setPageHeight] = useState(0);
+  const [pageWidth, setPageWidth] = useState(0);
+  // Video side's share of the width in landscape (drag the divider; remembered).
+  const [split, setSplit] = useState(DEFAULT_SPLIT);
+  useEffect(() => {
+    getAppSetting("landscapeSplit")
+      .then((value) => {
+        const saved = Number(value);
+        if (value && Number.isFinite(saved)) {
+          setSplit(Math.max(MIN_SPLIT, Math.min(MAX_SPLIT, saved)));
+        }
+      })
+      .catch(() => {});
+  }, []);
+  // Exact widths that can't grow or shrink (ScrollViews flex by default,
+  // which let the tools' content squeeze the video side).
+  const DIVIDER_WIDTH = 18;
+  const videoWidth = Math.round(pageWidth * split);
+  const toolsWidth = Math.max(0, pageWidth - videoWidth - DIVIDER_WIDTH);
+  const handleSplit = (value: number, final: boolean) => {
+    setSplit(value);
+    if (final) saveAppSetting("landscapeSplit", String(value)).catch(() => {});
+  };
   // Zoomed-in video: the page holds still so drags move the video.
   const [videoZoomed, setVideoZoomed] = useState(false);
   const canScroll = isScrollEnabled && !videoZoomed;
@@ -577,7 +647,9 @@ export default function EditorScreen() {
           style={styles.scroll}
           contentContainerStyle={isLandscape ? styles.fill : undefined}
           scrollEnabled={!isLandscape && canScroll}
-          onLayout={(e) => setPageHeight(e.nativeEvent.layout.height)}
+          onLayout={(e) => {
+            setPageHeight(e.nativeEvent.layout.height);
+          }}
         >
           <View
             style={
@@ -585,9 +657,16 @@ export default function EditorScreen() {
                 ? [styles.columnsRow, { height: pageHeight }]
                 : undefined
             }
+            // Measured here (after turning), not from the outer page.
+            onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
           >
             <ScrollView
-              style={isLandscape ? styles.videoColumn : undefined}
+              // Exact width (flex alone let the tools' content push it around).
+              style={
+                isLandscape
+                  ? [styles.fixedColumn, { width: videoWidth }]
+                  : undefined
+              }
               contentContainerStyle={styles.content}
               scrollEnabled={isLandscape && canScroll}
               nestedScrollEnabled
@@ -674,8 +753,20 @@ export default function EditorScreen() {
               )}
             </ScrollView>
 
+            <SplitDivider
+              visible={isLandscape && pageWidth > 0}
+              split={split}
+              pageWidth={pageWidth}
+              onChange={handleSplit}
+              onDraggingChange={handleDraggingChange}
+            />
+
             <ScrollView
-              style={isLandscape ? styles.toolsColumn : undefined}
+              style={
+                isLandscape
+                  ? [styles.fixedColumn, { width: toolsWidth }]
+                  : undefined
+              }
               contentContainerStyle={[
                 styles.content,
                 !isLandscape && styles.toolsPortrait,
@@ -837,13 +928,9 @@ const styles = StyleSheet.create({
   columnsRow: {
     flexDirection: "row",
   },
-  videoColumn: {
-    flex: 11,
-  },
-  toolsColumn: {
-    flex: 9,
-    borderLeftWidth: 1,
-    borderLeftColor: C.border,
+  fixedColumn: {
+    flexGrow: 0,
+    flexShrink: 0,
   },
   // Portrait: the two columns read as one page.
   toolsPortrait: {

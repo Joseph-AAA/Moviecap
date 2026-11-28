@@ -50,8 +50,19 @@ export default function DubVoiceSection({
 }: DubVoiceSectionProps) {
   const [chosen, setChosen] = useState(voice?.name ?? DEFAULT_VOICE);
   const [trying, setTrying] = useState<string | null>(null);
+  // After the voice is applied, the picker is hidden unless "Change voice".
+  const [changing, setChanging] = useState(false);
   const tryPlayer = useVideoPlayer(null);
   const busy = progress !== null;
+  const showPicker = !voice || changing;
+
+  // A newly applied voice closes the picker again.
+  const appliedAt = voice?.generatedAt;
+  const [seenAppliedAt, setSeenAppliedAt] = useState(appliedAt);
+  if (appliedAt !== seenAppliedAt) {
+    setSeenAppliedAt(appliedAt);
+    setChanging(false);
+  }
 
   const tryVoice = async () => {
     setTrying(chosen);
@@ -69,15 +80,16 @@ export default function DubVoiceSection({
     }
   };
 
-  const make = () => {
+  const apply = () => {
     tryPlayer.pause();
     Alert.alert(
-      voice ? "Make the voice again?" : "Make the Burmese voice?",
-      `Every Burmese line is spoken by “${chosen}”. The text of the lines is sent to Google Gemini.` +
+      "Apply the Burmese voice?",
+      `Every Burmese line is spoken by “${chosen}” and added to the video. ` +
+        "The text of the lines is sent to Google Gemini." +
         (voice ? " The current voice is replaced." : ""),
       [
         { text: "Cancel", style: "cancel" },
-        { text: "Make voice", onPress: () => onMake(chosen) },
+        { text: "Apply voice", onPress: () => onMake(chosen) },
       ],
     );
   };
@@ -86,58 +98,72 @@ export default function DubVoiceSection({
     <View style={styles.section}>
       <Text style={styles.title}>BURMESE VOICE</Text>
 
-      <View style={styles.voiceRow}>
-        {DUB_VOICES.map((v) => {
-          const on = v.name === chosen;
-          return (
-            <Pressable
-              key={v.name}
-              onPress={() => setChosen(v.name)}
-              disabled={busy}
-              style={[styles.chip, on && styles.chipOn]}
-            >
-              <Text style={[styles.chipText, on && styles.chipTextOn]}>
-                {v.gender === "female" ? "♀" : "♂"} {v.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
       {busy ? (
         <View style={styles.busyRow}>
           <ActivityIndicator color={C.primaryLight} />
           <Text style={styles.busyText}>
-            Making the voice… {progress.done} / {progress.total} lines
+            Applying the voice… {progress.done} / {progress.total} lines
           </Text>
           <Pressable onPress={onCancel} hitSlop={8}>
             <Text style={styles.link}>Cancel</Text>
           </Pressable>
         </View>
+      ) : showPicker ? (
+        <>
+          <View style={styles.voiceRow}>
+            {DUB_VOICES.map((v) => {
+              const on = v.name === chosen;
+              return (
+                <Pressable
+                  key={v.name}
+                  onPress={() => setChosen(v.name)}
+                  style={[styles.chip, on && styles.chipOn]}
+                >
+                  <Text style={[styles.chipText, on && styles.chipTextOn]}>
+                    {v.gender === "female" ? "♀" : "♂"} {v.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <View style={styles.buttonRow}>
+            <Pressable
+              onPress={() => void tryVoice()}
+              disabled={disabled || trying !== null}
+              style={[
+                styles.tryButton,
+                (disabled || trying !== null) && { opacity: 0.5 },
+              ]}
+            >
+              {trying ? (
+                <ActivityIndicator size="small" color={C.primaryLight} />
+              ) : (
+                <Text style={styles.tryText}>▶ Try voice</Text>
+              )}
+            </Pressable>
+            <Pressable
+              onPress={apply}
+              disabled={disabled}
+              style={[styles.makeButton, disabled && { opacity: 0.5 }]}
+            >
+              <Text style={styles.makeText}>🗣 Apply Burmese voice</Text>
+            </Pressable>
+          </View>
+          {changing && (
+            <Pressable onPress={() => setChanging(false)} hitSlop={6}>
+              <Text style={styles.meta}>
+                Keep the current voice ({voice?.name})
+              </Text>
+            </Pressable>
+          )}
+        </>
       ) : (
-        <View style={styles.buttonRow}>
-          <Pressable
-            onPress={() => void tryVoice()}
-            disabled={disabled || trying !== null}
-            style={[
-              styles.tryButton,
-              (disabled || trying !== null) && { opacity: 0.5 },
-            ]}
-          >
-            {trying ? (
-              <ActivityIndicator size="small" color={C.primaryLight} />
-            ) : (
-              <Text style={styles.tryText}>▶ Try voice</Text>
-            )}
-          </Pressable>
-          <Pressable
-            onPress={make}
-            disabled={disabled}
-            style={[styles.makeButton, disabled && { opacity: 0.5 }]}
-          >
-            <Text style={styles.makeText}>
-              {voice ? "🗣 Make voice again" : "🗣 Make Burmese voice"}
-            </Text>
+        <View style={styles.appliedRow}>
+          <Text style={styles.appliedText}>
+            ✓ Burmese voice applied · {voice!.name} · {voice!.lineCount} lines
+          </Text>
+          <Pressable onPress={() => setChanging(true)} hitSlop={8}>
+            <Text style={styles.link}>Change voice</Text>
           </Pressable>
         </View>
       )}
@@ -146,10 +172,6 @@ export default function DubVoiceSection({
 
       {voice && !busy && (
         <>
-          <Text style={styles.meta}>
-            Voice: {voice.name} · {voice.lineCount} lines · press play to hear
-            it with the video
-          </Text>
           <VolumeSlider
             label="🔊 Original sound"
             value={originalVolume}
@@ -168,7 +190,14 @@ export default function DubVoiceSection({
   );
 }
 
-/** 0-100% volume bar: drag (or tap) anywhere on it. */
+/** Snap near the ends so exactly 0% and 100% are easy to reach. */
+const snap = (v: number) => {
+  const r = Math.round(Math.max(0, Math.min(1, v)) * 100) / 100;
+  return r <= 0.03 ? 0 : r >= 0.97 ? 1 : r;
+};
+const STEP = 0.05;
+
+/** 0-100% volume: drag the bar, or tap − / + for 5% steps. */
 function VolumeSlider({
   label,
   value,
@@ -189,44 +218,46 @@ function VolumeSlider({
     latest.current = { width, onChange, onDraggingChange };
   });
   const lastRef = useRef(value);
-
-  const valueAt = (x: number) => {
-    const w = Math.max(1, latest.current.width);
-    return Math.round(Math.max(0, Math.min(1, x / w)) * 100) / 100;
-  };
+  const grantXRef = useRef(0);
 
   // eslint-disable-next-line react-hooks/refs
-  const [responder] = useState(() =>
-    PanResponder.create({
+  const [responder] = useState(() => {
+    // Where the finger is along the bar: where it first touched + how far
+    // it has moved (locationX alone jumps when the finger leaves the bar).
+    const valueFor = (dx: number) =>
+      snap((grantXRef.current + dx) / Math.max(1, latest.current.width));
+    const update = (v: number) => {
+      if (v === lastRef.current) return;
+      lastRef.current = v;
+      setDrag(v);
+      latest.current.onChange(v, false);
+    };
+    const finish = () => {
+      latest.current.onChange(lastRef.current, true);
+      setDrag(null);
+      latest.current.onDraggingChange?.(false);
+    };
+    return PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (e) => {
         latest.current.onDraggingChange?.(true);
-        const v = valueAt(e.nativeEvent.locationX);
-        lastRef.current = v;
-        setDrag(v);
-        latest.current.onChange(v, false);
+        grantXRef.current = e.nativeEvent.locationX;
+        lastRef.current = -1;
+        update(valueFor(0));
       },
-      onPanResponderMove: (e) => {
-        const v = valueAt(e.nativeEvent.locationX);
-        if (v === lastRef.current) return;
-        lastRef.current = v;
-        setDrag(v);
-        latest.current.onChange(v, false);
-      },
-      onPanResponderRelease: () => {
-        latest.current.onChange(lastRef.current, true);
-        setDrag(null);
-        latest.current.onDraggingChange?.(false);
-      },
-      onPanResponderTerminate: () => {
-        latest.current.onChange(lastRef.current, true);
-        setDrag(null);
-        latest.current.onDraggingChange?.(false);
-      },
-    }),
-  );
+      onPanResponderMove: (_, g) => update(valueFor(g.dx)),
+      onPanResponderRelease: finish,
+      onPanResponderTerminate: finish,
+    });
+  });
+
+  const step = (delta: number) => {
+    const next =
+      Math.round(Math.max(0, Math.min(1, value + delta)) * 100) / 100;
+    onChange(next, true);
+  };
 
   return (
     <View style={styles.slider}>
@@ -234,21 +265,39 @@ function VolumeSlider({
         <Text style={styles.sliderLabel}>{label}</Text>
         <Text style={styles.sliderValue}>{Math.round(shown * 100)}%</Text>
       </View>
-      <View
-        style={styles.sliderTouch}
-        onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
-        {...responder.panHandlers}
-      >
-        <View style={styles.sliderTrack} pointerEvents="none">
-          <View style={[styles.sliderFill, { width: `${shown * 100}%` }]} />
-        </View>
+      <View style={styles.sliderRow}>
+        <Pressable
+          onPress={() => step(-STEP)}
+          style={styles.stepButton}
+          hitSlop={6}
+          accessibilityLabel={`${label} quieter`}
+        >
+          <Text style={styles.stepText}>−</Text>
+        </Pressable>
         <View
-          pointerEvents="none"
-          style={[
-            styles.sliderThumb,
-            { left: Math.max(0, shown * width - 11) },
-          ]}
-        />
+          style={styles.sliderTouch}
+          onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+          {...responder.panHandlers}
+        >
+          <View style={styles.sliderTrack} pointerEvents="none">
+            <View style={[styles.sliderFill, { width: `${shown * 100}%` }]} />
+          </View>
+          <View
+            pointerEvents="none"
+            style={[
+              styles.sliderThumb,
+              { left: Math.max(0, Math.min(width - 22, shown * width - 11)) },
+            ]}
+          />
+        </View>
+        <Pressable
+          onPress={() => step(STEP)}
+          style={styles.stepButton}
+          hitSlop={6}
+          accessibilityLabel={`${label} louder`}
+        >
+          <Text style={styles.stepText}>+</Text>
+        </Pressable>
       </View>
     </View>
   );
@@ -292,16 +341,27 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: C.primary,
   },
-  tryText: { color: C.primaryLight, fontSize: 14, fontWeight: "700" },
+  tryText: {
+    color: C.primaryLight,
+    fontSize: 14,
+    fontWeight: "700",
+    textAlign: "center",
+  },
   makeButton: {
     flex: 1,
+    paddingHorizontal: 10,
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: 11,
     borderRadius: 10,
     backgroundColor: C.primary,
   },
-  makeText: { color: "#fff", fontSize: 14, fontWeight: "700" },
+  makeText: {
+    color: "#fff",
+    fontSize: 14,
+    fontWeight: "700",
+    textAlign: "center",
+  },
   busyRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   busyText: { flex: 1, color: C.text, fontSize: 13 },
   link: { color: C.primaryLight, fontSize: 14, fontWeight: "700" },
@@ -311,7 +371,24 @@ const styles = StyleSheet.create({
   sliderLabelRow: { flexDirection: "row", justifyContent: "space-between" },
   sliderLabel: { color: C.text, fontSize: 13, fontWeight: "600" },
   sliderValue: { color: C.secondaryText, fontSize: 13, fontWeight: "700" },
-  sliderTouch: { height: 32, justifyContent: "center" },
+  sliderRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  sliderTouch: { flex: 1, height: 36, justifyContent: "center" },
+  stepButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: C.elevated,
+  },
+  stepText: { color: C.text, fontSize: 20, fontWeight: "700", lineHeight: 22 },
+  appliedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  appliedText: { flex: 1, color: "#4ADE80", fontSize: 13, fontWeight: "600" },
   sliderTrack: {
     height: 6,
     borderRadius: 3,

@@ -85,7 +85,10 @@ export default function ExportCard({
       done();
     } catch (error) {
       console.error("Export failed:", error);
-      Alert.alert("Export failed", error instanceof Error ? error.message : "Could not export your video.");
+      Alert.alert(
+        "Export failed",
+        error instanceof Error ? error.message : "Could not export your video.",
+      );
     } finally {
       setIsTrimming(false);
     }
@@ -105,7 +108,9 @@ export default function ExportCard({
         console.error("Render failed:", error);
         Alert.alert(
           "Export failed",
-          error instanceof Error ? error.message.slice(0, 300) : "Could not render the video.",
+          error instanceof Error
+            ? error.message.slice(0, 300)
+            : "Could not render the video.",
         );
       }
     } finally {
@@ -132,7 +137,9 @@ export default function ExportCard({
       return;
     }
     onExportStart?.();
-    void (withEffects ? exportWithEffects() : exportQuick()).finally(() => onExportEnd?.());
+    void (withEffects ? exportWithEffects() : exportQuick()).finally(() =>
+      onExportEnd?.(),
+    );
   };
 
   return (
@@ -152,7 +159,14 @@ export default function ExportCard({
 
       {progress !== null ? (
         <View style={{ gap: 8 }}>
-          <View style={{ height: 8, borderRadius: 4, backgroundColor: C.elevated, overflow: "hidden" }}>
+          <View
+            style={{
+              height: 8,
+              borderRadius: 4,
+              backgroundColor: C.elevated,
+              overflow: "hidden",
+            }}
+          >
             <View
               style={{
                 width: `${Math.round(progress * 100)}%`,
@@ -161,12 +175,22 @@ export default function ExportCard({
               }}
             />
           </View>
-          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+            }}
+          >
             <Text style={{ color: C.text, fontSize: 13 }}>
               Rendering… {Math.round(progress * 100)}%
             </Text>
             <Pressable onPress={() => renderRef.current?.cancel()} hitSlop={8}>
-              <Text style={{ color: C.danger, fontSize: 14, fontWeight: "600" }}>Cancel</Text>
+              <Text
+                style={{ color: C.danger, fontSize: 14, fontWeight: "600" }}
+              >
+                Cancel
+              </Text>
             </Pressable>
           </View>
           <Text style={{ color: C.secondaryText, fontSize: 11 }}>
@@ -189,7 +213,14 @@ export default function ExportCard({
           }}
         >
           {isTrimming && <ActivityIndicator color="#fff" />}
-          <Text style={{ color: "#fff", fontSize: 16, fontWeight: "700" }}>
+          <Text
+            style={{
+              color: "#fff",
+              fontSize: 16,
+              fontWeight: "700",
+              textAlign: "center",
+            }}
+          >
             {isTrimming ? "Exporting…" : "Export"}
           </Text>
         </Pressable>

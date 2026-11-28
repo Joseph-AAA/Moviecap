@@ -330,7 +330,12 @@ const styles = StyleSheet.create({
     borderColor: C.primary,
     backgroundColor: "rgba(139,92,246,0.15)",
   },
-  toolButtonText: { color: C.primaryLight, fontSize: 14, fontWeight: "700" },
+  toolButtonText: {
+    color: C.primaryLight,
+    fontSize: 14,
+    fontWeight: "700",
+    textAlign: "center",
+  },
   strengthRow: { flexDirection: "row", gap: 6, flexWrap: "wrap" },
   chip: {
     paddingHorizontal: 10,
