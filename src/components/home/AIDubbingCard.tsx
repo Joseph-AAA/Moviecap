@@ -17,7 +17,7 @@ export default function AIDubbingCard() {
         </Text>
 
         <View style={styles.badge}>
-          <Text style={styles.badgeText}>OFFLINE AI</Text>
+          <Text style={styles.badgeText}>ONLINE AI · FREE</Text>
         </View>
       </View>
 

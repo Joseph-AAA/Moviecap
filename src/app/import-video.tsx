@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
+import { saveAppSetting } from "@/services/database";
 import { createVideoProject } from "@/services/project-storage";
 
 export default function ImportVideoScreen() {
@@ -49,9 +50,25 @@ export default function ImportVideoScreen() {
         height: video.height,
       });
 
+      // AI Dub runs by itself the first time this video is opened in the editor.
+      await saveAppSetting(`autoDub:${project.id}`, "1").catch(() => {});
+
       Alert.alert(
         "Project Saved",
-        `${project.name} has been saved successfully.`,
+        `${project.name} has been saved. When you open it, the Default Edit ` +
+          "(transitions and zoom-in freezes) is applied and AI Dub translates it into " +
+          "Burmese with the Burmese voice automatically (AI Dub needs your Gemini key).",
+        [
+          { text: "Later", style: "cancel" },
+          {
+            text: "Open in editor",
+            onPress: () =>
+              router.replace({
+                pathname: "/editor/[id]",
+                params: { id: project.id },
+              }),
+          },
+        ],
       );
     } catch (error) {
       console.error("Failed to save project:", error);

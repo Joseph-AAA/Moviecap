@@ -2,39 +2,172 @@ import { useEvent, useEventListener } from "expo";
 import { File } from "expo-file-system";
 import { Image } from "expo-image";
 import { useVideoPlayer, VideoView, type VideoThumbnail } from "expo-video";
-import { useEffect, useMemo, useRef, useState } from "react";
 import {
-    ActivityIndicator,
-    PanResponder,
-    Pressable,
-    StyleSheet,
-    Text,
-    View,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import {
+  ActivityIndicator,
+  PanResponder,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
 } from "react-native";
 
+import { liveBlur } from "@/components/editor/liveBlur";
+import { useDubPlayback } from "@/components/editor/useDubPlayback";
+import EffectsPreviewOverlay, {
+  type PreviewTransition,
+} from "@/components/editor/EffectsPreviewOverlay";
 import { MovieCapColors as C } from "@/constants/theme";
+import type { FreezeEffect } from "@/types/edit";
 
 interface VideoPreviewProps {
   uri: string;
+  /** Reports the trim selection (seconds) whenever the handles move. */
+  onTrimChange?: (start: number, end: number) => void;
+  /** Lets a parent ScrollView disable scrolling while a handle is dragged. */
+  onDraggingChange?: (isDragging: boolean) => void;
+  /** Reports the real video duration (seconds) once the source loads. */
+  onDurationLoaded?: (duration: number) => void;
+  /** Reports the playhead position (seconds) as it changes. */
+  onPlayheadChange?: (time: number) => void;
+  /** Jump to `time` and play; a new `key` triggers a new seek. */
+  seekRequest?: { time: number; key: number } | null;
+  /** Approximate live preview of timeline effects; null/undefined = none. */
+  effectsPreview?: {
+    freezes: FreezeEffect[];
+    transitions: PreviewTransition[];
+  } | null;
+  /** Drawn ON the video (e.g. blur boxes). `rect` is where the picture is. */
+  videoOverlay?: (info: VideoOverlayInfo) => ReactNode;
+  /** Drawn between the playback controls and the TRIM VIDEO timeline. */
+  aboveTimeline?: (info: {
+    currentTime: number;
+    duration: number;
+  }) => ReactNode;
+  /**
+   * True while zoomed in. The page should stop scrolling then, so every
+   * drag on the picture moves the video (Android's scroll view would
+   * otherwise take the drag).
+   */
+  onZoomChange?: (zoomed: boolean) => void;
+  /** Fixed picture height (landscape: smaller, so the timelines fit). */
+  videoHeight?: number;
+  /** AI Dub: Burmese voice track played with the video, and both volumes (0-1). */
+  dubAudio?: { trackUri: string; originalVolume: number; voiceVolume: number } | null;
+}
+
+/** Where the picture sits inside the player area (black bars excluded). */
+const ZOOM_STEP = 0.5;
+const MAX_ZOOM = 4;
+
+export interface VideoOverlayInfo {
+  currentTime: number;
+  rect: VideoContentRect;
+  isPlaying: boolean;
+  /** The video's view, for live blur boxes (null in builds without expo-blur). */
+  blurTarget: RefObject<ComponentRef<typeof View> | null> | null;
+}
+
+export interface VideoContentRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 const MIN_TRIM_DURATION = 0.5;
+/** Seconds before the end that count as "at the end" for play/restart. */
+const END_TOLERANCE = 0.15;
 const HANDLE_TOUCH_WIDTH = 44;
 const PLAYHEAD_TOUCH_WIDTH = 40;
 
-export default function VideoPreview({ uri }: VideoPreviewProps) {
+export default function VideoPreview({
+  uri,
+  onTrimChange,
+  onDraggingChange,
+  onDurationLoaded,
+  onPlayheadChange,
+  seekRequest,
+  effectsPreview,
+  videoOverlay,
+  aboveTimeline,
+  videoHeight,
+  onZoomChange,
+  dubAudio,
+}: VideoPreviewProps) {
   const videoUri = useMemo(() => new File(uri).contentUri, [uri]);
   const player = useVideoPlayer(videoUri);
 
+  const blurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
   const { isPlaying } = useEvent(player, "playingChange", {
     isPlaying: player.playing,
   });
 
   const [currentTime, setCurrentTime] = useState(0);
+  useDubPlayback(player, {
+    trackUri: dubAudio?.trackUri,
+    isPlaying,
+    currentTime,
+    originalVolume: dubAudio?.originalVolume ?? 1,
+    voiceVolume: dubAudio?.voiceVolume ?? 1,
+  });
   const [duration, setDuration] = useState(0);
   const [barWidth, setBarWidth] = useState(0);
 
   const [timelineFrames, setTimelineFrames] = useState<VideoThumbnail[]>([]);
+  // Player area size and the video's picture size, to locate the picture
+  // inside the area ("contain": black bars on the sides or top/bottom).
+  const [areaSize, setAreaSize] = useState({ width: 0, height: 0 });
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const zoomLatest = useRef({
+    zoom: 1,
+    pan: { x: 0, y: 0 },
+    clampPan: (_z: number, p: { x: number; y: number }) => p,
+    onDraggingChange: onDraggingChange,
+  });
+  const panStartRef = useRef({ x: 0, y: 0 });
+  useEffect(() => {
+    onZoomChange?.(zoom > 1);
+  }, [zoom, onZoomChange]);
+  // Drag the zoomed video to look around. Taken only once the finger
+  // moves (taps still reach the blur boxes), and never from a blur box
+  // that is being dragged (those refuse to hand over).
+  // eslint-disable-next-line react-hooks/refs
+  const [zoomPan] = useState(() =>
+    PanResponder.create({
+      // Zoomed: a touch on the picture (not on a box or button, which
+      // claim it first) belongs to the video, so the page doesn't scroll.
+      onStartShouldSetPanResponder: () => zoomLatest.current.zoom > 1,
+      onPanResponderTerminationRequest: () => false,
+      onMoveShouldSetPanResponderCapture: (_, g) =>
+        zoomLatest.current.zoom > 1 && Math.abs(g.dx) + Math.abs(g.dy) > 6,
+      onPanResponderGrant: () => {
+        panStartRef.current = zoomLatest.current.pan;
+        zoomLatest.current.onDraggingChange?.(true);
+      },
+      onPanResponderMove: (_, g) => {
+        const { zoom: z, clampPan: clamp } = zoomLatest.current;
+        const start = panStartRef.current;
+        setPan(clamp(z, { x: start.x + g.dx, y: start.y + g.dy }));
+      },
+      onPanResponderRelease: () => zoomLatest.current.onDraggingChange?.(false),
+      onPanResponderTerminate: () =>
+        zoomLatest.current.onDraggingChange?.(false),
+    }),
+  );
+  const [trackSize, setTrackSize] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
   const [isGeneratingFrames, setIsGeneratingFrames] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -50,6 +183,29 @@ export default function VideoPreview({ uri }: VideoPreviewProps) {
   const leftDragStartTimeRef = useRef(0);
   const rightDragStartTimeRef = useRef(0);
   const playheadDragStartTimeRef = useRef(0);
+
+  // Export now lives on the Edit screen (one Export button for trim and
+  // effects); this component only reports the selection.
+  useEffect(() => {
+    if (trimEnd > trimStart) onTrimChange?.(trimStart, trimEnd);
+  }, [trimStart, trimEnd, onTrimChange]);
+
+  useEffect(() => {
+    onDraggingChange?.(isDragging);
+  }, [isDragging, onDraggingChange]);
+
+  useEffect(() => {
+    onPlayheadChange?.(currentTime);
+  }, [currentTime, onPlayheadChange]);
+
+  // Parent-requested seek (e.g. "Watch this cut"): jump there and play.
+  useEffect(() => {
+    if (!seekRequest) return;
+    setPlayheadTime(seekRequest.time);
+    player.play();
+    // Only a new request key should trigger a seek.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seekRequest?.key]);
 
   useEffect(() => {
     player.timeUpdateEventInterval = 0.1;
@@ -107,17 +263,46 @@ export default function VideoPreview({ uri }: VideoPreviewProps) {
     setCurrentTime(time);
   });
 
-  useEventListener(player, "sourceLoad", ({ duration: videoDuration }) => {
-    durationRef.current = videoDuration;
-    trimStartRef.current = 0;
-    trimEndRef.current = videoDuration;
-
-    setDuration(videoDuration);
-    setTrimStart(0);
-    setTrimEnd(videoDuration);
-    currentTimeRef.current = 0;
-    setCurrentTime(0);
+  // Set when playback runs off the end of the video (see handlePlayPause).
+  const endedRef = useRef(false);
+  // Bumped when a new source of the same length loads (original <-> edited),
+  // so the timeline thumbnails are regenerated from the new picture.
+  const [sourceVersion, setSourceVersion] = useState(0);
+  useEventListener(player, "playToEnd", () => {
+    endedRef.current = true;
   });
+
+  useEventListener(
+    player,
+    "sourceLoad",
+    ({ duration: videoDuration, availableVideoTracks }) => {
+      const size = availableVideoTracks?.[0]?.size;
+      if (size && size.width > 0 && size.height > 0) setTrackSize(size);
+
+      // Switching between the original and the edited preview: same length
+      // (effects never change timing), so keep the trim and the playhead.
+      const sameLength =
+        durationRef.current > 0 &&
+        Math.abs(durationRef.current - videoDuration) < 0.5;
+      if (sameLength) {
+        player.currentTime = currentTimeRef.current;
+        endedRef.current = false;
+        setSourceVersion((v) => v + 1);
+        return;
+      }
+
+      durationRef.current = videoDuration;
+      trimStartRef.current = 0;
+      trimEndRef.current = videoDuration;
+
+      setDuration(videoDuration);
+      onDurationLoaded?.(videoDuration);
+      setTrimStart(0);
+      setTrimEnd(videoDuration);
+      currentTimeRef.current = 0;
+      setCurrentTime(0);
+    },
+  );
 
   // Generate timeline thumbnail frames.
   useEffect(() => {
@@ -157,7 +342,7 @@ export default function VideoPreview({ uri }: VideoPreviewProps) {
     return () => {
       isActive = false;
     };
-  }, [duration, player]);
+  }, [duration, player, sourceVersion]);
 
   const formatTime = (seconds: number) => {
     if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
@@ -317,7 +502,14 @@ export default function VideoPreview({ uri }: VideoPreviewProps) {
       return;
     }
 
-    if (currentTimeRef.current >= trimEndRef.current) {
+    // At the end (of the video or of the trim selection): start again from
+    // the trim start. The player can stop a few ms before its reported
+    // duration, so also treat "very close to the end" as the end.
+    const atEnd =
+      endedRef.current ||
+      currentTimeRef.current >= trimEndRef.current - END_TOLERANCE;
+    if (atEnd) {
+      endedRef.current = false;
       setPlayheadTime(trimStartRef.current);
     }
 
@@ -328,22 +520,173 @@ export default function VideoPreview({ uri }: VideoPreviewProps) {
   const rightHandleLeft = `${trimEndProgress * 100}%`;
   const playheadLeft = `${progress * 100}%`;
 
+  // Thumbnails are always upright (rotation applied); the track size may not
+  // be for portrait phone videos, so prefer the thumbnail's shape.
+  const frame = timelineFrames[0];
+  const picture =
+    frame && frame.width > 0
+      ? { width: frame.width, height: frame.height }
+      : trackSize;
+  const contentRect: VideoContentRect = (() => {
+    const { width: aw, height: ah } = areaSize;
+    if (!picture || aw === 0 || ah === 0)
+      return { x: 0, y: 0, width: aw, height: ah };
+    const scale = Math.min(aw / picture.width, ah / picture.height);
+    const width = picture.width * scale;
+    const height = picture.height * scale;
+    return { x: (aw - width) / 2, y: (ah - height) / 2, width, height };
+  })();
+
+  // ---- Zoom & pan (view only). Pan is in screen points, applied after the
+  // scale (which is around the centre), so a picture point p appears at
+  // centre + zoom * (p - centre) + pan.
+  // The zoomed picture may move only as far as it still fills the frame
+  // (a picture narrower than the frame stays centred that way).
+  const panLimit = (z: number, picture: number, frame: number) =>
+    Math.max(0, (z * picture - frame) / 2);
+  const clampPan = (z: number, p: { x: number; y: number }) => {
+    const lx = panLimit(z, contentRect.width, areaSize.width);
+    const ly = panLimit(z, contentRect.height, areaSize.height);
+    return {
+      x: Math.max(-lx, Math.min(lx, p.x)),
+      y: Math.max(-ly, Math.min(ly, p.y)),
+    };
+  };
+  const changeZoom = (delta: number) => {
+    const next =
+      Math.round(Math.max(1, Math.min(MAX_ZOOM, zoom + delta)) * 100) / 100;
+    setZoom(next);
+    setPan((p) =>
+      clampPan(next, { x: (p.x * next) / zoom, y: (p.y * next) / zoom }),
+    );
+  };
+  const resetZoom = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+  const zoomTransform = {
+    transform: [{ translateX: pan.x }, { translateY: pan.y }, { scale: zoom }],
+  };
+  const zoomedRect: VideoContentRect = {
+    x: areaSize.width / 2 + zoom * (contentRect.x - areaSize.width / 2) + pan.x,
+    y:
+      areaSize.height / 2 +
+      zoom * (contentRect.y - areaSize.height / 2) +
+      pan.y,
+    width: contentRect.width * zoom,
+    height: contentRect.height * zoom,
+  };
+  useEffect(() => {
+    zoomLatest.current = { zoom, pan, clampPan, onDraggingChange };
+  });
+
   return (
     <View style={styles.container}>
       {/* Video Preview */}
-      <View style={styles.videoContainer}>
-        <VideoView
-          player={player}
-          style={styles.video}
-          contentFit="contain"
-          nativeControls={false}
-          allowsPictureInPicture={false}
-        />
+      <View
+        style={
+          videoHeight
+            ? [styles.videoContainerFixed, { height: videoHeight }]
+            : styles.videoContainer
+        }
+        {...zoomPan.panHandlers}
+        onLayout={(event) =>
+          setAreaSize({
+            width: event.nativeEvent.layout.width,
+            height: event.nativeEvent.layout.height,
+          })
+        }
+      >
+        {liveBlur ? (
+          // The blur boxes blur this view live. TextureView: a SurfaceView's
+          // picture can't be captured for blurring.
+          <liveBlur.BlurTargetView ref={blurTargetRef} style={styles.video}>
+            <View
+              style={[styles.zoomLayer, zoomTransform]}
+              pointerEvents="none"
+            >
+              <VideoView
+                player={player}
+                style={styles.video}
+                contentFit="contain"
+                nativeControls={false}
+                allowsPictureInPicture={false}
+                surfaceType="textureView"
+              />
+              {effectsPreview && (
+                <EffectsPreviewOverlay
+                  player={player}
+                  freezes={effectsPreview.freezes}
+                  transitions={effectsPreview.transitions}
+                />
+              )}
+            </View>
+          </liveBlur.BlurTargetView>
+        ) : (
+          <View style={[styles.zoomLayer, zoomTransform]} pointerEvents="none">
+            <VideoView
+              player={player}
+              style={styles.video}
+              contentFit="contain"
+              nativeControls={false}
+              allowsPictureInPicture={false}
+            />
+            {effectsPreview && (
+              <EffectsPreviewOverlay
+                player={player}
+                freezes={effectsPreview.freezes}
+                transitions={effectsPreview.transitions}
+              />
+            )}
+          </View>
+        )}
+
+        {/* The ref object is handed over (read later by the blur view),
+            not read here. */}
+        {/* eslint-disable-next-line react-hooks/refs */}
+        {videoOverlay?.({
+          currentTime,
+          rect: zoomedRect,
+          isPlaying,
+          blurTarget: liveBlur ? blurTargetRef : null,
+        })}
+
+        {/* Zoom (view only: the exported video is not zoomed). */}
+        <View style={styles.zoomBar}>
+          <Pressable
+            onPress={() => changeZoom(-ZOOM_STEP)}
+            style={styles.zoomButton}
+            accessibilityLabel="Zoom out"
+            hitSlop={4}
+          >
+            <Text style={styles.zoomButtonText}>−</Text>
+          </Pressable>
+          <Pressable
+            onPress={resetZoom}
+            hitSlop={4}
+            accessibilityLabel="Reset zoom"
+          >
+            <Text style={styles.zoomLabel}>{Math.round(zoom * 100)}%</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => changeZoom(ZOOM_STEP)}
+            style={styles.zoomButton}
+            accessibilityLabel="Zoom in"
+            hitSlop={4}
+          >
+            <Text style={styles.zoomButtonText}>+</Text>
+          </Pressable>
+        </View>
       </View>
 
       {/* Playback Controls */}
       <View style={styles.controls}>
-        <View style={styles.buttonRow}>
+        <View
+          style={[
+            styles.buttonRow,
+            videoHeight ? styles.buttonRowCompact : null,
+          ]}
+        >
           <Pressable onPress={() => seekBy(-5)} style={styles.controlButton}>
             <Text style={styles.skipIcon}>↶</Text>
             <Text style={styles.skipLabel}>5</Text>
@@ -380,6 +723,8 @@ export default function VideoPreview({ uri }: VideoPreviewProps) {
           <Text style={styles.durationText}>{formatTime(duration)}</Text>
         </View>
       </View>
+
+      {aboveTimeline?.({ currentTime, duration })}
 
       {/* Trimming Timeline */}
       <View style={styles.timelineContainer}>
@@ -543,7 +888,52 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     overflow: "hidden",
   },
+  videoContainerFixed: {
+    width: "100%",
+    backgroundColor: "#000000",
+    overflow: "hidden",
+  },
+  zoomLayer: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  zoomBar: {
+    position: "absolute",
+    top: 8,
+    right: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    padding: 4,
+    borderRadius: 18,
+    backgroundColor: "rgba(0,0,0,0.55)",
+  },
+  zoomButton: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.15)",
+  },
+  zoomButtonText: {
+    color: "#FFFFFF",
+    fontSize: 20,
+    fontWeight: "700",
+    lineHeight: 22,
+  },
+  zoomLabel: {
+    color: "#FFFFFF",
+    fontSize: 12,
+    fontWeight: "700",
+    minWidth: 42,
+    textAlign: "center",
+  },
   videoContainer: {
+    overflow: "hidden",
     width: "100%",
     aspectRatio: 16 / 9,
     backgroundColor: "#000000",
@@ -563,6 +953,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 38,
     paddingVertical: 12,
+  },
+  buttonRowCompact: {
+    paddingVertical: 4,
   },
   controlButton: {
     width: 44,

@@ -1,0 +1,126 @@
+// Run with: npm test
+/// <reference types="node" />
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { DubSegment } from "../../types/edit.ts";
+import {
+  hasVoiceChanges,
+  lineAt,
+  removeSegment,
+  updateSegment,
+  voiceChanges,
+} from "./lines.ts";
+
+const seg = (
+  id: string,
+  start: number,
+  end: number,
+  text = id,
+): DubSegment => ({
+  id,
+  start,
+  end,
+  original: "",
+  text,
+});
+const lines = [seg("a", 1, 3, "က"), seg("b", 4, 6, "ခ"), seg("c", 7, 9, "ဂ")];
+const voiced = Object.fromEntries(
+  lines.map((s) => [
+    s.id,
+    { uri: `file:///${s.id}.wav`, text: s.text, start: s.start, end: s.end },
+  ]),
+);
+
+describe("editing Burmese lines", () => {
+  it("changes the words and trims spaces", () => {
+    const next = updateSegment(lines, "b", { text: "  ခခ " }, 40);
+    assert.equal(next[1].text, "ခခ");
+    assert.equal(next[0], lines[0]);
+  });
+
+  it("keeps times inside the video, a minimum length, and time order", () => {
+    assert.deepEqual(
+      updateSegment(lines, "c", { end: 99 }, 40).map((s) => s.end),
+      [3, 6, 40],
+    );
+    const short = updateSegment(lines, "a", { end: 1.1 }, 40).find(
+      (s) => s.id === "a",
+    )!;
+    assert.ok(short.end - short.start >= 0.3 - 1e-9);
+    assert.deepEqual(
+      updateSegment(lines, "c", { start: 0.5, end: 0.9 }, 40).map((s) => s.id),
+      ["c", "a", "b"],
+    );
+  });
+});
+
+describe("which voice pieces must be redone", () => {
+  it("nothing changed: nothing to do", () => {
+    assert.equal(hasVoiceChanges(voiceChanges(lines, voiced)), false);
+  });
+
+  it("only the edited words are spoken again; moved lines cost nothing", () => {
+    let edited = updateSegment(lines, "b", { text: "ခခခ" }, 40);
+    edited = updateSegment(edited, "c", { start: 7.5 }, 40);
+    const changes = voiceChanges(edited, voiced);
+    assert.deepEqual(changes.respeak, ["b"]);
+    assert.deepEqual(changes.moved, ["c"]);
+    assert.deepEqual(changes.removed, []);
+  });
+
+  it("deleted lines drop their piece; voices without pieces respeak everything", () => {
+    assert.deepEqual(voiceChanges(removeSegment(lines, "a"), voiced).removed, [
+      "a",
+    ]);
+    assert.deepEqual(voiceChanges(lines, undefined).respeak, ["a", "b", "c"]);
+  });
+
+  it("finds the subtitle for a time", () => {
+    assert.equal(lineAt(lines, 4.5)?.id, "b");
+    assert.equal(lineAt(lines, 3.5), null);
+  });
+});
+
+describe("long subtitles are split into parts", () => {
+  it("groups wrapped lines two at a time, preferring sentence ends", async () => {
+    const { groupIntoParts } = await import("./subtitleStyle.ts");
+    assert.deepEqual(groupIntoParts(["က ", "ခ"]), ["က ခ"]);
+    // Joined exactly as wrapped (no spaces added between syllables).
+    assert.deepEqual(groupIntoParts(["a ", "b ", "c ", "d ", "e"]), [
+      "a b",
+      "c d",
+      "e",
+    ]);
+    assert.deepEqual(groupIntoParts(["ခိုး", "သူ"]), ["ခိုးသူ"]);
+    // "a။" ends a sentence and the next one would be cut: part ends after it.
+    assert.deepEqual(groupIntoParts(["a။ ", "b ", "c"]), ["a။", "b c"]);
+    // Never split a word across two subtitles: "ခိုး" moves to join "သူ".
+    assert.deepEqual(groupIntoParts(["ငါ အရမ်း ", "ခိုး", "သူ ငါ မ", "လွတ်စေရဘူး။"]), [
+      "ငါ အရမ်း",
+      "ခိုးသူ ငါ မလွတ်စေရဘူး။",
+    ]);
+  });
+
+  it("shares the time by how much text each part has (min 0.8 s each)", async () => {
+    const { timeParts } = await import("./subtitleStyle.ts");
+    const cues = timeParts(["ကခဂဃငစဆဇ", "ကခ"], 10, 16);
+    assert.equal(cues[0].start, 10);
+    assert.equal(cues[1].end, 16);
+    assert.equal(cues[0].end, cues[1].start);
+    assert.ok(cues[0].end - cues[0].start > cues[1].end - cues[1].start);
+    assert.ok(cues[1].end - cues[1].start >= 0.8 - 1e-9);
+    // Too short for the minimum: equal shares.
+    const tight = timeParts(["a", "b", "c"], 0, 1.5);
+    assert.deepEqual(
+      tight.map((c) => Math.round((c.end - c.start) * 100) / 100),
+      [0.5, 0.5, 0.5],
+    );
+  });
+
+  it("marks and spaces don't count as text", async () => {
+    const { visibleLength } = await import("./subtitleStyle.ts");
+    assert.equal(visibleLength("ငါ့ခြေအိတ်"), 4);
+    assert.equal(visibleLength("a b"), 2);
+  });
+});

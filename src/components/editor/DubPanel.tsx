@@ -1,0 +1,445 @@
+import { useState, type ReactNode } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Linking,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+
+import { MovieCapColors as C } from "@/constants/theme";
+import type { TranscribeStage } from "@/services/dub/transcribe";
+import type { DubTrack } from "@/types/edit";
+
+const KEY_PAGE = "https://aistudio.google.com/apikey";
+
+const STAGE_TEXT: Record<TranscribeStage, string> = {
+  audio: "Taking the sound from the video…",
+  sending: "Sending the sound to Gemini…",
+  listening: "Gemini is listening and translating… (about 1 minute)",
+};
+
+interface DubPanelProps {
+  dub: DubTrack | null;
+  /** null = still loading the saved key. */
+  apiKey: string | null | undefined;
+  stage: TranscribeStage | null;
+  error: string | null;
+  disabled?: boolean;
+  /** Line under the playhead (highlighted). */
+  currentTime: number;
+  onStart: () => void;
+  onCancel: () => void;
+  onSaveKey: (key: string | null) => void;
+  onSeek: (time: number) => void;
+  /** Open the editor for a line. */
+  onEditLine: (id: string) => void;
+  /** Lines edited since the voice was made (voice not updated yet). */
+  editedIds: Set<string>;
+  /** Burn the Burmese subtitles into the exported video. */
+  burnIn: boolean;
+  onBurnInChange: (value: boolean) => void;
+  /** Voice + volume controls, shown once there are lines. */
+  children?: ReactNode;
+}
+
+const formatTime = (seconds: number) => {
+  const m = Math.floor(seconds / 60);
+  const s = seconds - m * 60;
+  return `${m}:${s.toFixed(1).padStart(4, "0")}`;
+};
+
+/**
+ * AI DUB (step 1): listen to the video and translate it into Burmese with
+ * the user's own free Gemini key. Shows the timed lines it made.
+ */
+export default function DubPanel({
+  dub,
+  apiKey,
+  stage,
+  error,
+  disabled,
+  currentTime,
+  onStart,
+  onCancel,
+  onSaveKey,
+  onSeek,
+  onEditLine,
+  editedIds,
+  burnIn,
+  onBurnInChange,
+  children,
+}: DubPanelProps) {
+  const [keyOpen, setKeyOpen] = useState(false);
+  const busy = stage !== null;
+  const hasKey = Boolean(apiKey);
+
+  const start = () => {
+    if (!hasKey) {
+      setKeyOpen(true);
+      return;
+    }
+    if (dub && dub.segments.length > 0) {
+      Alert.alert(
+        "Translate again?",
+        "The current Burmese lines (and any changes you made) will be replaced.",
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Translate again", style: "destructive", onPress: onStart },
+        ],
+      );
+      return;
+    }
+    Alert.alert(
+      "Send the sound to Gemini?",
+      "The video's sound is sent to Google Gemini to be understood and translated. " +
+        "On the free plan Google may use it to improve its products.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Send", onPress: onStart },
+      ],
+    );
+  };
+
+  return (
+    <View style={styles.card}>
+      <View style={styles.header}>
+        <Text style={styles.title}>AI DUB · BURMESE</Text>
+        <View style={styles.badge}>
+          <Text style={styles.badgeText}>
+            {dub ? `${dub.segments.length} LINES` : "OFF"}
+          </Text>
+        </View>
+      </View>
+
+      <Text style={styles.hint}>
+        Step 1: Gemini listens to the video and writes each line in Burmese.
+      </Text>
+
+      {busy ? (
+        <View style={styles.busyRow}>
+          <ActivityIndicator color={C.primaryLight} />
+          <Text style={styles.busyText}>{STAGE_TEXT[stage]}</Text>
+          <Pressable onPress={onCancel} hitSlop={8}>
+            <Text style={styles.link}>Cancel</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <Pressable
+          onPress={start}
+          disabled={disabled || apiKey === undefined}
+          style={[
+            styles.mainButton,
+            (disabled || apiKey === undefined) && { opacity: 0.5 },
+          ]}
+        >
+          <Text style={styles.mainButtonText}>
+            {!hasKey
+              ? "🔑 Add your free Gemini key"
+              : dub
+                ? "🎙 Listen & translate again"
+                : "🎙 Listen & translate"}
+          </Text>
+        </Pressable>
+      )}
+
+      {error && !busy && <Text style={styles.error}>{error}</Text>}
+
+      {dub && !busy && (
+        <>
+          <Text style={styles.meta}>
+            Heard: {dub.sourceLanguage} · {dub.segments.length} lines · tap a
+            line to watch it
+          </Text>
+          {dub.segments.length === 0 ? (
+            <Text style={styles.hint}>No speech was found in this video.</Text>
+          ) : (
+            <ScrollView style={styles.list} nestedScrollEnabled>
+              {dub.segments.map((s) => {
+                const isNow = currentTime >= s.start && currentTime < s.end;
+                return (
+                  <Pressable
+                    key={s.id}
+                    onPress={() => onSeek(s.start)}
+                    style={[styles.line, isNow && styles.lineNow]}
+                  >
+                    <View style={styles.lineHeader}>
+                      <Text style={styles.lineTime}>
+                        {formatTime(s.start)} – {formatTime(s.end)}
+                        {editedIds.has(s.id)
+                          ? "  ·  ✎ edited, voice not updated"
+                          : ""}
+                      </Text>
+                      <Pressable
+                        onPress={() => onEditLine(s.id)}
+                        hitSlop={8}
+                        style={styles.editButton}
+                        accessibilityLabel="Edit this line"
+                      >
+                        <Text style={styles.editText}>✎ Edit</Text>
+                      </Pressable>
+                    </View>
+                    <Text style={styles.lineText}>{s.text}</Text>
+                    {s.original ? (
+                      <Text style={styles.lineOriginal}>{s.original}</Text>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
+          {dub.segments.length > 0 && (
+            <View style={styles.burnRow}>
+              <Text style={styles.burnText}>
+                Burmese subtitles in exported video
+              </Text>
+              <Switch value={burnIn} onValueChange={onBurnInChange} />
+            </View>
+          )}
+          {dub.segments.length > 0 && children}
+        </>
+      )}
+
+      {hasKey && (
+        <Pressable onPress={() => setKeyOpen(true)} hitSlop={6}>
+          <Text style={styles.keyLink}>
+            🔑 Gemini key: ••••{apiKey!.slice(-4)} · change
+          </Text>
+        </Pressable>
+      )}
+
+      <KeyModal
+        visible={keyOpen}
+        current={apiKey ?? null}
+        onClose={() => setKeyOpen(false)}
+        onSave={(key) => {
+          onSaveKey(key);
+          setKeyOpen(false);
+        }}
+      />
+    </View>
+  );
+}
+
+function KeyModal({
+  visible,
+  current,
+  onClose,
+  onSave,
+}: {
+  visible: boolean;
+  current: string | null;
+  onClose: () => void;
+  onSave: (key: string | null) => void;
+}) {
+  const [value, setValue] = useState("");
+  const trimmed = value.trim();
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
+      <Pressable style={styles.backdrop} onPress={onClose}>
+        <Pressable style={styles.sheet} onPress={() => {}}>
+          <Text style={styles.sheetTitle}>Your free Gemini key</Text>
+          <Text style={styles.sheetText}>
+            1. Open Google AI Studio and sign in with your Google account.{"\n"}
+            2. Tap “Create API key” and copy it.{"\n"}
+            3. Paste it here. It is saved only on this phone.
+          </Text>
+          <Pressable
+            onPress={() => void Linking.openURL(KEY_PAGE)}
+            style={styles.openButton}
+          >
+            <Text style={styles.openButtonText}>Open Google AI Studio ↗</Text>
+          </Pressable>
+          <TextInput
+            value={value}
+            onChangeText={setValue}
+            placeholder={
+              current
+                ? `••••${current.slice(-4)} (paste a new key)`
+                : "Paste key here (starts with AIza…)"
+            }
+            placeholderTextColor={C.secondaryText}
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={styles.input}
+          />
+          <View style={styles.sheetButtons}>
+            {current ? (
+              <Pressable
+                onPress={() => {
+                  setValue("");
+                  onSave(null);
+                }}
+                hitSlop={6}
+              >
+                <Text style={styles.removeText}>Remove key</Text>
+              </Pressable>
+            ) : (
+              <View />
+            )}
+            <View style={{ flexDirection: "row", gap: 16 }}>
+              <Pressable onPress={onClose} hitSlop={6}>
+                <Text style={styles.link}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                disabled={trimmed.length < 20}
+                onPress={() => {
+                  onSave(trimmed);
+                  setValue("");
+                }}
+                hitSlop={6}
+              >
+                <Text
+                  style={[styles.link, trimmed.length < 20 && { opacity: 0.4 }]}
+                >
+                  Save
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </Pressable>
+      </Pressable>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  card: {
+    backgroundColor: C.card,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: C.border,
+    padding: 14,
+    gap: 12,
+  },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  title: {
+    color: C.secondaryText,
+    fontSize: 12,
+    fontWeight: "700",
+    letterSpacing: 1,
+  },
+  badge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: C.elevated,
+  },
+  badgeText: { color: C.secondaryText, fontSize: 11, fontWeight: "700" },
+  hint: { color: C.secondaryText, fontSize: 12 },
+  meta: { color: C.secondaryText, fontSize: 12 },
+  mainButton: {
+    alignItems: "center",
+    paddingHorizontal: 10,
+    paddingVertical: 12,
+    borderRadius: 10,
+    backgroundColor: C.primary,
+  },
+  mainButtonText: {
+    color: "#fff",
+    fontSize: 15,
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  busyRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  busyText: { flex: 1, color: C.text, fontSize: 13 },
+  link: { color: C.primaryLight, fontSize: 14, fontWeight: "700" },
+  error: { color: "#F87171", fontSize: 13 },
+  list: { maxHeight: 320 },
+  line: {
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    marginBottom: 6,
+    backgroundColor: C.elevated,
+    gap: 2,
+  },
+  lineNow: { borderWidth: 1, borderColor: C.primaryLight },
+  burnRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  burnText: { flex: 1, color: C.text, fontSize: 13, fontWeight: "600" },
+  lineHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  editButton: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.primary,
+  },
+  editText: { color: C.primaryLight, fontSize: 12, fontWeight: "700" },
+  lineTime: {
+    flex: 1,
+    color: C.secondaryText,
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  lineText: { color: C.text, fontSize: 15, lineHeight: 24 },
+  lineOriginal: { color: C.secondaryText, fontSize: 12 },
+  keyLink: { color: C.secondaryText, fontSize: 12 },
+  backdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.6)",
+    justifyContent: "center",
+    padding: 24,
+  },
+  sheet: {
+    backgroundColor: C.card,
+    borderRadius: 16,
+    padding: 18,
+    gap: 14,
+    maxWidth: 520,
+    width: "100%",
+    alignSelf: "center",
+  },
+  sheetTitle: { color: C.text, fontSize: 17, fontWeight: "700" },
+  sheetText: { color: C.secondaryText, fontSize: 13, lineHeight: 20 },
+  openButton: {
+    alignSelf: "flex-start",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: C.primary,
+  },
+  openButtonText: { color: C.primaryLight, fontSize: 13, fontWeight: "700" },
+  input: {
+    color: C.text,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  sheetButtons: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  removeText: { color: "#F87171", fontSize: 13, fontWeight: "600" },
+});
