@@ -34,7 +34,15 @@ export default function FitSubtitleText({
 
   return (
     <Text
-      style={[style, { fontSize: size, lineHeight: size * 1.65 }]}
+      // Hidden while being measured, so a too-long first layout never flashes.
+      style={[
+        style,
+        {
+          fontSize: size,
+          lineHeight: size * 1.65,
+          opacity: current.done ? 1 : 0,
+        },
+      ]}
       // While measuring, let it wrap freely; at the smallest size, cut at 2.
       numberOfLines={current.done || atFloor ? SUBTITLE_MAX_LINES : undefined}
       onTextLayout={(e) => {

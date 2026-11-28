@@ -3,12 +3,16 @@ import { PanResponder, Pressable, StyleSheet, Text, View } from "react-native";
 
 import FitSubtitleText from "@/components/editor/FitSubtitleText";
 import type { VideoContentRect } from "@/components/editor/VideoPreview";
-import { lineAt } from "@/services/dub/lines";
 import {
   clampSubtitleY,
   DEFAULT_SUBTITLE_Y,
 } from "@/services/dub/subtitleStyle";
-import type { DubSegment } from "@/types/edit";
+import {
+  SUBTITLE_REF_FONT,
+  SUBTITLE_REF_WIDTH,
+  subtitleTextStyle,
+} from "@/components/editor/subtitleText";
+import type { SubtitleCue } from "@/services/dub/subtitleStyle";
 
 /**
  * Burmese subtitles drawn over EVERYTHING on the picture (above the blur
@@ -16,7 +20,7 @@ import type { DubSegment } from "@/types/edit";
  * Drag a subtitle up/down to move ALL subtitles there (also in the export).
  */
 export default function SubtitleOverlay({
-  segments,
+  cues,
   currentTime,
   rect,
   visible,
@@ -25,7 +29,8 @@ export default function SubtitleOverlay({
   onMove,
   onDraggingChange,
 }: {
-  segments: DubSegment[];
+  /** What to show when (long lines already split into parts). */
+  cues: SubtitleCue[];
   currentTime: number;
   rect: VideoContentRect;
   visible: boolean;
@@ -73,10 +78,15 @@ export default function SubtitleOverlay({
     });
   });
 
-  if (rect.width <= 0 || segments.length === 0) return null;
-  const line = visible ? lineAt(segments, currentTime) : null;
+  if (rect.width <= 0 || cues.length === 0) return null;
+  const line = visible
+    ? (cues.find((c) => currentTime >= c.start && currentTime < c.end) ?? null)
+    : null;
   // Size follows the picture so it looks the same at any zoom/screen size.
-  const baseSize = Math.max(11, Math.min(30, rect.width * 0.055));
+  // Exactly the export's proportions (font = 5.85% of the 94%-wide area),
+  // so the preview wraps and splits the same way as the exported video.
+  const scale = (rect.width * 0.94) / SUBTITLE_REF_WIDTH;
+  const baseSize = Math.max(6, SUBTITLE_REF_FONT * scale);
 
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
@@ -102,7 +112,16 @@ export default function SubtitleOverlay({
             <FitSubtitleText
               text={line.text}
               baseSize={baseSize}
-              style={styles.subtitle}
+              // Padding scales too, so lines wrap exactly as in the export.
+              style={[
+                subtitleTextStyle,
+                {
+                  paddingHorizontal: 10 * scale,
+                  paddingVertical: 2 * scale,
+                  borderRadius: 6 * scale,
+                  textShadowRadius: Math.max(1, 4 * scale),
+                },
+              ]}
             />
           </View>
         </View>
@@ -133,20 +152,6 @@ const styles = StyleSheet.create({
     borderColor: "#FFFFFF",
     borderStyle: "dashed",
     borderRadius: 8,
-  },
-  subtitle: {
-    color: "#FFFFFF",
-    fontWeight: "800",
-    textAlign: "center",
-    paddingHorizontal: 10,
-    paddingVertical: 2,
-    borderRadius: 6,
-    overflow: "hidden",
-    backgroundColor: "rgba(0,0,0,0.45)",
-    // A dark outline so it reads on any picture (and on blurred areas).
-    textShadowColor: "#000000",
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 4,
   },
   cc: {
     position: "absolute",

@@ -81,3 +81,46 @@ describe("which voice pieces must be redone", () => {
     assert.equal(lineAt(lines, 3.5), null);
   });
 });
+
+describe("long subtitles are split into parts", () => {
+  it("groups wrapped lines two at a time, preferring sentence ends", async () => {
+    const { groupIntoParts } = await import("./subtitleStyle.ts");
+    assert.deepEqual(groupIntoParts(["က ", "ခ"]), ["က ခ"]);
+    // Joined exactly as wrapped (no spaces added between syllables).
+    assert.deepEqual(groupIntoParts(["a ", "b ", "c ", "d ", "e"]), [
+      "a b",
+      "c d",
+      "e",
+    ]);
+    assert.deepEqual(groupIntoParts(["ခိုး", "သူ"]), ["ခိုးသူ"]);
+    // "a။" ends a sentence and the next one would be cut: part ends after it.
+    assert.deepEqual(groupIntoParts(["a။ ", "b ", "c"]), ["a။", "b c"]);
+    // Never split a word across two subtitles: "ခိုး" moves to join "သူ".
+    assert.deepEqual(groupIntoParts(["ငါ အရမ်း ", "ခိုး", "သူ ငါ မ", "လွတ်စေရဘူး။"]), [
+      "ငါ အရမ်း",
+      "ခိုးသူ ငါ မလွတ်စေရဘူး။",
+    ]);
+  });
+
+  it("shares the time by how much text each part has (min 0.8 s each)", async () => {
+    const { timeParts } = await import("./subtitleStyle.ts");
+    const cues = timeParts(["ကခဂဃငစဆဇ", "ကခ"], 10, 16);
+    assert.equal(cues[0].start, 10);
+    assert.equal(cues[1].end, 16);
+    assert.equal(cues[0].end, cues[1].start);
+    assert.ok(cues[0].end - cues[0].start > cues[1].end - cues[1].start);
+    assert.ok(cues[1].end - cues[1].start >= 0.8 - 1e-9);
+    // Too short for the minimum: equal shares.
+    const tight = timeParts(["a", "b", "c"], 0, 1.5);
+    assert.deepEqual(
+      tight.map((c) => Math.round((c.end - c.start) * 100) / 100),
+      [0.5, 0.5, 0.5],
+    );
+  });
+
+  it("marks and spaces don't count as text", async () => {
+    const { visibleLength } = await import("./subtitleStyle.ts");
+    assert.equal(visibleLength("ငါ့ခြေအိတ်"), 4);
+    assert.equal(visibleLength("a b"), 2);
+  });
+});

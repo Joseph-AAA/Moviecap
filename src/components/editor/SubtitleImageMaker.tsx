@@ -9,7 +9,12 @@ import { StyleSheet, View } from "react-native";
 import { captureRef } from "react-native-view-shot";
 
 import FitSubtitleText from "@/components/editor/FitSubtitleText";
-import type { DubSegment } from "@/types/edit";
+import {
+  SUBTITLE_REF_FONT,
+  SUBTITLE_REF_WIDTH,
+  subtitleTextStyle,
+} from "@/components/editor/subtitleText";
+import type { SubtitleCue } from "@/services/dub/subtitleStyle";
 
 /** A subtitle line drawn as a transparent PNG, for burning into the export. */
 export interface SubtitleImage {
@@ -23,7 +28,7 @@ export interface SubtitleImage {
 export interface SubtitleImageMakerHandle {
   /** Draw every line as an image (same look as the preview). */
   make: (
-    lines: DubSegment[],
+    lines: SubtitleCue[],
     onProgress?: (done: number, total: number) => void,
   ) => Promise<SubtitleImage[]>;
 }
@@ -33,8 +38,8 @@ export interface SubtitleImageMakerHandle {
  * to 94% of the video width, so the text keeps the same size relative to
  * the picture as in the preview (font = 5.85% of the area width).
  */
-const AREA_WIDTH = 600;
-const FONT_SIZE = Math.round(AREA_WIDTH * 0.0585);
+const AREA_WIDTH = SUBTITLE_REF_WIDTH;
+const FONT_SIZE = SUBTITLE_REF_FONT;
 
 const nextFrame = () =>
   new Promise<void>((resolve) =>
@@ -60,7 +65,8 @@ export default function SubtitleImageMaker({
     const resolve = drawnRef.current;
     if (!resolve) return;
     drawnRef.current = null;
-    void nextFrame().then(resolve);
+    // Two more frames: the fitted text becomes visible (opacity 1) first.
+    void nextFrame().then(nextFrame).then(resolve);
   };
 
   useImperativeHandle(ref, () => ({
@@ -96,7 +102,7 @@ export default function SubtitleImageMaker({
           <FitSubtitleText
             text={text}
             baseSize={FONT_SIZE}
-            style={styles.subtitle}
+            style={subtitleTextStyle}
             onFitted={handleFitted}
           />
         ) : null}
@@ -112,20 +118,5 @@ const styles = StyleSheet.create({
     width: AREA_WIDTH,
     alignItems: "center",
     backgroundColor: "transparent",
-  },
-  subtitle: {
-    color: "#FFFFFF",
-    fontSize: FONT_SIZE,
-    lineHeight: FONT_SIZE * 1.65,
-    fontWeight: "800",
-    textAlign: "center",
-    paddingHorizontal: 10,
-    paddingVertical: 2,
-    borderRadius: 6,
-    overflow: "hidden",
-    backgroundColor: "rgba(0,0,0,0.45)",
-    textShadowColor: "#000000",
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 4,
   },
 });

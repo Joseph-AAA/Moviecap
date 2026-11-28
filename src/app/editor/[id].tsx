@@ -8,6 +8,10 @@ import SubtitleImageMaker, {
   type SubtitleImageMakerHandle,
 } from "@/components/editor/SubtitleImageMaker";
 import SubtitleOverlay from "@/components/editor/SubtitleOverlay";
+import SubtitleSplitMeasurer, {
+  splitKey,
+} from "@/components/editor/SubtitleSplitMeasurer";
+import { groupIntoParts, timeParts } from "@/services/dub/subtitleStyle";
 import {
   removeSegment,
   updateSegment,
@@ -552,6 +556,24 @@ export default function EditorScreen() {
     handleMakeVoice(voiceTrack.name, undefined, { existing: voiceTrack });
   };
 
+  // Long lines are shown in parts of at most two lines, one after another,
+  // with the line's time shared by how much text each part has. The voice
+  // is not affected. Wrap points come from laying the text out at the
+  // export's normal size (SubtitleSplitMeasurer).
+  const [wraps, setWraps] = useState<Record<string, string[]>>({});
+  const handleMeasured = useCallback((key: string, lines: string[]) => {
+    setWraps((w) => (w[key] ? w : { ...w, [key]: lines }));
+  }, []);
+  const subtitleCues = useMemo(
+    () =>
+      (dub?.segments ?? []).flatMap((s) => {
+        const lines = wraps[splitKey(s)];
+        const parts = lines ? groupIntoParts(lines) : [s.text];
+        return timeParts(parts.length ? parts : [s.text], s.start, s.end);
+      }),
+    [dub?.segments, wraps],
+  );
+
   // Burmese subtitles burned into the export: drawn as images on Export.
   const subtitleMakerRef = useRef<SubtitleImageMakerHandle>(null);
   const burnIn = editConfig?.subtitles.burnIn !== false;
@@ -561,7 +583,7 @@ export default function EditorScreen() {
           const maker = subtitleMakerRef.current;
           if (!maker)
             throw new Error("The subtitle drawing board is not ready.");
-          return maker.make(dub.segments);
+          return maker.make(subtitleCues);
         }
       : undefined;
   const setBurnIn = (value: boolean) =>
@@ -852,7 +874,7 @@ export default function EditorScreen() {
                           />
                           {dub && dub.segments.length > 0 && (
                             <SubtitleOverlay
-                              segments={dub.segments}
+                              cues={subtitleCues}
                               currentTime={currentTime}
                               rect={rect}
                               visible={showSubtitles}
@@ -1036,6 +1058,13 @@ export default function EditorScreen() {
         </ScrollView>
       ) : null}
       {!clip && <SubtitleImageMaker ref={subtitleMakerRef} />}
+      {!clip && dub && (
+        <SubtitleSplitMeasurer
+          segments={dub.segments}
+          measured={wraps}
+          onMeasured={handleMeasured}
+        />
+      )}
     </SafeAreaView>
   );
 }
