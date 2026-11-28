@@ -318,25 +318,28 @@ export default function EditorScreen() {
         setDubStage(null);
       });
   };
-  // A freshly imported video is dubbed automatically the first time it is
-  // opened here (translate, then the default voice). Only once, only with a
-  // saved Gemini key, and never for older projects.
+  // A freshly imported video is set up automatically the first time it is
+  // opened here: Default Edit, then AI Dub (translate + the default voice,
+  // only with a saved Gemini key). Only once, and never for older projects.
   const autoDubCheckedRef = useRef(false);
   useEffect(() => {
     if (autoDubCheckedRef.current || !project || clip || !videoDuration) return;
-    if (!geminiKey || editConfig?.dub) return;
+    if (geminiKey === undefined) return; // wait until the saved key is read
     autoDubCheckedRef.current = true;
     const key = `autoDub:${project.id}`;
     getAppSetting(key)
       .then((value) => {
         if (value !== "1") return;
         saveAppSetting(key, "done").catch(() => {});
-        handleStartDub({ thenVoice: true });
+        // 1. Default Edit (transitions + zoom-in freezes), like Apply Default.
+        editNow((base) => (base.defaultEdit ? base : applyDefaultEdit(base)));
+        // 2. AI Dub: translate, then the default Burmese voice (needs the key).
+        if (geminiKey && !editConfig?.dub) handleStartDub({ thenVoice: true });
       })
       .catch(() => {});
     // Runs once the project, video length and key are known.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, clip, videoDuration, geminiKey, editConfig?.dub]);
+  }, [project, clip, videoDuration, geminiKey]);
 
   const handleCancelDub = () => {
     dubHandleRef.current?.cancel();

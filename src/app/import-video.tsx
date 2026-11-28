@@ -55,8 +55,9 @@ export default function ImportVideoScreen() {
 
       Alert.alert(
         "Project Saved",
-        `${project.name} has been saved. When you open it, AI Dub translates it ` +
-          "into Burmese and adds the Burmese voice automatically (needs your Gemini key).",
+        `${project.name} has been saved. When you open it, the Default Edit ` +
+          "(transitions and zoom-in freezes) is applied and AI Dub translates it into " +
+          "Burmese with the Burmese voice automatically (AI Dub needs your Gemini key).",
         [
           { text: "Later", style: "cancel" },
           {
