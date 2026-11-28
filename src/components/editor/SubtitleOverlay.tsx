@@ -86,7 +86,6 @@ export default function SubtitleOverlay({
   // Exactly the export's proportions (font = 5.85% of the 94%-wide area),
   // so the preview wraps and splits the same way as the exported video.
   const scale = (rect.width * 0.94) / SUBTITLE_REF_WIDTH;
-  const baseSize = Math.max(6, SUBTITLE_REF_FONT * scale);
 
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
@@ -96,33 +95,41 @@ export default function SubtitleOverlay({
           style={[
             styles.subtitleArea,
             {
-              // From the picture's top down to the chosen bottom line; the
-              // text sits at the bottom and a second line grows upwards.
-              left: rect.x + rect.width * 0.03,
-              width: rect.width * 0.94,
-              top: rect.y,
-              height: rect.height * shownY,
+              // An export-sized area (600 wide, tall) whose bottom edge sits
+              // on the chosen line, centred on the picture: the full-size
+              // subtitle inside is never clipped before it is scaled down.
+              left: rect.x + rect.width / 2 - SUBTITLE_REF_WIDTH / 2,
+              width: SUBTITLE_REF_WIDTH,
+              top: rect.y + rect.height * shownY - AREA_HEIGHT,
+              height: AREA_HEIGHT,
             },
           ]}
         >
+          {/*
+            Drawn at EXACTLY the export's size (600 wide, same font and
+            padding), then scaled down as a whole around its bottom centre:
+            it wraps and splits the same way as the exported video, so a
+            part never needs a third line (and never shrinks).
+          */}
           <View
-            {...responder.panHandlers}
-            style={dragY !== null ? styles.dragging : undefined}
+            style={{
+              width: SUBTITLE_REF_WIDTH,
+              alignItems: "center",
+              transformOrigin: "bottom",
+              transform: [{ scale }],
+            }}
           >
-            <FitSubtitleText
-              text={line.text}
-              baseSize={baseSize}
-              // Padding scales too, so lines wrap exactly as in the export.
-              style={[
-                subtitleTextStyle,
-                {
-                  paddingHorizontal: 10 * scale,
-                  paddingVertical: 2 * scale,
-                  borderRadius: 6 * scale,
-                  textShadowRadius: Math.max(1, 4 * scale),
-                },
-              ]}
-            />
+            <View
+              {...responder.panHandlers}
+              style={dragY !== null ? styles.dragging : undefined}
+            >
+              <FitSubtitleText
+                key={line.text}
+                text={line.text}
+                baseSize={SUBTITLE_REF_FONT}
+                style={subtitleTextStyle}
+              />
+            </View>
           </View>
         </View>
       )}
@@ -140,6 +147,9 @@ export default function SubtitleOverlay({
     </View>
   );
 }
+
+/** Tall enough for any two-line subtitle at export size (unscaled). */
+const AREA_HEIGHT = 1000;
 
 const styles = StyleSheet.create({
   subtitleArea: {

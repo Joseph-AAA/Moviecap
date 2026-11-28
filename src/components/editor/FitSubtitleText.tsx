@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Text, type StyleProp, type TextStyle } from "react-native";
 
 import { SUBTITLE_MAX_LINES } from "@/services/dub/subtitleStyle";
@@ -28,6 +28,21 @@ export default function FitSubtitleText({
   const [fit, setFit] = useState({ key, scale: 1, done: false });
   const current = fit.key === key ? fit : { key, scale: 1, done: false };
   if (current !== fit) setFit(current);
+
+  // Backup: if Android doesn't report the layout (it can skip it when the
+  // text changes in place), show the text anyway after a moment.
+  const onFittedRef = useRef(onFitted);
+  useEffect(() => {
+    onFittedRef.current = onFitted;
+  });
+  useEffect(() => {
+    if (current.done) return;
+    const timer = setTimeout(() => {
+      setFit((f) => (f.key === key && !f.done ? { ...f, done: true } : f));
+      onFittedRef.current?.();
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [key, current.done, current.scale]);
 
   const size = baseSize * current.scale;
   const atFloor = current.scale <= MIN_SCALE;

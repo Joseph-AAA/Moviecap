@@ -100,6 +100,7 @@ export default function SubtitleImageMaker({
       <View ref={viewRef} collapsable={false} style={styles.area}>
         {text ? (
           <FitSubtitleText
+            key={text}
             text={text}
             baseSize={FONT_SIZE}
             style={subtitleTextStyle}
