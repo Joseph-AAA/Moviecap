@@ -50,7 +50,6 @@ import {
   getMyDefaultPreset,
   getProjectById,
   getProjectEdit,
-  getProjectExportById,
   saveAppSetting,
   saveGeminiKey,
   saveMyDefaultPreset,
@@ -73,8 +72,7 @@ import type {
   MyDefaultPreset,
   Speaker,
 } from "@/types/edit";
-import type { ProjectExport, VideoProject } from "@/types/project";
-import { clipDisplayName, formatClipDuration } from "@/utils/exportFormat";
+import type { VideoProject } from "@/types/project";
 import {
   TranscribeCancelledError,
   transcribeToBurmese,
@@ -104,21 +102,16 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 export default function EditorScreen() {
-  // clipId (optional): edit a trimmed clip instead of the original video.
-  const { id, clipId } = useLocalSearchParams<{
-    id: string;
-    clipId?: string;
-  }>();
+  const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
 
   const [project, setProject] = useState<VideoProject | null>(null);
-  const [clip, setClip] = useState<ProjectExport | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [isScrollEnabled, setIsScrollEnabled] = useState(true);
 
-  // Non-destructive edit settings (original video only, not clips).
+  // Non-destructive edit settings (the original video is never changed).
   const [editConfig, setEditConfig] = useState<EditConfig | null>(null);
   const [videoDuration, setVideoDuration] = useState(0);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
@@ -171,34 +164,24 @@ export default function EditorScreen() {
         setIsLoading(true);
         setError(null);
 
-        const [savedProject, savedClip, savedEdit] = await Promise.all([
+        const [savedProject, savedEdit] = await Promise.all([
           getProjectById(id),
-          clipId ? getProjectExportById(clipId) : Promise.resolve(null),
-          clipId ? Promise.resolve(null) : getProjectEdit(id),
+          getProjectEdit(id),
         ]);
 
         if (!savedProject) {
           throw new Error("Project not found.");
         }
 
-        if (clipId && !savedClip) {
-          throw new Error("Clip not found.");
-        }
-
         if (isActive) {
           setProject(savedProject);
-          setClip(savedClip);
           setEditConfig(savedEdit);
         }
       } catch (err) {
         console.error("Failed to load project:", err);
 
         if (isActive) {
-          setError(
-            clipId
-              ? "Could not load this clip. It may have been deleted."
-              : "Could not load this project.",
-          );
+          setError("Could not load this project.");
         }
       } finally {
         if (isActive) {
@@ -214,7 +197,7 @@ export default function EditorScreen() {
     return () => {
       isActive = false;
     };
-  }, [id, clipId]);
+  }, [id]);
 
   // Save first, then update the screen, so the UI never shows an unsaved edit.
   const updateEdit = async (makeNext: (base: EditConfig) => EditConfig) => {
@@ -349,7 +332,7 @@ export default function EditorScreen() {
   // only with a saved Gemini key). Only once, and never for older projects.
   const autoDubCheckedRef = useRef(false);
   useEffect(() => {
-    if (autoDubCheckedRef.current || !project || clip || !videoDuration) return;
+    if (autoDubCheckedRef.current || !project || !videoDuration) return;
     if (geminiKey === undefined) return; // wait until the saved key is read
     autoDubCheckedRef.current = true;
     const key = `autoDub:${project.id}`;
@@ -365,7 +348,7 @@ export default function EditorScreen() {
       .catch(() => {});
     // Runs once the project, video length and key are known.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, clip, videoDuration, geminiKey]);
+  }, [project, videoDuration, geminiKey]);
 
   const handleCancelDub = () => {
     dubHandleRef.current?.cancel();
@@ -603,7 +586,7 @@ export default function EditorScreen() {
   const subtitleMakerRef = useRef<SubtitleImageMakerHandle>(null);
   const burnIn = editConfig?.subtitles.burnIn !== false;
   const prepareSubtitles =
-    !clip && burnIn && dub && dub.segments.length > 0
+    burnIn && dub && dub.segments.length > 0
       ? async () => {
           const maker = subtitleMakerRef.current;
           if (!maker)
@@ -736,7 +719,6 @@ export default function EditorScreen() {
     motionConfigRef.current = motionConfig;
   }, [motionConfig]);
   const wantsEditedPreview =
-    !clip &&
     project !== null &&
     motionConfig !== null &&
     hasEditEffects(motionConfig) &&
@@ -780,7 +762,7 @@ export default function EditorScreen() {
     editedPreview.uri !== null;
 
   const effectsPreview = useMemo(() => {
-    if (clip || !editConfig) return null;
+    if (!editConfig) return null;
 
     const timeline = buildTimeline(editConfig);
     return {
@@ -791,7 +773,7 @@ export default function EditorScreen() {
           : [],
       ),
     };
-  }, [clip, editConfig]);
+  }, [editConfig]);
 
   return (
     <SafeAreaView style={styles.container}>
@@ -801,9 +783,7 @@ export default function EditorScreen() {
         </Pressable>
 
         <Text style={styles.headerTitle} numberOfLines={1}>
-          {clip
-            ? clipDisplayName(clip, "Edit Clip")
-            : (project?.name ?? "Video Editor")}
+          {project?.name ?? "Video Editor"}
         </Text>
 
         <View style={styles.headerSpacer} />
@@ -851,21 +831,17 @@ export default function EditorScreen() {
               scrollEnabled={isLandscape && canScroll}
               nestedScrollEnabled
             >
-              {/* key resets the player when switching between original and clip */}
+              {/* key resets the player for another project's video */}
               <VideoPreview
-                key={clip?.uri ?? project.originalUri}
-                uri={
-                  showingEdited
-                    ? editedPreview.uri!
-                    : (clip?.uri ?? project.originalUri)
-                }
+                key={project.originalUri}
+                uri={showingEdited ? editedPreview.uri! : project.originalUri}
                 onTrimChange={handleTrimChange}
                 onDraggingChange={handleDraggingChange}
                 onDurationLoaded={setVideoDuration}
                 onPlayheadChange={handlePlayheadChange}
                 seekRequest={seekRequest}
                 dubAudio={
-                  voiceTrack && !clip
+                  voiceTrack
                     ? {
                         trackUri: voiceTrack.trackUri,
                         originalVolume,
@@ -879,68 +855,65 @@ export default function EditorScreen() {
                 }
                 // The edited preview already contains the real effects.
                 effectsPreview={showingEdited ? null : effectsPreview}
-                videoOverlay={
-                  clip
-                    ? undefined
-                    : ({ currentTime, rect, isPlaying, blurTarget }) => (
-                        <>
-                          <BlurOverlay
-                            blurs={blurs}
-                            currentTime={currentTime}
-                            rect={rect}
-                            isPlaying={isPlaying}
-                            blurTarget={blurTarget}
-                            selectedId={selectedBlurId}
-                            onSelect={setSelectedBlurId}
-                            onCommit={(blurId, box) =>
-                              editNow((base) => updateBlur(base, blurId, box))
-                            }
-                            onDelete={handleDeleteBlur}
-                            onDraggingChange={handleDraggingChange}
-                          />
-                          {dub && dub.segments.length > 0 && (
-                            <SubtitleOverlay
-                              cues={subtitleCues}
-                              look={look}
-                              currentTime={currentTime}
-                              rect={rect}
-                              visible={showSubtitles}
-                              onToggle={toggleSubtitles}
-                              bottomY={editConfig?.subtitles.bottomY}
-                              onMove={(bottomY) =>
-                                editNow((base) => ({
-                                  ...base,
-                                  subtitles: { ...base.subtitles, bottomY },
-                                }))
-                              }
-                              onDraggingChange={handleDraggingChange}
-                            />
-                          )}
-                        </>
+                videoOverlay={({
+                  currentTime,
+                  rect,
+                  isPlaying,
+                  blurTarget,
+                }) => (
+                  <>
+                    <BlurOverlay
+                      blurs={blurs}
+                      currentTime={currentTime}
+                      rect={rect}
+                      isPlaying={isPlaying}
+                      blurTarget={blurTarget}
+                      selectedId={selectedBlurId}
+                      onSelect={setSelectedBlurId}
+                      onCommit={(blurId, box) =>
+                        editNow((base) => updateBlur(base, blurId, box))
+                      }
+                      onDelete={handleDeleteBlur}
+                      onDraggingChange={handleDraggingChange}
+                    />
+                    {dub && dub.segments.length > 0 && (
+                      <SubtitleOverlay
+                        cues={subtitleCues}
+                        look={look}
+                        currentTime={currentTime}
+                        rect={rect}
+                        visible={showSubtitles}
+                        onToggle={toggleSubtitles}
+                        bottomY={editConfig?.subtitles.bottomY}
+                        onMove={(bottomY) =>
+                          editNow((base) => ({
+                            ...base,
+                            subtitles: { ...base.subtitles, bottomY },
+                          }))
+                        }
+                        onDraggingChange={handleDraggingChange}
+                      />
+                    )}
+                  </>
+                )}
+                aboveTimeline={({ currentTime, duration }) => (
+                  <BlurPanel
+                    part="timeline"
+                    blurs={blurs}
+                    duration={duration}
+                    currentTime={currentTime}
+                    selectedId={selectedBlurId}
+                    onAdd={handleAddBlur}
+                    onSelect={setSelectedBlurId}
+                    onChangeTimes={(blurId, start, end) =>
+                      editNow((base) =>
+                        updateBlur(base, blurId, { start, end }),
                       )
-                }
-                aboveTimeline={
-                  clip
-                    ? undefined
-                    : ({ currentTime, duration }) => (
-                        <BlurPanel
-                          part="timeline"
-                          blurs={blurs}
-                          duration={duration}
-                          currentTime={currentTime}
-                          selectedId={selectedBlurId}
-                          onAdd={handleAddBlur}
-                          onSelect={setSelectedBlurId}
-                          onChangeTimes={(blurId, start, end) =>
-                            editNow((base) =>
-                              updateBlur(base, blurId, { start, end }),
-                            )
-                          }
-                          onChangeIntensity={changeBlurIntensity}
-                          onDraggingChange={handleDraggingChange}
-                        />
-                      )
-                }
+                    }
+                    onChangeIntensity={changeBlurIntensity}
+                    onDraggingChange={handleDraggingChange}
+                  />
+                )}
               />
 
               {wantsEditedPreview && (
@@ -978,8 +951,8 @@ export default function EditorScreen() {
               {videoDuration > 0 && trimRange.end > trimRange.start && (
                 <ExportCard
                   projectId={project.id}
-                  sourceUri={clip?.uri ?? project.originalUri}
-                  config={clip ? null : editConfig}
+                  sourceUri={project.originalUri}
+                  config={editConfig}
                   range={trimRange}
                   videoDuration={videoDuration}
                   // Pause the background preview while exporting (CPU and the
@@ -990,112 +963,101 @@ export default function EditorScreen() {
                 />
               )}
 
-              {!clip && (
-                <DefaultEditPanel
-                  config={editConfig}
-                  isReady={videoDuration > 0}
-                  isBusy={isSavingEdit}
-                  onApply={handleApplyDefault}
-                  onUnapply={handleUnapplyDefault}
-                  hasMyDefault={myDefault !== null}
-                  onApplyMine={handleApplyMine}
-                  onSetUpMine={() =>
-                    router.push({
-                      pathname: "/my-default",
-                      // The real length, for "exact times" and the result list.
-                      params: { videoDuration: String(videoDuration) },
-                    })
-                  }
-                  onSaveAsMine={() => void handleSaveAsMine()}
-                  canSaveAsMine={
-                    editConfig !== null && hasEditEffects(editConfig)
-                  }
-                />
-              )}
+              <DefaultEditPanel
+                config={editConfig}
+                isReady={videoDuration > 0}
+                isBusy={isSavingEdit}
+                onApply={handleApplyDefault}
+                onUnapply={handleUnapplyDefault}
+                hasMyDefault={myDefault !== null}
+                onApplyMine={handleApplyMine}
+                onSetUpMine={() =>
+                  router.push({
+                    pathname: "/my-default",
+                    // The real length, for "exact times" and the result list.
+                    params: { videoDuration: String(videoDuration) },
+                  })
+                }
+                onSaveAsMine={() => void handleSaveAsMine()}
+                canSaveAsMine={
+                  editConfig !== null && hasEditEffects(editConfig)
+                }
+              />
 
-              {!clip && (
-                <BlurPanel
-                  part="tools"
-                  blurs={blurs}
-                  duration={videoDuration}
-                  currentTime={0}
-                  selectedId={selectedBlurId}
-                  disabled={!videoDuration}
-                  onAdd={handleAddBlur}
-                  onSelect={setSelectedBlurId}
-                  onChangeTimes={() => {}}
-                  onChangeIntensity={changeBlurIntensity}
-                />
-              )}
+              <BlurPanel
+                part="tools"
+                blurs={blurs}
+                duration={videoDuration}
+                currentTime={0}
+                selectedId={selectedBlurId}
+                disabled={!videoDuration}
+                onAdd={handleAddBlur}
+                onSelect={setSelectedBlurId}
+                onChangeTimes={() => {}}
+                onChangeIntensity={changeBlurIntensity}
+              />
 
-              {!clip && (
-                <DubPanel
-                  dub={dub}
-                  apiKey={geminiKey}
-                  stage={dubStage}
-                  error={dubError}
-                  disabled={!videoDuration}
-                  currentTime={dubLineStart}
-                  onStart={handleStartDub}
-                  onCancel={handleCancelDub}
-                  onSaveKey={handleSaveKey}
-                  onSeek={(time) => setSeekRequest({ time, key: Date.now() })}
-                  onEditLine={setEditingLineId}
-                  editedIds={editedIds}
-                  burnIn={burnIn}
-                  onBurnInChange={setBurnIn}
-                  look={look}
-                  onLookChange={handleLookChange}
-                >
-                  <DubVoiceSection
-                    voice={voiceTrack}
-                    progress={voiceProgress}
-                    error={voiceError}
-                    disabled={!videoDuration || !geminiKey || dubStage !== null}
-                    originalVolume={originalVolume}
-                    voiceVolume={voiceVolume}
-                    onMake={(name) =>
-                      handleMakeVoice(name, undefined, { existing: voiceTrack })
-                    }
-                    pending={pendingVoice}
-                    onApplyChanges={handleApplyChanges}
-                    onCancel={handleCancelVoice}
-                    onTry={handleTryVoice}
-                    onVolume={handleVolume}
-                    onDraggingChange={handleDraggingChange}
-                  />
-                </DubPanel>
-              )}
-              {!clip && (
-                <DubLineEditor
-                  line={editingLine}
-                  currentVoice={
-                    editingLine && voiceTrack
-                      ? (voiceTrack.lines?.[editingLine.id]?.voice ??
-                        voiceForLine(voiceTrack.name, editingLine))
-                      : null
+              <DubPanel
+                dub={dub}
+                apiKey={geminiKey}
+                stage={dubStage}
+                error={dubError}
+                disabled={!videoDuration}
+                currentTime={dubLineStart}
+                onStart={handleStartDub}
+                onCancel={handleCancelDub}
+                onSaveKey={handleSaveKey}
+                onSeek={(time) => setSeekRequest({ time, key: Date.now() })}
+                onEditLine={setEditingLineId}
+                editedIds={editedIds}
+                burnIn={burnIn}
+                onBurnInChange={setBurnIn}
+                look={look}
+                onLookChange={handleLookChange}
+              >
+                <DubVoiceSection
+                  voice={voiceTrack}
+                  progress={voiceProgress}
+                  error={voiceError}
+                  disabled={!videoDuration || !geminiKey || dubStage !== null}
+                  originalVolume={originalVolume}
+                  voiceVolume={voiceVolume}
+                  onMake={(name) =>
+                    handleMakeVoice(name, undefined, { existing: voiceTrack })
                   }
-                  onClose={() => setEditingLineId(null)}
-                  onSave={handleSaveLine}
-                  onDelete={handleDeleteLine}
+                  pending={pendingVoice}
+                  onApplyChanges={handleApplyChanges}
+                  onCancel={handleCancelVoice}
+                  onTry={handleTryVoice}
+                  onVolume={handleVolume}
+                  onDraggingChange={handleDraggingChange}
                 />
-              )}
+              </DubPanel>
+              <DubLineEditor
+                line={editingLine}
+                currentVoice={
+                  editingLine && voiceTrack
+                    ? (voiceTrack.lines?.[editingLine.id]?.voice ??
+                      voiceForLine(voiceTrack.name, editingLine))
+                    : null
+                }
+                onClose={() => setEditingLineId(null)}
+                onSave={handleSaveLine}
+                onDelete={handleDeleteLine}
+              />
 
               <View style={styles.info}>
                 <Text style={styles.projectName}>{project.name}</Text>
                 <Text style={styles.subtitle}>
-                  {clip
-                    ? `Editing a ${formatClipDuration(clip.duration)} trimmed clip. ` +
-                      "New exports are saved to this project; the clip itself is unchanged."
-                    : "Your video is ready for editing."}
+                  Your video is ready for editing.
                 </Text>
               </View>
             </ScrollView>
           </View>
         </ScrollView>
       ) : null}
-      {!clip && <SubtitleImageMaker ref={subtitleMakerRef} />}
-      {!clip && dub && (
+      <SubtitleImageMaker ref={subtitleMakerRef} />
+      {dub && (
         <SubtitleSplitMeasurer
           segments={dub.segments}
           look={look}
