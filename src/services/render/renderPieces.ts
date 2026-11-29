@@ -472,6 +472,22 @@ export interface FinalArgsInput {
   }[];
   /** Original sound volume when your own audio is mixed in (no voice). */
   originalVolume?: number;
+  /**
+   * Other videos on top (picture-in-picture): `length` s of the clip from
+   * `offset`, shown from OUTPUT time `at`, placed like a layer; its sound
+   * mixed in at `volume` (0 = muted).
+   */
+  videos?: {
+    path: string;
+    offset: number;
+    length: number;
+    at: number;
+    x: number;
+    y: number;
+    width: number;
+    volume: number;
+    hasAudio: boolean;
+  }[];
   /** Bottom edge of the subtitles as a fraction of the height (default 0.95). */
   subtitleBottomY?: number;
   /**
@@ -548,6 +564,10 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   const audioLayerIndexes = audios.map((a) =>
     addInput(["-ss", num(a.offset), "-t", num(a.length), "-i", a.path]),
   );
+  const videos = (input.videos ?? []).filter((v) => v.length > 0.05);
+  const videoIndexes = videos.map((v) =>
+    addInput(["-ss", num(v.offset), "-t", num(v.length), "-i", v.path]),
+  );
   const layers = (input.layers ?? []).filter((l) => l.end > l.start);
   const layerIndexes = layers.map((l) => addInput(["-i", l.path]));
   const subtitles = (input.subtitles ?? []).filter((s) => s.end > s.start);
@@ -562,6 +582,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   const hasStretch = slowParts.length > 0;
   const hasSubtitles = subtitles.length > 0;
   const hasLayers = layers.length > 0;
+  const hasVideos = videos.length > 0;
 
   const blurFilter = buildBlurFilter(
     input.blurs ?? [],
@@ -575,7 +596,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   if (blurFilter) {
     const label = nextVideo(
       "vblur",
-      !hasStretch && !hasLayers && !hasSubtitles,
+      !hasStretch && !hasVideos && !hasLayers && !hasSubtitles,
     );
     graphParts.push(
       label === "vout"
@@ -587,11 +608,28 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   if (hasStretch) {
     // Re-time frames so each slowed part lasts longer; fps re-fills the
     // frames at a steady rate (frames repeat in the slowed parts).
-    const label = nextVideo("vslow", !hasLayers && !hasSubtitles);
+    const label = nextVideo("vslow", !hasVideos && !hasLayers && !hasSubtitles);
     graphParts.push(
       `[${videoLabel}]setpts='${setptsExpression(slowParts)}',fps=${num(outputFps(source))}[${label}]`,
     );
     videoLabel = label;
+  }
+  if (hasVideos) {
+    // Each clip at its place and width, its own clock starting at `at`;
+    // shown only during its time (below images, text and subtitles).
+    videos.forEach((v, i) => {
+      const label = nextVideo(
+        `vv${i}`,
+        i === videos.length - 1 && !hasLayers && !hasSubtitles,
+      );
+      graphParts.push(
+        `[${videoIndexes[i]}:v]scale=${even(source.width * v.width)}:-2,` +
+          `setpts=PTS-STARTPTS+${num(v.at)}/TB[pip${i}]`,
+        `[${videoLabel}][pip${i}]overlay=x=main_w*${num(v.x)}:y=main_h*${num(v.y)}:` +
+          `eof_action=pass:enable='between(t,${num(v.at)},${num(v.at + v.length)})'[${label}]`,
+      );
+      videoLabel = label;
+    });
   }
   if (hasLayers) {
     // Each layer at its place and width, only during its time.
@@ -628,7 +666,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
       videoLabel = label;
     });
   }
-  if (blurFilter || hasStretch || hasLayers || hasSubtitles)
+  if (blurFilter || hasStretch || hasVideos || hasLayers || hasSubtitles)
     finalVideo = "[vout]";
 
   // ---- Audio: original (slowed parts stretched, pitch kept) + Burmese voice.
@@ -647,8 +685,21 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     originalLabel = `${audioIndexes[0]}:a`;
   }
 
+  // Your own sounds: audio clips, and clips' sound when not muted.
+  const ownSounds = [
+    ...audios.map((a, i) => ({
+      input: audioLayerIndexes[i],
+      at: a.at,
+      volume: a.volume,
+    })),
+    ...videos.flatMap((v, i) =>
+      v.hasAudio && v.volume > 0
+        ? [{ input: videoIndexes[i], at: v.at, volume: v.volume }]
+        : [],
+    ),
+  ];
   let audioMap: string | null = null;
-  if (audios.length > 0) {
+  if (ownSounds.length > 0) {
     // Your own audio, mixed with the original sound and the Burmese voice.
     const mix: string[] = [];
     if (originalLabel) {
@@ -661,10 +712,10 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
       graphParts.push(`[${dubIndex}:a]volume=${num(dub.voiceVolume)}[voice]`);
       mix.push("[voice]");
     }
-    audios.forEach((a, i) => {
+    ownSounds.forEach((a, i) => {
       const delay = Math.round(Math.max(0, a.at) * 1000);
       graphParts.push(
-        `[${audioLayerIndexes[i]}:a]aresample=${AUDIO_RATE},volume=${num(a.volume)},adelay=${delay}:all=1[my${i}]`,
+        `[${a.input}:a]aresample=${AUDIO_RATE},volume=${num(a.volume)},adelay=${delay}:all=1[my${i}]`,
       );
       mix.push(`[my${i}]`);
     });

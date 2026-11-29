@@ -62,6 +62,12 @@ export function deleteLayerFile(uri: string): void {
 // ---------------------------------------------------------------------------
 // Audio
 
+/** A readable name from a picked file ("" when it's only a number/id). */
+function pickedName(fileName: string | null | undefined): string {
+  const name = (fileName ?? "").replace(/\.[^.]+$/, "").trim();
+  return /^[\d_-]*$/.test(name) ? "" : name;
+}
+
 /** The music-file picker is in app builds made after it was added. */
 export const canPickAudioFile =
   requireOptionalNativeModule("ExpoDocumentPicker") !== null;
@@ -149,7 +155,7 @@ export async function pickAudioFromVideo(
   if (/\/cache\/ImagePicker\//.test(asset.uri)) deleteLayerFile(asset.uri);
   return {
     ...saved,
-    name: asset.fileName?.replace(/\.[^.]+$/, "") || "Video sound",
+    name: pickedName(asset.fileName),
   };
 }
 
@@ -172,5 +178,71 @@ export async function pickAudioFile(
   const asset = result.assets[0];
   const saved = await saveAudioCopy(projectId, asset.uri, 0);
   deleteLayerFile(asset.uri); // the picker's cache copy
-  return { ...saved, name: asset.name.replace(/\.[^.]+$/, "") || "Music" };
+  return { ...saved, name: pickedName(asset.name) };
+}
+
+// ---------------------------------------------------------------------------
+// Video on video
+
+/**
+ * Pick a video from the gallery and keep the app's own copy in the project
+ * folder. Size, length and sound are read from the file itself.
+ */
+export async function pickLayerVideo(projectId: string): Promise<{
+  uri: string;
+  duration: number;
+  width: number;
+  height: number;
+  hasAudio: boolean;
+  name: string;
+} | null> {
+  const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+  if (!permission.granted) {
+    throw new Error("Please allow MovieCap to access your videos.");
+  }
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ["videos"],
+    allowsEditing: false,
+    quality: 1,
+  });
+  if (result.canceled || result.assets.length === 0) return null;
+  const asset = result.assets[0];
+
+  const folder = new Directory(createProjectDirectory(projectId), "layers");
+  folder.create({ intermediates: true, idempotent: true });
+  const ext = asset.uri.match(/\.[a-zA-Z0-9]+$/)?.[0] ?? ".mp4";
+  const copy = new File(folder, `video-${Date.now()}${ext}`);
+  const picked = new File(asset.uri);
+  // The picker's own cache copy is moved (not kept twice); else copied.
+  if (/\/cache\/ImagePicker\//.test(asset.uri)) await picked.move(copy);
+  else await picked.copy(copy);
+
+  let info = {
+    duration: (asset.duration ?? 0) / 1000,
+    width: asset.width,
+    height: asset.height,
+    hasAudio: true,
+  };
+  if (MoviecapFfmpeg) {
+    try {
+      const probe = await MoviecapFfmpeg.probe(toFsPath(copy.uri));
+      info = {
+        duration: probe.duration || info.duration,
+        width: probe.width || info.width,
+        height: probe.height || info.height,
+        hasAudio: probe.hasAudio,
+      };
+    } catch {
+      // keep the picker's numbers
+    }
+  }
+  if (info.duration <= 0) {
+    deleteLayerFile(copy.uri);
+    throw new Error("Could not tell how long this video is.");
+  }
+  return {
+    uri: copy.uri,
+    ...info,
+    name: pickedName(asset.fileName),
+  };
 }

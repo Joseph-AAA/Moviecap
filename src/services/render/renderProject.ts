@@ -313,6 +313,24 @@ function startRender(job: RenderJob): RenderHandle {
               };
             }),
           originalVolume: config.audio.originalVolume,
+          // Videos on top inside the exported range (cut to fit it).
+          videos: (config.custom.videos ?? [])
+            .filter((v) => v.end > range.start && v.start < range.end)
+            .map((v) => {
+              const from = Math.max(v.start, range.start);
+              const to = Math.min(v.end, range.end);
+              return {
+                path: toFsPath(v.uri),
+                offset: v.offset + (from - v.start),
+                length: to - from,
+                at: toOutput(from) - outputStart,
+                x: v.x,
+                y: v.y,
+                width: v.width,
+                volume: v.volume,
+                hasAudio: v.hasAudio,
+              };
+            }),
           layers: (job.layers ?? [])
             .filter((l) => l.end > range.start && l.start < range.end)
             .map((l) => ({

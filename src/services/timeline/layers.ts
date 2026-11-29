@@ -9,6 +9,7 @@ import type {
   EditConfig,
   ImageLayer,
   TextLayer,
+  VideoLayer,
 } from "../../types/edit.ts";
 
 export const MIN_LAYER_SECONDS = 0.5;
@@ -36,6 +37,7 @@ export const LAYER_COLORS = {
   text: "#60A5FA",
   image: "#4ADE80",
   audio: "#FB923C",
+  video: "#C084FC",
 } as const;
 
 /** Image width limits (fractions of the picture width). */
@@ -369,6 +371,121 @@ export function deleteAudio(
     custom: {
       ...config.custom,
       audios: audiosOf(config).filter((a) => a.id !== id),
+    },
+    updatedAt: now.toISOString(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Video on video
+
+export const videoName = (v: Pick<VideoLayer, "number">) => `Video ${v.number}`;
+
+export const videosOf = (config: EditConfig): VideoLayer[] =>
+  config.custom.videos ?? [];
+
+export function clampVideo(v: VideoLayer, duration: number): VideoLayer {
+  const width = round(clamp(v.width, MIN_IMAGE_WIDTH, 1));
+  const offset = clamp(
+    v.offset,
+    0,
+    Math.max(0, v.fileDuration - MIN_LAYER_SECONDS),
+  );
+  const start = clamp(v.start, 0, Math.max(0, duration - MIN_LAYER_SECONDS));
+  const longest = v.fileDuration - offset;
+  return {
+    ...v,
+    width,
+    x: round(clamp(v.x, 0, 1 - width)),
+    y: round(clamp(v.y, 0, 0.97)),
+    offset: round(offset, 3),
+    start: round(start, 3),
+    end: round(
+      clamp(
+        v.end,
+        start + MIN_LAYER_SECONDS,
+        Math.min(duration, start + longest),
+      ),
+      3,
+    ),
+    volume: round(clamp(v.volume, 0, 1), 2),
+  };
+}
+
+/** "Add video": a small window at the top-left, from the playhead, muted. */
+export function addVideo(
+  config: EditConfig,
+  at: number,
+  file: {
+    uri: string;
+    duration: number;
+    width: number;
+    height: number;
+    hasAudio: boolean;
+    name: string;
+  },
+  now: Date = new Date(),
+): { config: EditConfig; id: string } {
+  const videos = videosOf(config);
+  const number = Math.max(0, ...videos.map((v) => v.number)) + 1;
+  const id = `video-${now.getTime().toString(36)}-${number}`;
+  const layer = clampVideo(
+    {
+      id,
+      number,
+      name: file.name,
+      uri: file.uri,
+      fileDuration: Math.max(MIN_LAYER_SECONDS, file.duration),
+      offset: 0,
+      start: at,
+      end: at + file.duration,
+      x: 0.05,
+      y: 0.08,
+      width: 0.4,
+      aspect: file.width > 0 ? file.height / file.width : 9 / 16,
+      volume: 0,
+      hasAudio: file.hasAudio,
+    },
+    config.sourceDuration,
+  );
+  return {
+    id,
+    config: {
+      ...config,
+      custom: { ...config.custom, videos: [...videos, layer] },
+      updatedAt: now.toISOString(),
+    },
+  };
+}
+
+export function updateVideo(
+  config: EditConfig,
+  id: string,
+  patch: Partial<Omit<VideoLayer, "id" | "number">>,
+  now: Date = new Date(),
+): EditConfig {
+  return {
+    ...config,
+    custom: {
+      ...config.custom,
+      videos: videosOf(config).map((v) =>
+        v.id === id ? clampVideo({ ...v, ...patch }, config.sourceDuration) : v,
+      ),
+    },
+    updatedAt: now.toISOString(),
+  };
+}
+
+export function deleteVideo(
+  config: EditConfig,
+  id: string,
+  now: Date = new Date(),
+): EditConfig {
+  return {
+    ...config,
+    custom: {
+      ...config.custom,
+      videos: videosOf(config).filter((v) => v.id !== id),
     },
     updatedAt: now.toISOString(),
   };

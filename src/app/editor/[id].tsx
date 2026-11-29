@@ -9,6 +9,8 @@ import LayersTimeline, {
 import AudioLayersPlayback from "@/components/editor/AudioLayersPlayback";
 import AudioPanel from "@/components/editor/AudioPanel";
 import ImageOverlay from "@/components/editor/ImageOverlay";
+import VideoLayerOverlay from "@/components/editor/VideoLayerOverlay";
+import VideoLayerPanel from "@/components/editor/VideoLayerPanel";
 import ImagePanel from "@/components/editor/ImagePanel";
 import TextOverlay from "@/components/editor/TextOverlay";
 import TextPanel from "@/components/editor/TextPanel";
@@ -90,6 +92,7 @@ import type {
   MyDefaultPreset,
   Speaker,
   TextLayer,
+  VideoLayer,
 } from "@/types/edit";
 import type { VideoProject } from "@/types/project";
 import {
@@ -116,16 +119,20 @@ import {
   addAudio,
   addImage,
   addText,
+  addVideo,
   audioName,
   deleteAudio,
   deleteImage,
   deleteText,
+  deleteVideo,
   imageName,
   LAYER_COLORS,
   textName,
   updateAudio,
   updateImage,
   updateText,
+  updateVideo,
+  videoName,
 } from "@/services/timeline/layers";
 import {
   canPickAudioFile,
@@ -133,6 +140,7 @@ import {
   pickAudioFile,
   pickAudioFromVideo,
   pickLayerImage,
+  pickLayerVideo,
 } from "@/services/layerFiles";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -438,6 +446,46 @@ export default function EditorScreen() {
     if (old) deleteLayerFile(old.uri);
   };
 
+  // ---- Video on video (picture-in-picture).
+  const [videoBusy, setVideoBusy] = useState(false);
+  const handleAddVideo = async () => {
+    if (!project) return;
+    setVideoBusy(true);
+    try {
+      const file = await pickLayerVideo(project.id);
+      if (!file) return;
+      let newId: string | null = null;
+      editNow((base) => {
+        const result = addVideo(base, playheadRef.current, file);
+        newId = result.id;
+        return result.config;
+      });
+      if (newId) setSelectedLayerId(newId);
+    } catch (err) {
+      Alert.alert(
+        "Could not add the video",
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      setVideoBusy(false);
+    }
+  };
+  const handleChangeVideo = (
+    videoId: string,
+    patch: Partial<VideoLayer>,
+    final = true,
+  ) => {
+    if (final) editNow((base) => updateVideo(base, videoId, patch));
+  };
+  const handleDeleteVideo = (videoId: string) => {
+    const old = latestEditRef.current?.custom.videos?.find(
+      (v) => v.id === videoId,
+    );
+    editNow((base) => deleteVideo(base, videoId));
+    setSelectedLayerId((current) => (current === videoId ? null : current));
+    if (old) deleteLayerFile(old.uri);
+  };
+
   // LAYERS timeline: move/resize a bar of any kind.
   const handleLayerTimes = (layerId: string, start: number, end: number) =>
     editNow((base) =>
@@ -447,7 +495,9 @@ export default function EditorScreen() {
           ? updateImage(base, layerId, { start, end })
           : layerId.startsWith("audio-")
             ? updateAudio(base, layerId, { start, end })
-            : updateBlur(base, layerId, { start, end }),
+            : layerId.startsWith("video-")
+              ? updateVideo(base, layerId, { start, end })
+              : updateBlur(base, layerId, { start, end }),
     );
   // ---- AI Dub step 1: listen & translate with the user's Gemini key.
   const [geminiKey, setGeminiKey] = useState<string | null | undefined>(
@@ -826,6 +876,7 @@ export default function EditorScreen() {
   const texts = editConfig?.custom.texts ?? [];
   const images = editConfig?.custom.images ?? [];
   const audios = editConfig?.custom.audios ?? [];
+  const videos = editConfig?.custom.videos ?? [];
   const layerBars: TimelineBar[] = [
     ...blurs.map((b) => ({
       id: b.id,
@@ -833,6 +884,13 @@ export default function EditorScreen() {
       color: blurColor(b),
       start: b.start,
       end: b.end,
+    })),
+    ...videos.map((v) => ({
+      id: v.id,
+      label: `🎞 ${v.name || videoName(v)}`,
+      color: LAYER_COLORS.video,
+      start: v.start,
+      end: v.end,
     })),
     ...images.map((i) => ({
       id: i.id,
@@ -966,6 +1024,7 @@ export default function EditorScreen() {
               texts: [],
               images: [],
               audios: [],
+              videos: [],
             },
             // The voice is played live too; it never needs a preview render.
             dub: null,
@@ -1149,6 +1208,19 @@ export default function EditorScreen() {
                       currentTime={currentTime}
                       isPlaying={isPlaying}
                     />
+                    <VideoLayerOverlay
+                      videos={videos}
+                      currentTime={currentTime}
+                      rect={rect}
+                      isPlaying={isPlaying}
+                      selectedId={selectedLayerId}
+                      onSelect={setSelectedLayerId}
+                      onCommit={(videoId, box) =>
+                        handleChangeVideo(videoId, box)
+                      }
+                      onDelete={handleDeleteVideo}
+                      onDraggingChange={handleDraggingChange}
+                    />
                     <ImageOverlay
                       images={images}
                       currentTime={currentTime}
@@ -1322,6 +1394,18 @@ export default function EditorScreen() {
                   handleVolume("original", value, final)
                 }
                 onDelete={handleDeleteAudio}
+                onDone={() => setSelectedLayerId(null)}
+                onDraggingChange={handleDraggingChange}
+              />
+
+              <VideoLayerPanel
+                videos={videos}
+                selectedId={selectedLayerId}
+                disabled={!videoDuration}
+                busy={videoBusy}
+                onAdd={() => void handleAddVideo()}
+                onChange={handleChangeVideo}
+                onDelete={handleDeleteVideo}
                 onDone={() => setSelectedLayerId(null)}
                 onDraggingChange={handleDraggingChange}
               />

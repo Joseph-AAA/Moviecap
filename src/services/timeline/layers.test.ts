@@ -6,6 +6,9 @@ import { describe, it } from "node:test";
 import { buildFinalArgs } from "../render/renderPieces.ts";
 import { createEmptyEditConfig, hasEditEffects } from "./editTimeline.ts";
 import {
+  addVideo,
+  videosOf,
+  updateVideo,
   addAudio,
   audiosOf,
   updateAudio,
@@ -154,5 +157,43 @@ describe("your own audio", () => {
     assert.match(graph, /volume=0\.8,adelay=2500:all=1\[my0\]/);
     assert.match(graph, /\[orig\]\[my0\]amix=inputs=2:duration=longest:normalize=0,apad\[aout\]/);
     assert.equal(args[args.indexOf("-map", args.indexOf("-map") + 1) + 1], "[aout]");
+  });
+});
+
+describe("video on video", () => {
+  it("adds a muted window from the playhead, as long as the clip", () => {
+    const file = { uri: "file:///p/layers/v.mp4", duration: 6, width: 1920, height: 1080, hasAudio: true, name: "clip" };
+    const { config, id } = addVideo(base(), 3, file, NOW);
+    const [v] = videosOf(config);
+    assert.equal(v.id, id);
+    assert.deepEqual([v.start, v.end], [3, 9]);
+    assert.equal(v.volume, 0, "muted at first");
+    assert.equal(v.aspect, 0.5625);
+    const moved = videosOf(updateVideo(config, id, { offset: 4, x: 0.9 }, NOW))[0];
+    assert.equal(moved.end, 5, "only 2 s left after starting 4 s into the clip");
+    assert.ok(moved.x + moved.width <= 1.0001);
+  });
+
+  it("export: shown at its place and time, sound only when not muted", () => {
+    const make = (volume: number) =>
+      buildFinalArgs({
+        listPath: "/l.txt",
+        inputPath: "/in.mp4",
+        outputPath: "/o.mp4",
+        rangeStart: 0,
+        duration: 10,
+        hasAudio: true,
+        source: { width: 720, height: 1280, frameRate: 30, hasAudio: true, videoBitrate: 2_000_000 },
+        encoder: "mpeg4",
+        videos: [{ path: "/v.mp4", offset: 2, length: 3, at: 3, x: 0.05, y: 0.08, width: 0.6, volume, hasAudio: true }],
+      });
+    const args = make(0);
+    const graph = args[args.indexOf("-filter_complex") + 1];
+    assert.ok(args.join(" ").includes("-ss 2 -t 3 -i /v.mp4"));
+    assert.match(graph, /scale=432:-2,setpts=PTS-STARTPTS\+3\/TB\[pip0\]/);
+    assert.match(graph, /eof_action=pass:enable='between\(t,3,6\)'\[vout\]/);
+    assert.ok(!graph.includes("adelay"), "muted: no clip sound");
+    const loud = make(0.7);
+    assert.match(loud[loud.indexOf("-filter_complex") + 1], /volume=0\.7,adelay=3000:all=1/);
   });
 });

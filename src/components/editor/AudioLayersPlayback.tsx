@@ -4,8 +4,12 @@ import { useEffect } from "react";
 
 import type { AudioLayer } from "@/types/edit";
 
-/** How far a sound may drift from the video before it is snapped back. */
+/**
+ * How far a sound may drift before it is snapped back: tight when paused,
+ * loose while playing (constant re-seeking makes it stutter).
+ */
 const MAX_DRIFT = 0.3;
+const MAX_DRIFT_PLAYING = 1.0;
 
 /**
  * Plays your own audio clips with the video preview (nothing is drawn):
@@ -70,10 +74,11 @@ function OneAudio({
   // Stay in step (seeks, scrubbing, drift).
   useEffect(() => {
     if (!inside) return;
-    if (Math.abs(player.currentTime - fileTime) > MAX_DRIFT) {
+    const limit = shouldPlay ? MAX_DRIFT_PLAYING : MAX_DRIFT;
+    if (Math.abs(player.currentTime - fileTime) > limit) {
       player.currentTime = Math.max(0, fileTime);
     }
-  }, [player, inside, fileTime]);
+  }, [player, inside, fileTime, shouldPlay]);
 
   return null;
 }
