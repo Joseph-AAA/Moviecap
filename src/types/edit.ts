@@ -211,6 +211,11 @@ export interface EditConfig {
   /** The video this edit applies to (the project's original). */
   sourceUri: string;
   sourceDuration: number;
+  /**
+   * AI Dub (Burmese subtitles + voice) on/off. Missing = on. Off: nothing of
+   * the dub is shown, heard or exported, but it is kept for turning it on.
+   */
+  aiDubEnabled?: boolean;
   defaultEdit: DefaultEdit | null;
   custom: {
     transitions: TransitionEffect[];

@@ -13,7 +13,11 @@ import {
   type SourceInfo,
   type VideoEncoder,
 } from "@/services/render/renderPieces";
-import { buildTimeline, cropTimeline } from "@/services/timeline/editTimeline";
+import {
+  activeDub,
+  buildTimeline,
+  cropTimeline,
+} from "@/services/timeline/editTimeline";
 import { partsInRange, sourceToOutput } from "@/services/timeline/stretch";
 import { createProjectDirectory } from "@/services/videoStorage";
 import type { EditConfig } from "@/types/edit";
@@ -248,9 +252,9 @@ function startRender(job: RenderJob): RenderHandle {
       runFrames = totalFrames;
       // Slowed parts (from the Burmese voice) inside this range: the output
       // is longer; subtitles and the voice follow the OUTPUT timeline.
-      const slowParts = config.dub?.voice
-        ? (config.dub.voice.slowParts ?? [])
-        : [];
+      // AI Dub switched off: no voice, no slowed parts.
+      const dubVoice = activeDub(config)?.voice ?? null;
+      const slowParts = dubVoice ? (dubVoice.slowParts ?? []) : [];
       const toOutput = (t: number) => sourceToOutput(t, slowParts);
       const outputStart = toOutput(range.start);
       const rangeSlowParts = partsInRange(
@@ -272,9 +276,9 @@ function startRender(job: RenderJob): RenderHandle {
           source,
           encoder: finalEncoder,
           blurs: config.custom.blurs,
-          dub: config.dub?.voice
+          dub: dubVoice
             ? {
-                path: toFsPath(config.dub.voice.trackUri),
+                path: toFsPath(dubVoice.trackUri),
                 originalVolume: config.audio.originalVolume,
                 voiceVolume: config.audio.dubVolume,
               }

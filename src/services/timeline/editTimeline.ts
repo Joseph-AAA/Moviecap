@@ -222,7 +222,7 @@ export function hasEditEffects(config: EditConfig): boolean {
     config.custom.transitions.length > 0 ||
     config.custom.freezes.length > 0 ||
     config.custom.blurs.length > 0 ||
-    Boolean(config.dub?.voice) ||
+    Boolean(activeDub(config)?.voice) ||
     hasBurnInSubtitles(config)
   );
 }
@@ -230,8 +230,19 @@ export function hasEditEffects(config: EditConfig): boolean {
 /** Burmese subtitles will be written into the exported video. */
 export function hasBurnInSubtitles(config: EditConfig): boolean {
   return (
-    Boolean(config.dub?.segments.length) && config.subtitles.burnIn !== false
+    Boolean(activeDub(config)?.segments.length) &&
+    config.subtitles.burnIn !== false
   );
+}
+
+/** AI Dub switch (missing = on). */
+export function isAiDubOn(config: EditConfig): boolean {
+  return config.aiDubEnabled !== false;
+}
+
+/** The Burmese dub when it is switched on (else null: not shown or exported). */
+export function activeDub(config: EditConfig): EditConfig["dub"] | null {
+  return isAiDubOn(config) ? (config.dub ?? null) : null;
 }
 
 export function isDefaultApplied(config: EditConfig): boolean {

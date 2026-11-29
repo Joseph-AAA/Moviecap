@@ -6,12 +6,15 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import { AUTO_DUB_NEW_SETTING } from "@/constants/settings";
 import { MovieCapColors as C } from "@/constants/theme";
+import { getAppSetting, saveAppSetting } from "@/services/database";
 import {
   formatBytes,
   getStorageUsage,
@@ -20,7 +23,8 @@ import {
 } from "@/services/storage";
 
 /**
- * ⚙ Storage: how much space MovieCap uses, and a Clean up button that
+ * ⚙ Settings: "AI Dub for new videos", and Storage: how much space
+ * MovieCap uses, and a Clean up button that
  * removes only temporary files and edited previews (never videos, voices
  * or exported clips).
  */
@@ -28,8 +32,13 @@ export default function StorageScreen() {
   const router = useRouter();
   const [usage, setUsage] = useState<StorageUsage | null>(null);
   const [cleaning, setCleaning] = useState(false);
+  // AI Dub runs by itself on new videos unless switched off here.
+  const [autoDub, setAutoDub] = useState(true);
 
   const load = useCallback(() => {
+    getAppSetting(AUTO_DUB_NEW_SETTING)
+      .then((value) => setAutoDub(value !== "off"))
+      .catch(() => {});
     getStorageUsage()
       .then(setUsage)
       .catch((error) => {
@@ -83,7 +92,7 @@ export default function StorageScreen() {
         <Pressable onPress={() => router.back()} hitSlop={10}>
           <Text style={styles.back}>‹ Back</Text>
         </Pressable>
-        <Text style={styles.title}>Storage</Text>
+        <Text style={styles.title}>Settings</Text>
         <View style={{ width: 56 }} />
       </View>
 
@@ -91,6 +100,30 @@ export default function StorageScreen() {
         <ActivityIndicator color={C.primaryLight} style={{ marginTop: 40 }} />
       ) : (
         <ScrollView contentContainerStyle={styles.content}>
+          <Text style={styles.section}>AI DUB</Text>
+          <View style={styles.card}>
+            <View style={styles.row}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowLabel}>🇲🇲 AI Dub for new videos</Text>
+                <Text style={styles.rowHint}>
+                  {autoDub
+                    ? "On: new videos are translated and get the Burmese voice by themselves (uses Gemini credit)."
+                    : "Off: new videos start with AI Dub off. Turn it on in the Edit page when you want it."}
+                </Text>
+              </View>
+              <Switch
+                value={autoDub}
+                onValueChange={(on) => {
+                  setAutoDub(on);
+                  saveAppSetting(AUTO_DUB_NEW_SETTING, on ? "on" : "off").catch(
+                    () => {},
+                  );
+                }}
+              />
+            </View>
+          </View>
+
+          <Text style={styles.section}>STORAGE</Text>
           <View style={styles.card}>
             <Text style={styles.big}>{formatBytes(total)}</Text>
             <Text style={styles.meta}>

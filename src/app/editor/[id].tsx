@@ -45,6 +45,7 @@ import {
 } from "@/services/render/renderProject";
 import VideoPreview from "@/components/editor/VideoPreview";
 import { MovieCapColors as C } from "@/constants/theme";
+import { AUTO_DUB_NEW_SETTING } from "@/constants/settings";
 import {
   getAppSetting,
   getGeminiKey,
@@ -57,6 +58,7 @@ import {
   saveProjectEdit,
 } from "@/services/database";
 import {
+  isAiDubOn,
   applyDefaultEdit,
   applyMyDefault,
   buildTimeline,
@@ -291,6 +293,11 @@ export default function EditorScreen() {
   const dubHandleRef = useRef<TranscribeHandle | null>(null);
   useEffect(() => () => dubHandleRef.current?.cancel(), []);
   const dub = editConfig?.dub ?? null;
+  // AI Dub switch: off = no Burmese subtitles or voice (kept for later).
+  const dubOn = editConfig ? isAiDubOn(editConfig) : true;
+  const liveDub = dubOn ? dub : null;
+  const setDubOn = (on: boolean) =>
+    editNow((base) => ({ ...base, aiDubEnabled: on }));
   useEffect(() => {
     dubSegmentsRef.current = dub?.segments ?? [];
   }, [dub]);
@@ -343,8 +350,17 @@ export default function EditorScreen() {
         saveAppSetting(key, "done").catch(() => {});
         // 1. Default Edit (transitions + zoom-in freezes), like Apply Default.
         editNow((base) => (base.defaultEdit ? base : applyDefaultEdit(base)));
-        // 2. AI Dub: translate, then the default Burmese voice (needs the key).
-        if (geminiKey && !editConfig?.dub) handleStartDub({ thenVoice: true });
+        // 2. AI Dub: translate, then the default Burmese voice (needs the
+        //    key). Switched off for new videos (⚙): start with AI Dub off.
+        getAppSetting(AUTO_DUB_NEW_SETTING)
+          .then((auto) => {
+            if (auto === "off") {
+              editNow((base) => ({ ...base, aiDubEnabled: false }));
+            } else if (geminiKey && !editConfig?.dub) {
+              handleStartDub({ thenVoice: true });
+            }
+          })
+          .catch(() => {});
       })
       .catch(() => {});
     // Runs once the project, video length and key are known.
@@ -598,7 +614,7 @@ export default function EditorScreen() {
   const subtitleMakerRef = useRef<SubtitleImageMakerHandle>(null);
   const burnIn = editConfig?.subtitles.burnIn !== false;
   const prepareSubtitles =
-    burnIn && dub && dub.segments.length > 0
+    burnIn && liveDub && liveDub.segments.length > 0
       ? async () => {
           const maker = subtitleMakerRef.current;
           if (!maker)
@@ -853,7 +869,7 @@ export default function EditorScreen() {
                 onPlayheadChange={handlePlayheadChange}
                 seekRequest={seekRequest}
                 dubAudio={
-                  voiceTrack
+                  voiceTrack && dubOn
                     ? {
                         trackUri: voiceTrack.trackUri,
                         originalVolume,
@@ -888,7 +904,7 @@ export default function EditorScreen() {
                       onDelete={handleDeleteBlur}
                       onDraggingChange={handleDraggingChange}
                     />
-                    {dub && dub.segments.length > 0 && (
+                    {liveDub && liveDub.segments.length > 0 && (
                       <SubtitleOverlay
                         cues={subtitleCues}
                         look={look}
@@ -1011,6 +1027,8 @@ export default function EditorScreen() {
 
               <DubPanel
                 dub={dub}
+                enabled={dubOn}
+                onEnabledChange={setDubOn}
                 apiKey={geminiKey}
                 stage={dubStage}
                 error={dubError}
@@ -1071,9 +1089,9 @@ export default function EditorScreen() {
         </ScrollView>
       ) : null}
       <SubtitleImageMaker ref={subtitleMakerRef} />
-      {dub && (
+      {liveDub && (
         <SubtitleSplitMeasurer
-          segments={dub.segments}
+          segments={liveDub.segments}
           look={look}
           measured={wraps}
           onMeasured={handleMeasured}

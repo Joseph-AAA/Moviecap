@@ -25,7 +25,7 @@ export default function HomeHeader() {
           style={styles.actionButton}
           onPress={() => router.push("/storage")}
           hitSlop={6}
-          accessibilityLabel="Storage"
+          accessibilityLabel="Settings"
         >
           <Text style={styles.settingsIcon}>⚙</Text>
         </Pressable>
