@@ -36,6 +36,12 @@ import type {
   ZoomDirection,
 } from "@/types/edit";
 import { buildBlurFilter } from "../timeline/blur.ts";
+import {
+  outputDuration,
+  setptsExpression,
+  timeRanges,
+  type SlowPart,
+} from "../timeline/stretch.ts";
 import { clampSubtitleY, DEFAULT_SUBTITLE_Y } from "../dub/subtitleStyle.ts";
 
 export interface SourceInfo {
@@ -440,6 +446,14 @@ export interface FinalArgsInput {
   subtitles?: { path: string; start: number; end: number }[];
   /** Bottom edge of the subtitles as a fraction of the height (default 0.95). */
   subtitleBottomY?: number;
+  /**
+   * Parts played slower (times relative to the range start) so long Burmese
+   * lines fit; the output gets longer. Applied after the blur, before the
+   * subtitles. Subtitle times must already be OUTPUT times.
+   */
+  slowParts?: SlowPart[];
+  /** Where the voice track starts for this range (OUTPUT time of rangeStart). */
+  voiceStart?: number;
 }
 
 /**
@@ -457,9 +471,62 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     hasAudio,
     source,
     encoder,
+    dub,
   } = input;
+  const slowParts = (input.slowParts ?? []).filter(
+    (p) => p.end > p.start && p.speed < 1,
+  );
+  // The exported length: the range, plus what the slowed parts add.
+  const outDuration = slowParts.length
+    ? outputDuration(duration, slowParts)
+    : duration;
 
-  // Output time == source time - rangeStart (effects never change timing).
+  // ---- Inputs (index 0 = the joined pieces).
+  const inputs: string[] = [];
+  let nextIndex = 1;
+  const addInput = (args: string[]) => {
+    inputs.push(...args);
+    return nextIndex++;
+  };
+
+  // Original sound: one input for the range, or (with slowed parts) one per
+  // normal/slowed stretch so each can be slowed separately (no buffering).
+  const audioRanges = hasAudio
+    ? slowParts.length
+      ? timeRanges(slowParts, duration)
+      : [{ start: 0, end: duration, speed: 1 }]
+    : [];
+  const audioIndexes = audioRanges.map((r) =>
+    addInput([
+      "-ss",
+      num(rangeStart + r.start),
+      "-t",
+      num(r.end - r.start),
+      "-i",
+      inputPath,
+    ]),
+  );
+  const dubIndex = dub
+    ? addInput([
+        "-ss",
+        num(input.voiceStart ?? rangeStart),
+        "-t",
+        num(outDuration),
+        "-i",
+        dub.path,
+      ])
+    : -1;
+  const subtitles = (input.subtitles ?? []).filter((s) => s.end > s.start);
+  const subtitleIndexes = subtitles.map((s) => addInput(["-i", s.path]));
+
+  // ---- Video: blur (source timing) -> slow parts -> subtitles (output timing).
+  const graphParts: string[] = [];
+  let videoLabel = "0:v";
+  let finalVideo: string | null = null;
+  const nextVideo = (name: string, isLast: boolean) => (isLast ? "vout" : name);
+  const hasStretch = slowParts.length > 0;
+  const hasSubtitles = subtitles.length > 0;
+
   const blurFilter = buildBlurFilter(
     input.blurs ?? [],
     even(source.width),
@@ -469,71 +536,76 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     "0:v",
     "vout",
   );
-  // Inputs: 0 = joined pieces (video); 1 = original audio for the range
-  // (if any); then the Burmese voice track for the same range (if any).
-  const { dub } = input;
-  const audioInput = hasAudio
-    ? ["-ss", num(rangeStart), "-t", num(duration), "-i", inputPath]
-    : [];
-  const dubIndex = hasAudio ? 2 : 1;
-  const dubInput = dub
-    ? ["-ss", num(rangeStart), "-t", num(duration), "-i", dub.path]
-    : [];
-
-  let audioFilter: string | null = null;
-  if (dub && hasAudio) {
-    audioFilter =
-      `[1:a]volume=${num(dub.originalVolume)}[orig];` +
-      `[${dubIndex}:a]volume=${num(dub.voiceVolume)}[voice];` +
-      `[orig][voice]amix=inputs=2:duration=first:normalize=0[aout]`;
-  } else if (dub) {
-    audioFilter = `[${dubIndex}:a]volume=${num(dub.voiceVolume)},apad[aout]`;
+  if (blurFilter) {
+    const label = nextVideo("vblur", !hasStretch && !hasSubtitles);
+    graphParts.push(
+      label === "vout"
+        ? blurFilter
+        : blurFilter.replace(/\[vout\]$/, `[${label}]`),
+    );
+    videoLabel = label;
   }
-
-  // Subtitle images: one input each, overlaid at the bottom (5% up),
-  // centred, scaled to 94% of the video width, only during their line.
-  const subtitles = (input.subtitles ?? []).filter((s) => s.end > s.start);
-  const subtitleY = clampSubtitleY(input.subtitleBottomY ?? DEFAULT_SUBTITLE_Y);
-  const firstSubtitleIndex = 1 + (hasAudio ? 1 : 0) + (dub ? 1 : 0);
-  const subtitleInputs = subtitles.flatMap((s) => ["-i", s.path]);
-  let subtitleFilter: string | null = null;
-  if (subtitles.length > 0) {
+  if (hasStretch) {
+    // Re-time frames so each slowed part lasts longer; fps re-fills the
+    // frames at a steady rate (frames repeat in the slowed parts).
+    const label = nextVideo("vslow", !hasSubtitles);
+    graphParts.push(
+      `[${videoLabel}]setpts='${setptsExpression(slowParts)}',fps=${num(outputFps(source))}[${label}]`,
+    );
+    videoLabel = label;
+  }
+  if (hasSubtitles) {
+    // Overlaid at the chosen height, centred, 94% of the width, during their line.
     const subWidth = even(source.width * 0.94);
-    let current = blurFilter ? "vblur" : "0:v";
-    const parts: string[] = [];
+    const subtitleY = clampSubtitleY(
+      input.subtitleBottomY ?? DEFAULT_SUBTITLE_Y,
+    );
     subtitles.forEach((s, i) => {
-      const next = i === subtitles.length - 1 ? "vout" : `vs${i}`;
-      parts.push(
-        `[${firstSubtitleIndex + i}:v]scale=${subWidth}:-1[sub${i}]`,
-        `[${current}][sub${i}]overlay=x=(main_w-overlay_w)/2:y=main_h*${num(subtitleY)}-overlay_h:` +
-          `enable='between(t,${num(s.start)},${num(s.end)})'[${next}]`,
+      const label = nextVideo(`vs${i}`, i === subtitles.length - 1);
+      graphParts.push(
+        `[${subtitleIndexes[i]}:v]scale=${subWidth}:-1[sub${i}]`,
+        `[${videoLabel}][sub${i}]overlay=x=(main_w-overlay_w)/2:y=main_h*${num(subtitleY)}-overlay_h:` +
+          `enable='between(t,${num(s.start)},${num(s.end)})'[${label}]`,
       );
-      current = next;
+      videoLabel = label;
     });
-    subtitleFilter = parts.join(";");
   }
-  // With subtitles, the blur's output feeds them instead of being final.
-  const blurPart =
-    blurFilter && subtitleFilter
-      ? blurFilter.replace(/\[vout\]$/, "[vblur]")
-      : blurFilter;
-  const videoOut = blurFilter || subtitleFilter ? "[vout]" : "0:v:0";
+  if (blurFilter || hasStretch || hasSubtitles) finalVideo = "[vout]";
 
-  const graph = [blurPart, subtitleFilter, audioFilter]
-    .filter(Boolean)
-    .join(";");
-  const video = [
-    ...(graph ? ["-filter_complex", graph] : []),
-    "-map",
-    videoOut,
-  ];
+  // ---- Audio: original (slowed parts stretched, pitch kept) + Burmese voice.
+  let originalLabel: string | null = null;
+  if (hasAudio && hasStretch) {
+    audioRanges.forEach((r, k) => {
+      graphParts.push(
+        `[${audioIndexes[k]}:a]${r.speed < 1 ? `atempo=${num(r.speed)}` : "anull"}[ar${k}]`,
+      );
+    });
+    graphParts.push(
+      `${audioRanges.map((_, k) => `[ar${k}]`).join("")}concat=n=${audioRanges.length}:v=0:a=1[orig0]`,
+    );
+    originalLabel = "orig0";
+  } else if (hasAudio) {
+    originalLabel = `${audioIndexes[0]}:a`;
+  }
+
+  let audioMap: string | null = null;
+  if (dub && originalLabel) {
+    graphParts.push(
+      `[${originalLabel}]volume=${num(dub.originalVolume)}[orig]`,
+      `[${dubIndex}:a]volume=${num(dub.voiceVolume)}[voice]`,
+      `[orig][voice]amix=inputs=2:duration=first:normalize=0[aout]`,
+    );
+    audioMap = "[aout]";
+  } else if (dub) {
+    graphParts.push(`[${dubIndex}:a]volume=${num(dub.voiceVolume)},apad[aout]`);
+    audioMap = "[aout]";
+  } else if (originalLabel === "orig0") {
+    audioMap = "[orig0]";
+  } else if (originalLabel) {
+    audioMap = `${audioIndexes[0]}:a:0`;
+  }
+
   const audioCodec = ["-c:a", "aac", "-b:a", "160k", "-ar", String(AUDIO_RATE)];
-  const audioOutput = audioFilter
-    ? ["-map", "[aout]", ...audioCodec]
-    : hasAudio
-      ? ["-map", "1:a:0", ...audioCodec]
-      : [];
-
   return [
     "-y",
     "-f",
@@ -542,14 +614,14 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     "0",
     "-i",
     listPath,
-    ...audioInput,
-    ...dubInput,
-    ...subtitleInputs,
-    ...video,
-    ...audioOutput,
+    ...inputs,
+    ...(graphParts.length ? ["-filter_complex", graphParts.join(";")] : []),
+    "-map",
+    finalVideo ?? "0:v:0",
+    ...(audioMap ? ["-map", audioMap, ...audioCodec] : []),
     ...videoCodecArgs(encoder, source, "final"),
     "-t",
-    num(duration),
+    num(outDuration),
     "-movflags",
     "+faststart",
     outputPath,

@@ -6,7 +6,6 @@ import {
   parseWav,
   pcmFromBytes,
   placeLines,
-  scheduleLines,
   rateFromMime,
   trimSilence,
   wavBytes,
@@ -23,6 +22,7 @@ import {
 } from "@/services/dub/geminiTts";
 import { createProjectDirectory } from "@/services/videoStorage";
 import { voiceChanges } from "@/services/dub/lines";
+import { planVoice } from "@/services/timeline/stretch";
 import type { DubSegment, DubVoice, DubVoiceLine } from "@/types/edit";
 
 export class VoiceCancelledError extends Error {
@@ -354,7 +354,9 @@ export function makeBurmeseVoice(
         const pcm = await readPiece(piece.uri);
         if (pcm && pcm.samples.length > 0) ordered.push({ segment, pcm });
       }
-      const plan = scheduleLines(
+      // Voice at normal speed: where a line is too long, that part of the
+      // VIDEO is slowed instead (never below 60%; voice at most 1.15x).
+      const plan = planVoice(
         ordered.map(({ segment, pcm }) => ({
           start: segment.start,
           seconds: pcm.samples.length / pcm.sampleRate,
@@ -365,15 +367,16 @@ export function makeBurmeseVoice(
       for (let i = 0; i < ordered.length; i++) {
         const ready = await preparePiece(
           ordered[i].pcm,
-          plan[i].speed,
+          plan.placements[i].speed,
           workDir,
           `p${i}`,
         );
-        placed.push({ start: plan[i].at, samples: ready.samples });
+        placed.push({ start: plan.placements[i].at, samples: ready.samples });
       }
 
       // 4. One track for the whole video (.m4a) for playback and export.
-      const track = placeLines(placed, TRACK_RATE, duration);
+      // The track follows the OUTPUT timeline (longer by the slowed parts).
+      const track = placeLines(placed, TRACK_RATE, plan.outputDuration);
       const wav = new File(workDir, "voice.wav");
       await wav.write(wavBytes(track, TRACK_RATE));
       const output = new File(dubDir, `voice-${Date.now()}.m4a`);
@@ -427,6 +430,7 @@ export function makeBurmeseVoice(
         lineCount: placed.length,
         generatedAt: new Date().toISOString(),
         lines: pieces,
+        slowParts: plan.slowParts,
       };
     } finally {
       try {

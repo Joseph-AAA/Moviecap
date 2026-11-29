@@ -260,7 +260,7 @@ describe("Burmese subtitles in the export", () => {
       /\[vs0\]\[sub1\]overlay=[^;]*between\(t,4,6\)[^;]*\[vout\]/,
     );
     assert.ok(
-      graph.indexOf("gblur") < graph.indexOf("overlay=x=(main_w"),
+      graph.indexOf("avgblur") < graph.indexOf("overlay=x=(main_w"),
       "blur first, subtitles above",
     );
     assert.equal(args[args.indexOf("-map") + 1], "[vout]");
@@ -308,43 +308,59 @@ describe("subtitle position", () => {
   });
 });
 
-describe("voice lines never overlap", () => {
-  it("a line that fits plays at its own time, normal speed", async () => {
-    const { scheduleLines } = await import("./audio.ts");
-    const plan = scheduleLines(
-      [
-        { start: 1, seconds: 2 },
-        { start: 5, seconds: 1 },
+describe("slowed parts in the export", () => {
+  it("re-times the video after the blur, stretches the original sound, and lasts longer", async () => {
+    const { buildFinalArgs } = await import("../render/renderPieces.ts");
+    const args = buildFinalArgs({
+      listPath: "/l.txt",
+      inputPath: "/in.mp4",
+      outputPath: "/o.mp4",
+      rangeStart: 10,
+      duration: 10,
+      hasAudio: true,
+      source: {
+        width: 720,
+        height: 1280,
+        frameRate: 30,
+        hasAudio: true,
+        videoBitrate: 2_000_000,
+      },
+      encoder: "mpeg4",
+      blurs: [
+        {
+          id: "b",
+          start: 0,
+          end: 60,
+          x: 0.1,
+          y: 0.8,
+          width: 0.8,
+          height: 0.1,
+          intensity: 7,
+          shape: "rectangle",
+        },
       ],
-      10,
-    );
-    assert.deepEqual(
-      plan.map((p) => [p.at, p.speed]),
-      [
-        [1, 1],
-        [5, 1],
-      ],
-    );
-  });
-
-  it("a long line is sped up first, then the next line waits (no overlap)", async () => {
-    const { scheduleLines, LINE_GAP } = await import("./audio.ts");
-    const plan = scheduleLines(
-      [
-        { start: 0, seconds: 6 }, // slot 3 s: even at 1.4x it needs ~4.3 s
-        { start: 3, seconds: 1 },
-        { start: 10, seconds: 1 }, // after a pause: back on time
-      ],
-      20,
-    );
-    assert.equal(plan[0].speed, 1.4);
+      dub: { path: "/v.m4a", originalVolume: 0.5, voiceVolume: 1 },
+      slowParts: [{ start: 2, end: 5, speed: 0.75 }],
+      voiceStart: 11,
+      subtitles: [{ path: "/s.png", start: 2, end: 6 }],
+    });
+    const graph = args[args.indexOf("-filter_complex") + 1];
+    // Order: blur -> slow (setpts) -> subtitles.
     assert.ok(
-      plan[1].at >= plan[0].end + LINE_GAP - 1e-9,
-      "second waits for the first",
+      graph.indexOf("avgblur") < graph.indexOf("setpts") &&
+        graph.indexOf("setpts") < graph.indexOf("overlay=x="),
     );
-    assert.ok(plan[1].at > 3);
-    assert.equal(plan[2].at, 10, "catches up in the pause");
-    for (let i = 1; i < plan.length; i++)
-      assert.ok(plan[i].at >= plan[i - 1].end);
+    assert.match(graph, /setpts='\(T\+0\.333\*clip\(T-2,0,3\)\)\/TB',fps=30/);
+    // Original sound in 3 stretches; the slowed one keeps its pitch (atempo).
+    assert.match(graph, /atempo=0\.75/);
+    assert.match(graph, /concat=n=3:v=0:a=1\[orig0\]/);
+    // 10 s range + 1 s added by the slowed part.
+    assert.equal(
+      args[args.indexOf("-t", args.indexOf("-filter_complex")) + 1],
+      "11",
+    );
+    // Voice read from its output-time start.
+    const voiceAt = args.indexOf("/v.m4a");
+    assert.deepEqual(args.slice(voiceAt - 5, voiceAt - 3), ["-ss", "11"]);
   });
 });

@@ -49,11 +49,7 @@ export interface TransitionEffect {
 }
 
 export type ZoomDirection =
-  | "center"
-  | "top-left"
-  | "top-right"
-  | "bottom-left"
-  | "bottom-right";
+  "center" | "top-left" | "top-right" | "bottom-left" | "bottom-right";
 
 /**
  * Replace the video from `sourceTime` to `sourceTime + duration` with the
@@ -144,6 +140,12 @@ export interface DubVoice {
    * re-spoken alone. Missing on voices made before line editing existed.
    */
   lines?: Record<string, DubVoiceLine>;
+  /**
+   * Parts of the video played slower so long Burmese lines fit at normal
+   * voice speed (source times). The voice track follows the resulting,
+   * longer output timeline. Missing/empty = no slowed parts.
+   */
+  slowParts?: { start: number; end: number; speed: number }[];
 }
 
 /** One line's voice piece and what it was made from. */

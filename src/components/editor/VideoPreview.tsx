@@ -61,7 +61,13 @@ interface VideoPreviewProps {
   /** Fixed picture height (landscape: smaller, so the timelines fit). */
   videoHeight?: number;
   /** AI Dub: Burmese voice track played with the video, and both volumes (0-1). */
-  dubAudio?: { trackUri: string; originalVolume: number; voiceVolume: number } | null;
+  dubAudio?: {
+    trackUri: string;
+    originalVolume: number;
+    voiceVolume: number;
+    /** Parts played slower so long Burmese lines fit (source times). */
+    slowParts?: { start: number; end: number; speed: number }[];
+  } | null;
 }
 
 /** Where the picture sits inside the player area (black bars excluded). */
@@ -118,6 +124,7 @@ export default function VideoPreview({
     currentTime,
     originalVolume: dubAudio?.originalVolume ?? 1,
     voiceVolume: dubAudio?.voiceVolume ?? 1,
+    slowParts: dubAudio?.slowParts,
   });
   const [duration, setDuration] = useState(0);
   const [barWidth, setBarWidth] = useState(0);

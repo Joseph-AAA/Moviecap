@@ -863,6 +863,7 @@ export default function EditorScreen() {
                         trackUri: voiceTrack.trackUri,
                         originalVolume,
                         voiceVolume,
+                        slowParts: voiceTrack.slowParts,
                       }
                     : null
                 }

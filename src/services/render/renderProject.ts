@@ -14,6 +14,7 @@ import {
   type VideoEncoder,
 } from "@/services/render/renderPieces";
 import { buildTimeline, cropTimeline } from "@/services/timeline/editTimeline";
+import { partsInRange, sourceToOutput } from "@/services/timeline/stretch";
 import { createProjectDirectory } from "@/services/videoStorage";
 import type { EditConfig } from "@/types/edit";
 
@@ -245,6 +246,21 @@ function startRender(job: RenderJob): RenderHandle {
       progressBase = PIECES_SHARE;
       progressSpan = 1 - PIECES_SHARE;
       runFrames = totalFrames;
+      // Slowed parts (from the Burmese voice) inside this range: the output
+      // is longer; subtitles and the voice follow the OUTPUT timeline.
+      const slowParts = config.dub?.voice
+        ? (config.dub.voice.slowParts ?? [])
+        : [];
+      const toOutput = (t: number) => sourceToOutput(t, slowParts);
+      const outputStart = toOutput(range.start);
+      const rangeSlowParts = partsInRange(
+        slowParts,
+        range.start,
+        range.start + timeline.outputDuration,
+      );
+      const finalDuration =
+        toOutput(range.start + timeline.outputDuration) - outputStart;
+
       const finalArgs = (finalEncoder: VideoEncoder) =>
         buildFinalArgs({
           listPath: toFsPath(listFile.uri),
@@ -264,12 +280,17 @@ function startRender(job: RenderJob): RenderHandle {
               }
             : null,
           subtitleBottomY: config.subtitles.bottomY,
+          slowParts: rangeSlowParts,
+          voiceStart: outputStart,
           subtitles: (job.subtitles ?? [])
             .filter((s) => s.end > range.start && s.start < range.end)
             .map((s) => ({
               path: toFsPath(s.uri),
-              start: Math.max(0, s.start - range.start),
-              end: Math.min(range.end, s.end) - range.start,
+              start: Math.max(
+                0,
+                toOutput(Math.max(s.start, range.start)) - outputStart,
+              ),
+              end: toOutput(Math.min(range.end, s.end)) - outputStart,
             })),
         });
       try {
@@ -288,7 +309,7 @@ function startRender(job: RenderJob): RenderHandle {
         throw new Error("Rendering finished but no video was written.");
       }
 
-      await job.afterSuccess?.(timeline.outputDuration);
+      await job.afterSuccess?.(finalDuration);
       onProgress(1);
       return output.uri;
     } catch (error) {

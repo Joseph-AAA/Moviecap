@@ -174,6 +174,21 @@ export default function DubVoiceSection({
         </View>
       )}
 
+      {voice && !busy && !changing && (voice.slowParts?.length ?? 0) > 0 && (
+        <Text style={styles.meta}>
+          🐢 Video slowed in {voice.slowParts!.length}{" "}
+          {voice.slowParts!.length === 1 ? "place" : "places"} so the voice fits
+          at normal speed (+
+          {voice
+            .slowParts!.reduce(
+              (sum, p) => sum + (p.end - p.start) * (1 / p.speed - 1),
+              0,
+            )
+            .toFixed(1)}{" "}
+          s)
+        </Text>
+      )}
+
       {voice && !busy && !changing && pending.total > 0 && (
         <Pressable
           onPress={onApplyChanges}
