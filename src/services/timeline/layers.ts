@@ -4,7 +4,12 @@
  * Pure (type-only imports) so it runs in `npm test`.
  */
 
-import type { EditConfig, ImageLayer, TextLayer } from "../../types/edit.ts";
+import type {
+  AudioLayer,
+  EditConfig,
+  ImageLayer,
+  TextLayer,
+} from "../../types/edit.ts";
 
 export const MIN_LAYER_SECONDS = 0.5;
 /** Text box width limits (fractions of the picture width). */
@@ -30,6 +35,7 @@ export const LAYER_COLORS = {
   blur: "#F87171",
   text: "#60A5FA",
   image: "#4ADE80",
+  audio: "#FB923C",
 } as const;
 
 /** Image width limits (fractions of the picture width). */
@@ -263,6 +269,106 @@ export function deleteImage(
     custom: {
       ...config.custom,
       images: imagesOf(config).filter((i) => i.id !== id),
+    },
+    updatedAt: now.toISOString(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Audio
+
+export const audioName = (a: Pick<AudioLayer, "number">) => `Audio ${a.number}`;
+
+export const audiosOf = (config: EditConfig): AudioLayer[] =>
+  config.custom.audios ?? [];
+
+/** Never longer than what is left of the file after `offset`. */
+export function clampAudio(a: AudioLayer, duration: number): AudioLayer {
+  const offset = clamp(
+    a.offset,
+    0,
+    Math.max(0, a.fileDuration - MIN_LAYER_SECONDS),
+  );
+  const start = clamp(a.start, 0, Math.max(0, duration - MIN_LAYER_SECONDS));
+  const longest = a.fileDuration - offset;
+  return {
+    ...a,
+    offset: round(offset, 3),
+    start: round(start, 3),
+    end: round(
+      clamp(
+        a.end,
+        start + MIN_LAYER_SECONDS,
+        Math.min(duration, start + longest),
+      ),
+      3,
+    ),
+    volume: round(clamp(a.volume, 0, 1), 2),
+  };
+}
+
+/** "Add audio": from the playhead, as long as the file (or to the end). */
+export function addAudio(
+  config: EditConfig,
+  at: number,
+  file: { uri: string; duration: number; name: string },
+  now: Date = new Date(),
+): { config: EditConfig; id: string } {
+  const audios = audiosOf(config);
+  const number = Math.max(0, ...audios.map((a) => a.number)) + 1;
+  const id = `audio-${now.getTime().toString(36)}-${number}`;
+  const layer = clampAudio(
+    {
+      id,
+      number,
+      name: file.name,
+      uri: file.uri,
+      fileDuration: Math.max(MIN_LAYER_SECONDS, file.duration),
+      offset: 0,
+      start: at,
+      end: at + file.duration,
+      volume: 0.8,
+    },
+    config.sourceDuration,
+  );
+  return {
+    id,
+    config: {
+      ...config,
+      custom: { ...config.custom, audios: [...audios, layer] },
+      updatedAt: now.toISOString(),
+    },
+  };
+}
+
+export function updateAudio(
+  config: EditConfig,
+  id: string,
+  patch: Partial<Omit<AudioLayer, "id" | "number">>,
+  now: Date = new Date(),
+): EditConfig {
+  return {
+    ...config,
+    custom: {
+      ...config.custom,
+      audios: audiosOf(config).map((a) =>
+        a.id === id ? clampAudio({ ...a, ...patch }, config.sourceDuration) : a,
+      ),
+    },
+    updatedAt: now.toISOString(),
+  };
+}
+
+export function deleteAudio(
+  config: EditConfig,
+  id: string,
+  now: Date = new Date(),
+): EditConfig {
+  return {
+    ...config,
+    custom: {
+      ...config.custom,
+      audios: audiosOf(config).filter((a) => a.id !== id),
     },
     updatedAt: now.toISOString(),
   };

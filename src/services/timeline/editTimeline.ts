@@ -224,6 +224,7 @@ export function hasEditEffects(config: EditConfig): boolean {
     config.custom.blurs.length > 0 ||
     (config.custom.texts?.length ?? 0) > 0 ||
     (config.custom.images?.length ?? 0) > 0 ||
+    (config.custom.audios?.length ?? 0) > 0 ||
     Boolean(activeDub(config)?.voice) ||
     hasBurnInSubtitles(config)
   );

@@ -6,6 +6,9 @@ import { describe, it } from "node:test";
 import { buildFinalArgs } from "../render/renderPieces.ts";
 import { createEmptyEditConfig, hasEditEffects } from "./editTimeline.ts";
 import {
+  addAudio,
+  audiosOf,
+  updateAudio,
   addImage,
   addText,
   imagesOf,
@@ -116,5 +119,40 @@ describe("image layers", () => {
     });
     const graph = args[args.indexOf("-filter_complex") + 1];
     assert.match(graph, /scale=180:-1,format=rgba,colorchannelmixer=aa=0\.35\[lay0\]/);
+  });
+});
+
+describe("your own audio", () => {
+  it("plays from the playhead for as long as the file (inside the video)", () => {
+    const file = { uri: "file:///p/layers/a.m4a", duration: 8, name: "song" };
+    const { config, id } = addAudio(base(), 15, file, NOW);
+    const [a] = audiosOf(config);
+    assert.equal(a.id, id);
+    assert.deepEqual([a.start, a.end], [15, 20], "cut at the video end");
+    const early = audiosOf(updateAudio(config, id, { start: 2, end: 19 }, NOW))[0];
+    assert.equal(early.end, 10, "never longer than the file (8 s)");
+    const later = audiosOf(updateAudio(config, id, { start: 2, end: 10, offset: 5 }, NOW))[0];
+    assert.equal(later.end, 5, "only 3 s left after starting 5 s into the file");
+  });
+
+  it("export: delayed to its time and mixed with the original sound", () => {
+    const args = buildFinalArgs({
+      listPath: "/l.txt",
+      inputPath: "/in.mp4",
+      outputPath: "/o.mp4",
+      rangeStart: 0,
+      duration: 10,
+      hasAudio: true,
+      source: { width: 720, height: 1280, frameRate: 30, hasAudio: true, videoBitrate: 2_000_000 },
+      encoder: "mpeg4",
+      audios: [{ path: "/song.m4a", offset: 3, length: 5, at: 2.5, volume: 0.8 }],
+      originalVolume: 0.3,
+    });
+    const graph = args[args.indexOf("-filter_complex") + 1];
+    assert.ok(args.join(" ").includes("-ss 3 -t 5 -i /song.m4a"));
+    assert.match(graph, /\[1:a\]volume=0\.3\[orig\]/);
+    assert.match(graph, /volume=0\.8,adelay=2500:all=1\[my0\]/);
+    assert.match(graph, /\[orig\]\[my0\]amix=inputs=2:duration=longest:normalize=0,apad\[aout\]/);
+    assert.equal(args[args.indexOf("-map", args.indexOf("-map") + 1) + 1], "[aout]");
   });
 });

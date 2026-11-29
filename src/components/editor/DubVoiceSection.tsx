@@ -263,7 +263,7 @@ const snap = (v: number) => {
 const STEP = 0.05;
 
 /** 0-100% volume: drag the bar, or tap − / + for 5% steps. */
-function VolumeSlider({
+export function VolumeSlider({
   label,
   value,
   onChange,

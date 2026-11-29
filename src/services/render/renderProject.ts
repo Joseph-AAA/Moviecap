@@ -298,6 +298,21 @@ function startRender(job: RenderJob): RenderHandle {
           subtitleBottomY: config.subtitles.bottomY,
           slowParts: rangeSlowParts,
           voiceStart: outputStart,
+          // Your own audio inside the exported range (cut to fit it).
+          audios: (config.custom.audios ?? [])
+            .filter((a) => a.end > range.start && a.start < range.end)
+            .map((a) => {
+              const from = Math.max(a.start, range.start);
+              const to = Math.min(a.end, range.end);
+              return {
+                path: toFsPath(a.uri),
+                offset: a.offset + (from - a.start),
+                length: to - from,
+                at: toOutput(from) - outputStart,
+                volume: a.volume,
+              };
+            }),
+          originalVolume: config.audio.originalVolume,
           layers: (job.layers ?? [])
             .filter((l) => l.end > range.start && l.start < range.end)
             .map((l) => ({

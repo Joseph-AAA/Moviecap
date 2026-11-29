@@ -459,6 +459,19 @@ export interface FinalArgsInput {
     /** 0..1 (missing = fully visible). */
     opacity?: number;
   }[];
+  /**
+   * Your own audio: play `length` s of the file from `offset`, starting at
+   * OUTPUT time `at` (relative to the range), at `volume`.
+   */
+  audios?: {
+    path: string;
+    offset: number;
+    length: number;
+    at: number;
+    volume: number;
+  }[];
+  /** Original sound volume when your own audio is mixed in (no voice). */
+  originalVolume?: number;
   /** Bottom edge of the subtitles as a fraction of the height (default 0.95). */
   subtitleBottomY?: number;
   /**
@@ -531,6 +544,10 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
         dub.path,
       ])
     : -1;
+  const audios = (input.audios ?? []).filter((a) => a.length > 0.05);
+  const audioLayerIndexes = audios.map((a) =>
+    addInput(["-ss", num(a.offset), "-t", num(a.length), "-i", a.path]),
+  );
   const layers = (input.layers ?? []).filter((l) => l.end > l.start);
   const layerIndexes = layers.map((l) => addInput(["-i", l.path]));
   const subtitles = (input.subtitles ?? []).filter((s) => s.end > s.start);
@@ -631,7 +648,33 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   }
 
   let audioMap: string | null = null;
-  if (dub && originalLabel) {
+  if (audios.length > 0) {
+    // Your own audio, mixed with the original sound and the Burmese voice.
+    const mix: string[] = [];
+    if (originalLabel) {
+      graphParts.push(
+        `[${originalLabel}]volume=${num(dub ? dub.originalVolume : (input.originalVolume ?? 1))}[orig]`,
+      );
+      mix.push("[orig]");
+    }
+    if (dub) {
+      graphParts.push(`[${dubIndex}:a]volume=${num(dub.voiceVolume)}[voice]`);
+      mix.push("[voice]");
+    }
+    audios.forEach((a, i) => {
+      const delay = Math.round(Math.max(0, a.at) * 1000);
+      graphParts.push(
+        `[${audioLayerIndexes[i]}:a]aresample=${AUDIO_RATE},volume=${num(a.volume)},adelay=${delay}:all=1[my${i}]`,
+      );
+      mix.push(`[my${i}]`);
+    });
+    graphParts.push(
+      mix.length > 1
+        ? `${mix.join("")}amix=inputs=${mix.length}:duration=longest:normalize=0,apad[aout]`
+        : `${mix[0]}apad[aout]`,
+    );
+    audioMap = "[aout]";
+  } else if (dub && originalLabel) {
     graphParts.push(
       `[${originalLabel}]volume=${num(dub.originalVolume)}[orig]`,
       `[${dubIndex}:a]volume=${num(dub.voiceVolume)}[voice]`,

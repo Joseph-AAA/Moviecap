@@ -62,7 +62,8 @@ interface VideoPreviewProps {
   videoHeight?: number;
   /** AI Dub: Burmese voice track played with the video, and both volumes (0-1). */
   dubAudio?: {
-    trackUri: string;
+    /** null: no Burmese voice (only your own audio is mixed in). */
+    trackUri: string | null;
     originalVolume: number;
     voiceVolume: number;
     /** Parts played slower so long Burmese lines fit (source times). */
@@ -125,6 +126,7 @@ export default function VideoPreview({
     originalVolume: dubAudio?.originalVolume ?? 1,
     voiceVolume: dubAudio?.voiceVolume ?? 1,
     slowParts: dubAudio?.slowParts,
+    mixing: dubAudio != null,
   });
   const [duration, setDuration] = useState(0);
   const [barWidth, setBarWidth] = useState(0);
