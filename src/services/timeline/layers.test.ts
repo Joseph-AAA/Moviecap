@@ -1,0 +1,85 @@
+// Run with: npm test
+/// <reference types="node" />
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { buildFinalArgs } from "../render/renderPieces.ts";
+import { createEmptyEditConfig, hasEditEffects } from "./editTimeline.ts";
+import {
+  addText,
+  deleteText,
+  MAX_TEXT_SIZE,
+  packLanes,
+  textsOf,
+  updateText,
+} from "./layers.ts";
+
+const NOW = new Date("2026-11-30T00:00:00.000Z");
+const base = () => createEmptyEditConfig("file:///v.mp4", 20, NOW);
+
+describe("text layers", () => {
+  it("adds a text at the playhead for 3 s, numbered, and counts as an effect", () => {
+    const { config, id } = addText(base(), 5, NOW);
+    const [t] = textsOf(config);
+    assert.equal(t.id, id);
+    assert.equal(t.number, 1);
+    assert.deepEqual([t.start, t.end], [5, 8]);
+    assert.equal(hasEditEffects(config), true);
+    const second = addText(config, 19.9, NOW).config;
+    const t2 = textsOf(second)[1];
+    assert.equal(t2.number, 2);
+    assert.ok(t2.end <= 20 && t2.end - t2.start >= 0.5, "fits inside the video");
+  });
+
+  it("keeps a changed text inside the picture and sizes in range", () => {
+    const { config, id } = addText(base(), 0, NOW);
+    const moved = updateText(config, id, { x: 0.9, width: 0.7, size: 1 }, NOW);
+    const t = textsOf(moved)[0];
+    assert.ok(t.x + t.width <= 1.0001);
+    assert.equal(t.size, MAX_TEXT_SIZE);
+    assert.equal(textsOf(deleteText(moved, id, NOW)).length, 0);
+  });
+
+  it("packs bars that overlap in time into separate rows", () => {
+    const { lanes, rows } = packLanes([
+      { id: "a", start: 0, end: 5 },
+      { id: "b", start: 3, end: 8 },
+      { id: "c", start: 6, end: 9 },
+    ]);
+    assert.equal(rows, 2);
+    assert.equal(lanes.a, 0);
+    assert.equal(lanes.b, 1);
+    assert.equal(lanes.c, 0);
+  });
+});
+
+describe("text layers in the export", () => {
+  it("overlays each text at its place, after the blur and before the subtitles", () => {
+    const args = buildFinalArgs({
+      listPath: "/l.txt",
+      inputPath: "/in.mp4",
+      outputPath: "/o.mp4",
+      rangeStart: 0,
+      duration: 10,
+      hasAudio: false,
+      source: {
+        width: 720,
+        height: 1280,
+        frameRate: 30,
+        hasAudio: false,
+        videoBitrate: 2_000_000,
+      },
+      encoder: "mpeg4",
+      layers: [{ path: "/t.png", start: 1, end: 4, x: 0.15, y: 0.1, width: 0.7 }],
+      subtitles: [{ path: "/s.png", start: 2, end: 6 }],
+    });
+    const graph = args[args.indexOf("-filter_complex") + 1];
+    assert.match(graph, /\[1:v\]scale=504:-1\[lay0\]/);
+    assert.match(
+      graph,
+      /overlay=x=main_w\*0\.15:y=main_h\*0\.1:enable='between\(t,1,4\)'\[vl0\]/,
+    );
+    assert.ok(graph.indexOf("[lay0]") < graph.indexOf("[sub0]"), "text below the subtitles");
+    assert.ok(graph.endsWith("[vout]"));
+  });
+});

@@ -444,6 +444,19 @@ export interface FinalArgsInput {
    * already relative to the exported range. Drawn last: above the blur.
    */
   subtitles?: { path: string; start: number; end: number }[];
+  /**
+   * Text (and later image) layers as transparent images: top-left x/y and
+   * width as fractions of the picture, OUTPUT times. Drawn above the blur,
+   * below the subtitles.
+   */
+  layers?: {
+    path: string;
+    start: number;
+    end: number;
+    x: number;
+    y: number;
+    width: number;
+  }[];
   /** Bottom edge of the subtitles as a fraction of the height (default 0.95). */
   subtitleBottomY?: number;
   /**
@@ -516,16 +529,20 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
         dub.path,
       ])
     : -1;
+  const layers = (input.layers ?? []).filter((l) => l.end > l.start);
+  const layerIndexes = layers.map((l) => addInput(["-i", l.path]));
   const subtitles = (input.subtitles ?? []).filter((s) => s.end > s.start);
   const subtitleIndexes = subtitles.map((s) => addInput(["-i", s.path]));
 
-  // ---- Video: blur (source timing) -> slow parts -> subtitles (output timing).
+  // ---- Video: blur (source timing) -> slow parts -> layers -> subtitles
+  //      (output timing).
   const graphParts: string[] = [];
   let videoLabel = "0:v";
   let finalVideo: string | null = null;
   const nextVideo = (name: string, isLast: boolean) => (isLast ? "vout" : name);
   const hasStretch = slowParts.length > 0;
   const hasSubtitles = subtitles.length > 0;
+  const hasLayers = layers.length > 0;
 
   const blurFilter = buildBlurFilter(
     input.blurs ?? [],
@@ -537,7 +554,10 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     "vout",
   );
   if (blurFilter) {
-    const label = nextVideo("vblur", !hasStretch && !hasSubtitles);
+    const label = nextVideo(
+      "vblur",
+      !hasStretch && !hasLayers && !hasSubtitles,
+    );
     graphParts.push(
       label === "vout"
         ? blurFilter
@@ -548,11 +568,26 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   if (hasStretch) {
     // Re-time frames so each slowed part lasts longer; fps re-fills the
     // frames at a steady rate (frames repeat in the slowed parts).
-    const label = nextVideo("vslow", !hasSubtitles);
+    const label = nextVideo("vslow", !hasLayers && !hasSubtitles);
     graphParts.push(
       `[${videoLabel}]setpts='${setptsExpression(slowParts)}',fps=${num(outputFps(source))}[${label}]`,
     );
     videoLabel = label;
+  }
+  if (hasLayers) {
+    // Each layer at its place and width, only during its time.
+    layers.forEach((l, i) => {
+      const label = nextVideo(
+        `vl${i}`,
+        i === layers.length - 1 && !hasSubtitles,
+      );
+      graphParts.push(
+        `[${layerIndexes[i]}:v]scale=${even(source.width * l.width)}:-1[lay${i}]`,
+        `[${videoLabel}][lay${i}]overlay=x=main_w*${num(l.x)}:y=main_h*${num(l.y)}:` +
+          `enable='between(t,${num(l.start)},${num(l.end)})'[${label}]`,
+      );
+      videoLabel = label;
+    });
   }
   if (hasSubtitles) {
     // Overlaid at the chosen height, centred, 94% of the width, during their line.
@@ -570,7 +605,8 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
       videoLabel = label;
     });
   }
-  if (blurFilter || hasStretch || hasSubtitles) finalVideo = "[vout]";
+  if (blurFilter || hasStretch || hasLayers || hasSubtitles)
+    finalVideo = "[vout]";
 
   // ---- Audio: original (slowed parts stretched, pitch kept) + Burmese voice.
   let originalLabel: string | null = null;

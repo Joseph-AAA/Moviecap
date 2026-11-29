@@ -9,6 +9,7 @@ import {
   RenderCancelledError,
   renderProjectEdit,
   type RenderHandle,
+  type LayerImageInput,
   type SubtitleImageInput,
 } from "@/services/render/renderProject";
 import { hasEditEffects } from "@/services/timeline/editTimeline";
@@ -31,6 +32,8 @@ interface ExportCardProps {
   onExportEnd?: () => void;
   /** Draws the Burmese subtitle images to burn in (or undefined: none). */
   prepareSubtitles?: () => Promise<SubtitleImageInput[]>;
+  /** Text layers drawn as images for this export. */
+  prepareLayers?: () => Promise<LayerImageInput[]>;
 }
 
 const MIN_EXPORT_SECONDS = 0.5;
@@ -53,6 +56,7 @@ export default function ExportCard({
   onExportStart,
   onExportEnd,
   prepareSubtitles,
+  prepareLayers,
 }: ExportCardProps) {
   const [progress, setProgress] = useState<number | null>(null);
   const [isTrimming, setIsTrimming] = useState(false);
@@ -104,7 +108,16 @@ export default function ExportCard({
     setProgress(0);
     // Burmese subtitles: drawn by the phone as images, burned in on top.
     let subtitles: SubtitleImageInput[] | undefined;
+    let layers: LayerImageInput[] | undefined;
     try {
+      if (prepareLayers) {
+        try {
+          layers = await prepareLayers();
+        } catch (error) {
+          console.warn("Text images failed:", error);
+          throw new Error("Could not draw the text layers. Please try again.");
+        }
+      }
       if (prepareSubtitles) {
         try {
           subtitles = await prepareSubtitles();
@@ -121,6 +134,7 @@ export default function ExportCard({
         setProgress,
         range,
         subtitles,
+        layers,
       );
       renderRef.current = handle;
       await handle.done;
@@ -140,6 +154,7 @@ export default function ExportCard({
       setProgress(null);
       // The subtitle pictures were only needed for this export.
       subtitles?.forEach((s) => deleteTemporaryFile(s.uri));
+      layers?.forEach((l) => deleteTemporaryFile(l.uri));
     }
   };
 

@@ -1,7 +1,9 @@
 import { AnimatedSplashOverlay } from "@/components/animated-icon";
+import { TEXT_FONT_FILES } from "@/components/editor/layerText";
 import { initializeDatabase } from "@/services/database";
 import { tidyStorage } from "@/services/storage";
 import { DarkTheme, Stack, ThemeProvider } from "expo-router";
+import { useFonts } from "expo-font";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect } from "react";
 import { View } from "react-native";
@@ -9,6 +11,9 @@ import { View } from "react-native";
 SplashScreen.preventAutoHideAsync();
 
 export default function RootLayout() {
+  // Fonts for text on the video (loaded in the background; until then the
+  // phone's font is shown).
+  useFonts(TEXT_FONT_FILES);
   useEffect(() => {
     initializeDatabase()
       // Nothing is importing or exporting yet: remove temporary files

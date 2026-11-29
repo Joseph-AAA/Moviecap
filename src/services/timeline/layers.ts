@@ -1,0 +1,171 @@
+/**
+ * Layers on the video: text (and later images, videos, audio), plus the
+ * LAYERS timeline that shows every layer (blurs too) as a coloured bar.
+ * Pure (type-only imports) so it runs in `npm test`.
+ */
+
+import type { EditConfig, TextLayer } from "../../types/edit.ts";
+
+export const MIN_LAYER_SECONDS = 0.5;
+/** Text box width limits (fractions of the picture width). */
+export const MIN_TEXT_WIDTH = 0.12;
+/** Font size limits (fractions of the picture width). */
+export const MIN_TEXT_SIZE = 0.025;
+export const MAX_TEXT_SIZE = 0.2;
+
+/** Colours offered for text and its background box. */
+export const TEXT_COLORS = [
+  "#FFFFFF",
+  "#FFD60A",
+  "#FF3B30",
+  "#34C759",
+  "#0A84FF",
+  "#FF9F0A",
+  "#BF5AF2",
+  "#000000",
+];
+
+/** Bar colour of each layer kind on the LAYERS timeline. */
+export const LAYER_COLORS = {
+  blur: "#F87171",
+  text: "#60A5FA",
+} as const;
+
+const clamp = (v: number, min: number, max: number) =>
+  Math.min(max, Math.max(min, v));
+const round = (v: number, digits = 4) => {
+  const f = 10 ** digits;
+  return Math.round(v * f) / f;
+};
+
+export const textName = (t: Pick<TextLayer, "number">) => `Text ${t.number}`;
+
+export const textsOf = (config: EditConfig): TextLayer[] =>
+  config.custom.texts ?? [];
+
+/** Keep a text inside the picture, its time inside the video. */
+export function clampText(t: TextLayer, duration: number): TextLayer {
+  const width = round(clamp(t.width, MIN_TEXT_WIDTH, 1));
+  const start = clamp(t.start, 0, Math.max(0, duration - MIN_LAYER_SECONDS));
+  return {
+    ...t,
+    width,
+    size: round(clamp(t.size, MIN_TEXT_SIZE, MAX_TEXT_SIZE)),
+    x: round(clamp(t.x, 0, 1 - width)),
+    // The height depends on the text; keep at least the top line on the picture.
+    y: round(clamp(t.y, 0, 0.97)),
+    start: round(start, 3),
+    end: round(clamp(t.end, start + MIN_LAYER_SECONDS, duration), 3),
+    background: {
+      ...t.background,
+      opacity: round(clamp(t.background.opacity, 0, 1), 2),
+    },
+  };
+}
+
+/**
+ * "Add text": centred near the top, 3 seconds from the playhead (or to the
+ * end), bold white Noto Sans Myanmar with a soft dark box.
+ */
+export function addText(
+  config: EditConfig,
+  at: number,
+  now: Date = new Date(),
+): { config: EditConfig; id: string } {
+  const texts = textsOf(config);
+  const number = Math.max(0, ...texts.map((t) => t.number)) + 1;
+  const id = `text-${now.getTime().toString(36)}-${number}`;
+  const duration = config.sourceDuration;
+  const start = clamp(at, 0, Math.max(0, duration - MIN_LAYER_SECONDS));
+  const layer = clampText(
+    {
+      id,
+      number,
+      start,
+      end: Math.min(duration, start + 3),
+      x: 0.15,
+      y: 0.12,
+      width: 0.7,
+      size: 0.08,
+      text: "Text",
+      font: "noto",
+      weight: "bold",
+      color: "#FFFFFF",
+      background: { on: true, color: "#000000", opacity: 0.55 },
+    },
+    duration,
+  );
+  return {
+    id,
+    config: {
+      ...config,
+      custom: { ...config.custom, texts: [...texts, layer] },
+      updatedAt: now.toISOString(),
+    },
+  };
+}
+
+export function updateText(
+  config: EditConfig,
+  id: string,
+  patch: Partial<Omit<TextLayer, "id" | "number">>,
+  now: Date = new Date(),
+): EditConfig {
+  return {
+    ...config,
+    custom: {
+      ...config.custom,
+      texts: textsOf(config).map((t) =>
+        t.id === id ? clampText({ ...t, ...patch }, config.sourceDuration) : t,
+      ),
+    },
+    updatedAt: now.toISOString(),
+  };
+}
+
+export function deleteText(
+  config: EditConfig,
+  id: string,
+  now: Date = new Date(),
+): EditConfig {
+  return {
+    ...config,
+    custom: {
+      ...config.custom,
+      texts: textsOf(config).filter((t) => t.id !== id),
+    },
+    updatedAt: now.toISOString(),
+  };
+}
+
+/** One bar on the LAYERS timeline. */
+export interface LayerBar {
+  id: string;
+  kind: keyof typeof LAYER_COLORS;
+  label: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * Lane packing: each bar goes into the first row where it doesn't overlap
+ * another bar in time. Returns id -> row (0 = top) and the row count.
+ */
+export function packLanes(bars: Pick<LayerBar, "id" | "start" | "end">[]): {
+  lanes: Record<string, number>;
+  rows: number;
+} {
+  const laneEnds: number[] = [];
+  const lanes: Record<string, number> = {};
+  for (const bar of [...bars].sort((a, b) => a.start - b.start)) {
+    let lane = laneEnds.findIndex((end) => end <= bar.start + 1e-6);
+    if (lane === -1) {
+      lane = laneEnds.length;
+      laneEnds.push(bar.end);
+    } else {
+      laneEnds[lane] = bar.end;
+    }
+    lanes[bar.id] = lane;
+  }
+  return { lanes, rows: laneEnds.length };
+}

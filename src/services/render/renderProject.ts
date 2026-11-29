@@ -103,9 +103,18 @@ export interface SubtitleImageInput {
   uri: string;
 }
 
+/** A text/image layer picture with SOURCE times (see LayerImageMaker). */
+export interface LayerImageInput extends SubtitleImageInput {
+  x: number;
+  y: number;
+  width: number;
+}
+
 interface RenderJob {
   /** Burmese subtitles to burn in (drawn on top of everything). */
   subtitles?: SubtitleImageInput[];
+  /** Text / image layers (above the blur, below the subtitles). */
+  layers?: LayerImageInput[];
   config: EditConfig;
   range: { start: number; end: number };
   output: File;
@@ -286,6 +295,19 @@ function startRender(job: RenderJob): RenderHandle {
           subtitleBottomY: config.subtitles.bottomY,
           slowParts: rangeSlowParts,
           voiceStart: outputStart,
+          layers: (job.layers ?? [])
+            .filter((l) => l.end > range.start && l.start < range.end)
+            .map((l) => ({
+              path: toFsPath(l.uri),
+              x: l.x,
+              y: l.y,
+              width: l.width,
+              start: Math.max(
+                0,
+                toOutput(Math.max(l.start, range.start)) - outputStart,
+              ),
+              end: toOutput(Math.min(range.end, l.end)) - outputStart,
+            })),
           subtitles: (job.subtitles ?? [])
             .filter((s) => s.end > range.start && s.start < range.end)
             .map((s) => ({
@@ -358,6 +380,7 @@ export function renderProjectEdit(
     end: config.sourceDuration,
   },
   subtitles?: SubtitleImageInput[],
+  layers?: LayerImageInput[],
 ): RenderHandle {
   const output = new File(
     createProjectDirectory(projectId),
@@ -367,6 +390,7 @@ export function renderProjectEdit(
     config,
     range,
     subtitles,
+    layers,
     output,
     onProgress,
     beforeStart: () => cleanUpRenderLeftovers(projectId),

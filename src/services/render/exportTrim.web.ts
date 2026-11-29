@@ -12,5 +12,7 @@ export async function exportTrimmedRange(
   _start: number,
   _end: number,
 ): Promise<string> {
-  throw new Error("Exporting videos works in the MovieCap phone app, not on the web version.");
+  throw new Error(
+    "Exporting videos works in the MovieCap phone app, not on the web version.",
+  );
 }
