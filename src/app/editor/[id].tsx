@@ -8,6 +8,8 @@ import LayersTimeline, {
 } from "@/components/editor/LayersTimeline";
 import AudioLayersPlayback from "@/components/editor/AudioLayersPlayback";
 import AudioPanel from "@/components/editor/AudioPanel";
+import FrameOverlay from "@/components/editor/FrameOverlay";
+import FramePanel from "@/components/editor/FramePanel";
 import ImageOverlay from "@/components/editor/ImageOverlay";
 import VideoLayerOverlay from "@/components/editor/VideoLayerOverlay";
 import VideoLayerPanel from "@/components/editor/VideoLayerPanel";
@@ -1027,6 +1029,8 @@ export default function EditorScreen() {
               audios: [],
               videos: [],
             },
+            // The frame is drawn live on top too.
+            frame: null,
             // The voice is played live too; it never needs a preview render.
             dub: null,
           }
@@ -1244,6 +1248,7 @@ export default function EditorScreen() {
                       onDelete={handleDeleteText}
                       onDraggingChange={handleDraggingChange}
                     />
+                    <FrameOverlay frame={editConfig?.frame} rect={rect} />
                     {liveDub && liveDub.segments.length > 0 && (
                       <SubtitleOverlay
                         cues={subtitleCues}
@@ -1379,6 +1384,12 @@ export default function EditorScreen() {
                 onChange={handleChangeImage}
                 onDelete={handleDeleteImage}
                 onDone={() => setSelectedLayerId(null)}
+              />
+
+              <FramePanel
+                frame={editConfig?.frame}
+                disabled={!videoDuration}
+                onChange={(frame) => editNow((base) => ({ ...base, frame }))}
               />
 
               <AudioPanel
