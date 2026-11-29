@@ -1,4 +1,5 @@
 import { NativeModule, requireOptionalNativeModule } from "expo";
+import { PermissionsAndroid, Platform } from "react-native";
 
 export interface ProbeResult {
   /** Display width (rotation already applied). */
@@ -50,14 +51,44 @@ export function isRenderingAvailable(): boolean {
 export default MoviecapFfmpeg;
 
 /**
- * Keep an export running when the app is left or the screen turns off
- * (notification while it runs). Does nothing in older app builds.
+ * Android 13+ shows the "exporting" notification only with the user's
+ * permission: ask once (the export works either way).
  */
-export function keepExportAlive(on: boolean, title = "MovieCap is exporting…") {
+async function askNotificationPermission(): Promise<void> {
+  if (Platform.OS !== "android" || Number(Platform.Version) < 33) return;
   try {
-    if (on) MoviecapFfmpeg?.startKeepAlive?.(title);
-    else MoviecapFfmpeg?.stopKeepAlive?.();
+    const permission = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
+    if (await PermissionsAndroid.check(permission)) return;
+    await PermissionsAndroid.request(permission);
   } catch {
     // never block an export
   }
+}
+
+/**
+ * Keep an export running when the app is left or the screen turns off
+ * (notification while it runs). Does nothing in older app builds.
+ */
+let keepAliveWanted = false;
+
+export function keepExportAlive(on: boolean, title = "MovieCap is exporting…") {
+  if (!MoviecapFfmpeg?.startKeepAlive) return;
+  keepAliveWanted = on;
+  if (!on) {
+    try {
+      MoviecapFfmpeg.stopKeepAlive?.();
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  void askNotificationPermission().finally(() => {
+    // The export may already have finished while the question was open.
+    if (!keepAliveWanted) return;
+    try {
+      MoviecapFfmpeg?.startKeepAlive?.(title);
+    } catch {
+      // never block an export
+    }
+  });
 }

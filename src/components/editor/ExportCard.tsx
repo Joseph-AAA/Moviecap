@@ -3,6 +3,7 @@ import { deleteTemporaryFile } from "@/services/storage";
 import { ActivityIndicator, Alert, Pressable, Text, View } from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
+import { keepExportAlive } from "../../../modules/moviecap-ffmpeg";
 import { exportTrimmedRange } from "@/services/render/exportTrim";
 import {
   isRenderingAvailable,
@@ -90,6 +91,7 @@ export default function ExportCard({
   const exportQuick = async () => {
     try {
       setIsTrimming(true);
+      keepExportAlive(true);
       await exportTrimmedRange(sourceUri, projectId, range.start, range.end);
       done();
     } catch (error) {
@@ -99,6 +101,7 @@ export default function ExportCard({
         error instanceof Error ? error.message : "Could not export your video.",
       );
     } finally {
+      keepExportAlive(false);
       setIsTrimming(false);
     }
   };
