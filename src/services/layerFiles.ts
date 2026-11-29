@@ -152,7 +152,7 @@ export async function pickAudioFromVideo(
     (asset.duration ?? 0) / 1000,
   );
   // The picker's copy of the video is no longer needed (only its sound).
-  if (/\/cache\/ImagePicker\//.test(asset.uri)) deleteLayerFile(asset.uri);
+  if (/\/caches?\/ImagePicker\//i.test(asset.uri)) deleteLayerFile(asset.uri);
   return {
     ...saved,
     name: pickedName(asset.fileName),
@@ -214,7 +214,7 @@ export async function pickLayerVideo(projectId: string): Promise<{
   const copy = new File(folder, `video-${Date.now()}${ext}`);
   const picked = new File(asset.uri);
   // The picker's own cache copy is moved (not kept twice); else copied.
-  if (/\/cache\/ImagePicker\//.test(asset.uri)) await picked.move(copy);
+  if (/\/caches?\/ImagePicker\//i.test(asset.uri)) await picked.move(copy);
   else await picked.copy(copy);
 
   let info = {

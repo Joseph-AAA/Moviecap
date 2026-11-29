@@ -1,5 +1,4 @@
 import { useEvent, useEventListener } from "expo";
-import { File } from "expo-file-system";
 import { Image } from "expo-image";
 import { useVideoPlayer, VideoView, type VideoThumbnail } from "expo-video";
 import {
@@ -27,6 +26,7 @@ import EffectsPreviewOverlay, {
 } from "@/components/editor/EffectsPreviewOverlay";
 import { MovieCapColors as C } from "@/constants/theme";
 import type { FreezeEffect } from "@/types/edit";
+import { playableUri } from "@/utils/playableUri";
 
 interface VideoPreviewProps {
   uri: string;
@@ -110,7 +110,7 @@ export default function VideoPreview({
   onZoomChange,
   dubAudio,
 }: VideoPreviewProps) {
-  const videoUri = useMemo(() => new File(uri).contentUri, [uri]);
+  const videoUri = useMemo(() => playableUri(uri), [uri]);
   const player = useVideoPlayer(videoUri);
 
   const blurTargetRef = useRef<ComponentRef<typeof View> | null>(null);

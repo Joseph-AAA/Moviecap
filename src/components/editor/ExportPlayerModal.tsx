@@ -1,10 +1,10 @@
-import { File } from "expo-file-system";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { useMemo } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { MovieCapColors as C } from "@/constants/theme";
+import { playableUri } from "@/utils/playableUri";
 
 interface ExportPlayerModalProps {
   uri: string;
@@ -22,7 +22,7 @@ export default function ExportPlayerModal({
   onClose,
 }: ExportPlayerModalProps) {
   // contentUri is required on Android (same fix as the editor preview).
-  const videoUri = useMemo(() => new File(uri).contentUri, [uri]);
+  const videoUri = useMemo(() => playableUri(uri), [uri]);
 
   const player = useVideoPlayer(videoUri, (instance) => {
     instance.play();

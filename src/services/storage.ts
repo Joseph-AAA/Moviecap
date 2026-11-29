@@ -29,6 +29,29 @@ function isTemporary(item: File | Directory): boolean {
   return /^ReactNative-snapshot-image.*\.png$/.test(name);
 }
 
+/** Picker folders hold files the user may have JUST picked: kept for an hour. */
+const PICKER_FOLDERS = new Set(["ImagePicker", "ImageManipulator"]);
+const KEEP_RECENT_MS = 60 * 60 * 1000;
+
+/**
+ * Remove a temporary item. Picker folders: only files older than an hour
+ * (iOS restarts the app when photo access changes, right after picking).
+ */
+function removeTemporary(item: File | Directory, now: number): number {
+  if (!(item instanceof Directory) || !PICKER_FOLDERS.has(item.name))
+    return remove(item);
+  let freed = 0;
+  for (const child of item.list()) {
+    if (child instanceof File) {
+      const changed = child.lastModified ?? 0;
+      if (now - changed > KEEP_RECENT_MS) freed += remove(child);
+    } else {
+      freed += removeTemporary(child, now);
+    }
+  }
+  return freed;
+}
+
 const sizeOf = (item: File | Directory) =>
   (item instanceof Directory ? item.size : item.size) ?? 0;
 
@@ -126,7 +149,7 @@ export async function tidyStorage(
   const known = new Set((await getProjects()).map((p) => p.id));
 
   for (const item of new Directory(Paths.cache).list()) {
-    if (isTemporary(item)) freed += remove(item);
+    if (isTemporary(item)) freed += removeTemporary(item, Date.now());
     else if (item instanceof Directory && item.name === "edited-previews") {
       for (const folder of item.list()) {
         if (options.previews || !known.has(folder.name))
