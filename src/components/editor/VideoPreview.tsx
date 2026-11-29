@@ -1,5 +1,4 @@
 import { useEvent, useEventListener } from "expo";
-import { File } from "expo-file-system";
 import { Image } from "expo-image";
 import { useVideoPlayer, VideoView, type VideoThumbnail } from "expo-video";
 import {
@@ -27,6 +26,7 @@ import EffectsPreviewOverlay, {
 } from "@/components/editor/EffectsPreviewOverlay";
 import { MovieCapColors as C } from "@/constants/theme";
 import type { FreezeEffect } from "@/types/edit";
+import { playableUri } from "@/utils/playableUri";
 
 interface VideoPreviewProps {
   uri: string;
@@ -62,7 +62,8 @@ interface VideoPreviewProps {
   videoHeight?: number;
   /** AI Dub: Burmese voice track played with the video, and both volumes (0-1). */
   dubAudio?: {
-    trackUri: string;
+    /** null: no Burmese voice (only your own audio is mixed in). */
+    trackUri: string | null;
     originalVolume: number;
     voiceVolume: number;
     /** Parts played slower so long Burmese lines fit (source times). */
@@ -109,7 +110,7 @@ export default function VideoPreview({
   onZoomChange,
   dubAudio,
 }: VideoPreviewProps) {
-  const videoUri = useMemo(() => new File(uri).contentUri, [uri]);
+  const videoUri = useMemo(() => playableUri(uri), [uri]);
   const player = useVideoPlayer(videoUri);
 
   const blurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
@@ -125,6 +126,7 @@ export default function VideoPreview({
     originalVolume: dubAudio?.originalVolume ?? 1,
     voiceVolume: dubAudio?.voiceVolume ?? 1,
     slowParts: dubAudio?.slowParts,
+    mixing: dubAudio != null,
   });
   const [duration, setDuration] = useState(0);
   const [barWidth, setBarWidth] = useState(0);

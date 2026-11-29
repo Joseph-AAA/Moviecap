@@ -1,5 +1,19 @@
 import BlurOverlay from "@/components/editor/BlurOverlay";
 import BlurPanel from "@/components/editor/BlurPanel";
+import LayerImageMaker, {
+  type LayerImageMakerHandle,
+} from "@/components/editor/LayerImageMaker";
+import LayersTimeline, {
+  type TimelineBar,
+} from "@/components/editor/LayersTimeline";
+import AudioLayersPlayback from "@/components/editor/AudioLayersPlayback";
+import AudioPanel from "@/components/editor/AudioPanel";
+import ImageOverlay from "@/components/editor/ImageOverlay";
+import VideoLayerOverlay from "@/components/editor/VideoLayerOverlay";
+import VideoLayerPanel from "@/components/editor/VideoLayerPanel";
+import ImagePanel from "@/components/editor/ImagePanel";
+import TextOverlay from "@/components/editor/TextOverlay";
+import TextPanel from "@/components/editor/TextPanel";
 import DefaultEditPanel from "@/components/editor/DefaultEditPanel";
 import DubLineEditor from "@/components/editor/DubLineEditor";
 import DubPanel from "@/components/editor/DubPanel";
@@ -38,6 +52,7 @@ import EditedPreviewBar, {
   type EditedPreviewStatus,
 } from "@/components/editor/EditedPreviewBar";
 import {
+  type LayerImageInput,
   isRenderingAvailable,
   RenderCancelledError,
   renderEditedPreview,
@@ -45,6 +60,7 @@ import {
 } from "@/services/render/renderProject";
 import VideoPreview from "@/components/editor/VideoPreview";
 import { MovieCapColors as C } from "@/constants/theme";
+import { AUTO_DUB_NEW_SETTING } from "@/constants/settings";
 import {
   getAppSetting,
   getGeminiKey,
@@ -57,6 +73,7 @@ import {
   saveProjectEdit,
 } from "@/services/database";
 import {
+  isAiDubOn,
   applyDefaultEdit,
   applyMyDefault,
   buildTimeline,
@@ -67,11 +84,15 @@ import {
   unapplyDefaultEdit,
 } from "@/services/timeline/editTimeline";
 import type {
+  AudioLayer,
   DubSegment,
   DubVoice,
   EditConfig,
+  ImageLayer,
   MyDefaultPreset,
   Speaker,
+  TextLayer,
+  VideoLayer,
 } from "@/types/edit";
 import type { VideoProject } from "@/types/project";
 import {
@@ -87,7 +108,40 @@ import {
   VoiceCancelledError,
   type VoiceHandle,
 } from "@/services/dub/voice";
-import { addBlur, deleteBlur, updateBlur } from "@/services/timeline/blur";
+import {
+  addBlur,
+  blurColor,
+  blurName,
+  deleteBlur,
+  updateBlur,
+} from "@/services/timeline/blur";
+import {
+  addAudio,
+  addImage,
+  addText,
+  addVideo,
+  audioName,
+  deleteAudio,
+  deleteImage,
+  deleteText,
+  deleteVideo,
+  imageName,
+  LAYER_COLORS,
+  textName,
+  updateAudio,
+  updateImage,
+  updateText,
+  updateVideo,
+  videoName,
+} from "@/services/timeline/layers";
+import {
+  canPickAudioFile,
+  deleteLayerFile,
+  pickAudioFile,
+  pickAudioFromVideo,
+  pickLayerImage,
+  pickLayerVideo,
+} from "@/services/layerFiles";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -228,7 +282,7 @@ export default function EditorScreen() {
   // ---- Blur Tool: changes show IMMEDIATELY and are saved in order in the
   // background, so quick drags are never dropped (updateEdit above skips
   // changes made while a save is running, which suits buttons, not drags).
-  const [selectedBlurId, setSelectedBlurId] = useState<string | null>(null);
+  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const latestEditRef = useRef<EditConfig | null>(null);
   useEffect(() => {
     latestEditRef.current = editConfig;
@@ -249,10 +303,10 @@ export default function EditorScreen() {
     saveQueueRef.current = saveQueueRef.current
       .then(() => saveProjectEdit(projectId, next))
       .catch((err) => {
-        console.error("Failed to save blur:", err);
+        console.error("Failed to save the edit:", err);
         Alert.alert(
           "Could not save",
-          "Your last blur change was not saved. Please try again.",
+          "Your last change was not saved. Please try again.",
         );
       });
   };
@@ -264,12 +318,187 @@ export default function EditorScreen() {
       newId = result.id;
       return result.config;
     });
-    if (newId) setSelectedBlurId(newId);
+    if (newId) setSelectedLayerId(newId);
   };
   const handleDeleteBlur = (blurId: string) => {
     editNow((base) => deleteBlur(base, blurId));
-    setSelectedBlurId((current) => (current === blurId ? null : current));
+    setSelectedLayerId((current) => (current === blurId ? null : current));
   };
+
+  // ---- Text layers: added at the playhead, picked like blurs.
+  const handleAddText = () => {
+    let newId: string | null = null;
+    editNow((base) => {
+      const result = addText(base, playheadRef.current);
+      newId = result.id;
+      return result.config;
+    });
+    if (newId) setSelectedLayerId(newId);
+  };
+  const handleChangeText = (textId: string, patch: Partial<TextLayer>) =>
+    editNow((base) => updateText(base, textId, patch));
+  const handleDeleteText = (textId: string) => {
+    editNow((base) => deleteText(base, textId));
+    setSelectedLayerId((current) => (current === textId ? null : current));
+  };
+  // ---- Image layers: picked from the gallery, copied into the project.
+  const [imageBusy, setImageBusy] = useState(false);
+  const pickImage = async () => {
+    if (!project) return null;
+    setImageBusy(true);
+    try {
+      return await pickLayerImage(project.id);
+    } catch (err) {
+      Alert.alert(
+        "Could not add the image",
+        err instanceof Error ? err.message : String(err),
+      );
+      return null;
+    } finally {
+      setImageBusy(false);
+    }
+  };
+  const handleAddImage = async () => {
+    const file = await pickImage();
+    if (!file) return;
+    let newId: string | null = null;
+    editNow((base) => {
+      const result = addImage(base, playheadRef.current, file);
+      newId = result.id;
+      return result.config;
+    });
+    if (newId) setSelectedLayerId(newId);
+  };
+  const handleReplaceImage = async (imageId: string) => {
+    const old = latestEditRef.current?.custom.images?.find(
+      (i) => i.id === imageId,
+    );
+    const file = await pickImage();
+    if (!file) return;
+    editNow((base) =>
+      updateImage(base, imageId, {
+        uri: file.uri,
+        aspect: file.width > 0 ? file.height / file.width : 1,
+      }),
+    );
+    if (old) deleteLayerFile(old.uri);
+  };
+  const handleChangeImage = (imageId: string, patch: Partial<ImageLayer>) =>
+    editNow((base) => updateImage(base, imageId, patch));
+  const handleDeleteImage = (imageId: string) => {
+    const old = latestEditRef.current?.custom.images?.find(
+      (i) => i.id === imageId,
+    );
+    editNow((base) => deleteImage(base, imageId));
+    setSelectedLayerId((current) => (current === imageId ? null : current));
+    if (old) deleteLayerFile(old.uri);
+  };
+
+  // ---- Your own audio (music / voice-over), mixed with the video's sound.
+  const [audioBusy, setAudioBusy] = useState(false);
+  const addAudioFrom = async (
+    pick: (
+      projectId: string,
+    ) => Promise<{ uri: string; duration: number; name: string } | null>,
+  ) => {
+    if (!project) return;
+    setAudioBusy(true);
+    try {
+      const file = await pick(project.id);
+      if (!file) return;
+      let newId: string | null = null;
+      editNow((base) => {
+        const result = addAudio(base, playheadRef.current, file);
+        newId = result.id;
+        const next = result.config;
+        // No Burmese voice playing: make sure the original isn't left muted
+        // (AI Dub mutes it) when the first own sound is added.
+        const voiceOn = isAiDubOn(next) && Boolean(next.dub?.voice);
+        return !voiceOn &&
+          (base.custom.audios ?? []).length === 0 &&
+          next.audio.originalVolume === 0
+          ? { ...next, audio: { ...next.audio, originalVolume: 1 } }
+          : next;
+      });
+      if (newId) setSelectedLayerId(newId);
+    } catch (err) {
+      Alert.alert(
+        "Could not add the sound",
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      setAudioBusy(false);
+    }
+  };
+  const handleChangeAudio = (
+    audioId: string,
+    patch: Partial<AudioLayer>,
+    final: boolean,
+  ) => {
+    if (final) editNow((base) => updateAudio(base, audioId, patch));
+  };
+  const handleDeleteAudio = (audioId: string) => {
+    const old = latestEditRef.current?.custom.audios?.find(
+      (a) => a.id === audioId,
+    );
+    editNow((base) => deleteAudio(base, audioId));
+    setSelectedLayerId((current) => (current === audioId ? null : current));
+    if (old) deleteLayerFile(old.uri);
+  };
+
+  // ---- Video on video (picture-in-picture).
+  const [videoBusy, setVideoBusy] = useState(false);
+  const handleAddVideo = async () => {
+    if (!project) return;
+    setVideoBusy(true);
+    try {
+      const file = await pickLayerVideo(project.id);
+      if (!file) return;
+      let newId: string | null = null;
+      editNow((base) => {
+        const result = addVideo(base, playheadRef.current, file);
+        newId = result.id;
+        return result.config;
+      });
+      if (newId) setSelectedLayerId(newId);
+    } catch (err) {
+      Alert.alert(
+        "Could not add the video",
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      setVideoBusy(false);
+    }
+  };
+  const handleChangeVideo = (
+    videoId: string,
+    patch: Partial<VideoLayer>,
+    final = true,
+  ) => {
+    if (final) editNow((base) => updateVideo(base, videoId, patch));
+  };
+  const handleDeleteVideo = (videoId: string) => {
+    const old = latestEditRef.current?.custom.videos?.find(
+      (v) => v.id === videoId,
+    );
+    editNow((base) => deleteVideo(base, videoId));
+    setSelectedLayerId((current) => (current === videoId ? null : current));
+    if (old) deleteLayerFile(old.uri);
+  };
+
+  // LAYERS timeline: move/resize a bar of any kind.
+  const handleLayerTimes = (layerId: string, start: number, end: number) =>
+    editNow((base) =>
+      layerId.startsWith("text-")
+        ? updateText(base, layerId, { start, end })
+        : layerId.startsWith("image-")
+          ? updateImage(base, layerId, { start, end })
+          : layerId.startsWith("audio-")
+            ? updateAudio(base, layerId, { start, end })
+            : layerId.startsWith("video-")
+              ? updateVideo(base, layerId, { start, end })
+              : updateBlur(base, layerId, { start, end }),
+    );
   // ---- AI Dub step 1: listen & translate with the user's Gemini key.
   const [geminiKey, setGeminiKey] = useState<string | null | undefined>(
     undefined,
@@ -291,6 +520,11 @@ export default function EditorScreen() {
   const dubHandleRef = useRef<TranscribeHandle | null>(null);
   useEffect(() => () => dubHandleRef.current?.cancel(), []);
   const dub = editConfig?.dub ?? null;
+  // AI Dub switch: off = no Burmese subtitles or voice (kept for later).
+  const dubOn = editConfig ? isAiDubOn(editConfig) : true;
+  const liveDub = dubOn ? dub : null;
+  const setDubOn = (on: boolean) =>
+    editNow((base) => ({ ...base, aiDubEnabled: on }));
   useEffect(() => {
     dubSegmentsRef.current = dub?.segments ?? [];
   }, [dub]);
@@ -343,8 +577,17 @@ export default function EditorScreen() {
         saveAppSetting(key, "done").catch(() => {});
         // 1. Default Edit (transitions + zoom-in freezes), like Apply Default.
         editNow((base) => (base.defaultEdit ? base : applyDefaultEdit(base)));
-        // 2. AI Dub: translate, then the default Burmese voice (needs the key).
-        if (geminiKey && !editConfig?.dub) handleStartDub({ thenVoice: true });
+        // 2. AI Dub: translate, then the default Burmese voice (needs the
+        //    key). Switched off for new videos (⚙): start with AI Dub off.
+        getAppSetting(AUTO_DUB_NEW_SETTING)
+          .then((auto) => {
+            if (auto === "off") {
+              editNow((base) => ({ ...base, aiDubEnabled: false }));
+            } else if (geminiKey && !editConfig?.dub) {
+              handleStartDub({ thenVoice: true });
+            }
+          })
+          .catch(() => {});
       })
       .catch(() => {});
     // Runs once the project, video length and key are known.
@@ -578,6 +821,7 @@ export default function EditorScreen() {
         size: next.size,
         color: next.color,
         box: next.box,
+        font: next.font,
       },
     }));
   const [wraps, setWraps] = useState<Record<string, string[]>>({});
@@ -598,7 +842,7 @@ export default function EditorScreen() {
   const subtitleMakerRef = useRef<SubtitleImageMakerHandle>(null);
   const burnIn = editConfig?.subtitles.burnIn !== false;
   const prepareSubtitles =
-    burnIn && dub && dub.segments.length > 0
+    burnIn && liveDub && liveDub.segments.length > 0
       ? async () => {
           const maker = subtitleMakerRef.current;
           if (!maker)
@@ -630,6 +874,68 @@ export default function EditorScreen() {
   const changeBlurIntensity = (blurId: string, intensity: number) =>
     editNow((base) => updateBlur(base, blurId, { intensity }));
   const blurs = editConfig?.custom.blurs ?? [];
+  const texts = editConfig?.custom.texts ?? [];
+  const images = editConfig?.custom.images ?? [];
+  const audios = editConfig?.custom.audios ?? [];
+  const videos = editConfig?.custom.videos ?? [];
+  const layerBars: TimelineBar[] = [
+    ...blurs.map((b) => ({
+      id: b.id,
+      label: `▦ ${blurName(b)}`,
+      color: blurColor(b),
+      start: b.start,
+      end: b.end,
+    })),
+    ...videos.map((v) => ({
+      id: v.id,
+      label: `🎞 ${v.name || videoName(v)}`,
+      color: LAYER_COLORS.video,
+      start: v.start,
+      end: v.end,
+    })),
+    ...images.map((i) => ({
+      id: i.id,
+      label: `🖼 ${imageName(i)}`,
+      color: LAYER_COLORS.image,
+      start: i.start,
+      end: i.end,
+    })),
+    ...audios.map((a) => ({
+      id: a.id,
+      label: `🎵 ${a.name || audioName(a)}`,
+      color: LAYER_COLORS.audio,
+      start: a.start,
+      end: a.end,
+    })),
+    ...texts.map((t) => ({
+      id: t.id,
+      label: `T ${t.text.split("\n")[0] || textName(t)}`,
+      color: LAYER_COLORS.text,
+      start: t.start,
+      end: t.end,
+    })),
+  ];
+  // Text layers drawn as pictures for the export (same look as the preview).
+  const layerMakerRef = useRef<LayerImageMakerHandle>(null);
+  // Images first (below), then texts (on top).
+  const prepareLayers =
+    texts.length + images.length > 0
+      ? async (): Promise<LayerImageInput[]> => {
+          const imageLayers: LayerImageInput[] = images.map((i) => ({
+            start: i.start,
+            end: i.end,
+            x: i.x,
+            y: i.y,
+            width: i.width,
+            opacity: i.opacity,
+            uri: i.uri,
+          }));
+          if (texts.length === 0) return imageLayers;
+          const maker = layerMakerRef.current;
+          if (!maker) throw new Error("The text drawing board is not ready.");
+          return [...imageLayers, ...(await maker.makeTexts(texts))];
+        }
+      : undefined;
 
   const window = useWindowDimensions();
   const isLandscape = window.width > window.height;
@@ -712,7 +1018,15 @@ export default function EditorScreen() {
       editConfig
         ? {
             ...editConfig,
-            custom: { ...editConfig.custom, blurs: [] },
+            // Blur and text are drawn live on top (no preview render).
+            custom: {
+              ...editConfig.custom,
+              blurs: [],
+              texts: [],
+              images: [],
+              audios: [],
+              videos: [],
+            },
             // The voice is played live too; it never needs a preview render.
             dub: null,
           }
@@ -853,14 +1167,16 @@ export default function EditorScreen() {
                 onPlayheadChange={handlePlayheadChange}
                 seekRequest={seekRequest}
                 dubAudio={
-                  voiceTrack
+                  voiceTrack && dubOn
                     ? {
                         trackUri: voiceTrack.trackUri,
                         originalVolume,
                         voiceVolume,
                         slowParts: voiceTrack.slowParts,
                       }
-                    : null
+                    : audios.length > 0
+                      ? { trackUri: null, originalVolume, voiceVolume }
+                      : null
                 }
                 videoHeight={
                   isLandscape ? Math.round(window.height * 0.42) : undefined
@@ -880,15 +1196,55 @@ export default function EditorScreen() {
                       rect={rect}
                       isPlaying={isPlaying}
                       blurTarget={blurTarget}
-                      selectedId={selectedBlurId}
-                      onSelect={setSelectedBlurId}
+                      selectedId={selectedLayerId}
+                      onSelect={setSelectedLayerId}
                       onCommit={(blurId, box) =>
                         editNow((base) => updateBlur(base, blurId, box))
                       }
                       onDelete={handleDeleteBlur}
                       onDraggingChange={handleDraggingChange}
                     />
-                    {dub && dub.segments.length > 0 && (
+                    <AudioLayersPlayback
+                      audios={audios}
+                      currentTime={currentTime}
+                      isPlaying={isPlaying}
+                    />
+                    <VideoLayerOverlay
+                      videos={videos}
+                      currentTime={currentTime}
+                      rect={rect}
+                      isPlaying={isPlaying}
+                      selectedId={selectedLayerId}
+                      onSelect={setSelectedLayerId}
+                      onCommit={(videoId, box) =>
+                        handleChangeVideo(videoId, box)
+                      }
+                      onDelete={handleDeleteVideo}
+                      onDraggingChange={handleDraggingChange}
+                    />
+                    <ImageOverlay
+                      images={images}
+                      currentTime={currentTime}
+                      rect={rect}
+                      isPlaying={isPlaying}
+                      selectedId={selectedLayerId}
+                      onSelect={setSelectedLayerId}
+                      onCommit={handleChangeImage}
+                      onDelete={handleDeleteImage}
+                      onDraggingChange={handleDraggingChange}
+                    />
+                    <TextOverlay
+                      texts={texts}
+                      currentTime={currentTime}
+                      rect={rect}
+                      isPlaying={isPlaying}
+                      selectedId={selectedLayerId}
+                      onSelect={setSelectedLayerId}
+                      onCommit={handleChangeText}
+                      onDelete={handleDeleteText}
+                      onDraggingChange={handleDraggingChange}
+                    />
+                    {liveDub && liveDub.segments.length > 0 && (
                       <SubtitleOverlay
                         cues={subtitleCues}
                         look={look}
@@ -909,20 +1265,13 @@ export default function EditorScreen() {
                   </>
                 )}
                 aboveTimeline={({ currentTime, duration }) => (
-                  <BlurPanel
-                    part="timeline"
-                    blurs={blurs}
+                  <LayersTimeline
+                    bars={layerBars}
                     duration={duration}
                     currentTime={currentTime}
-                    selectedId={selectedBlurId}
-                    onAdd={handleAddBlur}
-                    onSelect={setSelectedBlurId}
-                    onChangeTimes={(blurId, start, end) =>
-                      editNow((base) =>
-                        updateBlur(base, blurId, { start, end }),
-                      )
-                    }
-                    onChangeIntensity={changeBlurIntensity}
+                    selectedId={selectedLayerId}
+                    onSelect={setSelectedLayerId}
+                    onChangeTimes={handleLayerTimes}
                     onDraggingChange={handleDraggingChange}
                   />
                 )}
@@ -972,6 +1321,7 @@ export default function EditorScreen() {
                   onExportStart={() => previewHandleRef.current?.cancel()}
                   onExportEnd={() => setPreviewRun((n) => n + 1)}
                   prepareSubtitles={prepareSubtitles}
+                  prepareLayers={prepareLayers}
                 />
               )}
 
@@ -1001,16 +1351,70 @@ export default function EditorScreen() {
                 blurs={blurs}
                 duration={videoDuration}
                 currentTime={0}
-                selectedId={selectedBlurId}
+                selectedId={selectedLayerId}
                 disabled={!videoDuration}
                 onAdd={handleAddBlur}
-                onSelect={setSelectedBlurId}
+                onSelect={setSelectedLayerId}
                 onChangeTimes={() => {}}
                 onChangeIntensity={changeBlurIntensity}
               />
 
+              <TextPanel
+                texts={texts}
+                selectedId={selectedLayerId}
+                disabled={!videoDuration}
+                onAdd={handleAddText}
+                onChange={handleChangeText}
+                onDelete={handleDeleteText}
+                onDone={() => setSelectedLayerId(null)}
+              />
+
+              <ImagePanel
+                images={images}
+                selectedId={selectedLayerId}
+                disabled={!videoDuration}
+                busy={imageBusy}
+                onAdd={() => void handleAddImage()}
+                onReplace={(imageId) => void handleReplaceImage(imageId)}
+                onChange={handleChangeImage}
+                onDelete={handleDeleteImage}
+                onDone={() => setSelectedLayerId(null)}
+              />
+
+              <AudioPanel
+                audios={audios}
+                selectedId={selectedLayerId}
+                disabled={!videoDuration}
+                busy={audioBusy}
+                canPickFile={canPickAudioFile}
+                originalVolume={originalVolume}
+                onAddFromVideo={() => void addAudioFrom(pickAudioFromVideo)}
+                onAddFile={() => void addAudioFrom(pickAudioFile)}
+                onChange={handleChangeAudio}
+                onOriginalVolume={(value, final) =>
+                  handleVolume("original", value, final)
+                }
+                onDelete={handleDeleteAudio}
+                onDone={() => setSelectedLayerId(null)}
+                onDraggingChange={handleDraggingChange}
+              />
+
+              <VideoLayerPanel
+                videos={videos}
+                selectedId={selectedLayerId}
+                disabled={!videoDuration}
+                busy={videoBusy}
+                onAdd={() => void handleAddVideo()}
+                onChange={handleChangeVideo}
+                onDelete={handleDeleteVideo}
+                onDone={() => setSelectedLayerId(null)}
+                onDraggingChange={handleDraggingChange}
+              />
+
               <DubPanel
                 dub={dub}
+                enabled={dubOn}
+                onEnabledChange={setDubOn}
                 apiKey={geminiKey}
                 stage={dubStage}
                 error={dubError}
@@ -1071,9 +1475,10 @@ export default function EditorScreen() {
         </ScrollView>
       ) : null}
       <SubtitleImageMaker ref={subtitleMakerRef} />
-      {dub && (
+      <LayerImageMaker ref={layerMakerRef} />
+      {liveDub && (
         <SubtitleSplitMeasurer
-          segments={dub.segments}
+          segments={liveDub.segments}
           look={look}
           measured={wraps}
           onMeasured={handleMeasured}

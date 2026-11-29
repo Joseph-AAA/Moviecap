@@ -1,6 +1,10 @@
 import { Directory, File } from "expo-file-system";
 import * as ImageManipulator from "expo-image-manipulator";
 import { createVideoPlayer, type VideoPlayer } from "expo-video";
+import { Platform } from "react-native";
+
+/** Never wait longer than this: a missing thumbnail must not block saving. */
+const READY_TIMEOUT_MS = 15000;
 
 function waitForVideoReady(player: VideoPlayer): Promise<void> {
   if (player.status === "readyToPlay") {
@@ -8,13 +12,19 @@ function waitForVideoReady(player: VideoPlayer): Promise<void> {
   }
 
   return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      subscription.remove();
+      reject(new Error("The video took too long to load for a thumbnail."));
+    }, READY_TIMEOUT_MS);
     const subscription = player.addListener(
       "statusChange",
       ({ status, error }) => {
         if (status === "readyToPlay") {
+          clearTimeout(timer);
           subscription.remove();
           resolve();
         } else if (status === "error") {
+          clearTimeout(timer);
           subscription.remove();
           reject(error ?? new Error("Video failed to load."));
         }
@@ -36,9 +46,14 @@ export async function createProjectThumbnail(
       throw new Error("Original video file does not exist.");
     }
 
-    const contentUri = videoFile.contentUri;
+    // Android plays it through a content:// address; iOS has none (it was
+    // empty there, so the player never loaded and saving hung).
+    const source =
+      Platform.OS === "android" && videoFile.contentUri
+        ? videoFile.contentUri
+        : videoFile.uri;
 
-    player = createVideoPlayer(contentUri);
+    player = createVideoPlayer(source);
 
     await waitForVideoReady(player);
 

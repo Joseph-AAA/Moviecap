@@ -29,6 +29,9 @@ const STAGE_TEXT: Record<TranscribeStage, string> = {
 
 interface DubPanelProps {
   dub: DubTrack | null;
+  /** AI Dub switch (off: no Burmese subtitles or voice; all kept). */
+  enabled: boolean;
+  onEnabledChange: (on: boolean) => void;
   /** null = still loading the saved key. */
   apiKey: string | null | undefined;
   stage: TranscribeStage | null;
@@ -89,6 +92,17 @@ function SubtitleStyleRow({
     <View style={styles.styleBlock}>
       <Text style={styles.styleTitle}>Subtitle style</Text>
       <View style={styles.styleRow}>
+        {chip(look.font === "system", "Phone font", () =>
+          onChange({ ...look, font: "system" }),
+        )}
+        {chip(look.font === "noto", "Noto မြန်မာ", () =>
+          onChange({ ...look, font: "noto" }),
+        )}
+        {chip(look.font === "padauk", "Padauk ပိတောက်", () =>
+          onChange({ ...look, font: "padauk" }),
+        )}
+      </View>
+      <View style={styles.styleRow}>
         {(["S", "M", "L"] as const).map((size) =>
           chip(
             look.size === size,
@@ -147,6 +161,8 @@ export default function DubPanel({
   look,
   onLookChange,
   children,
+  enabled,
+  onEnabledChange,
 }: DubPanelProps) {
   const [keyOpen, setKeyOpen] = useState(false);
   const [showDeleted, setShowDeleted] = useState(false);
@@ -185,163 +201,186 @@ export default function DubPanel({
     <View style={styles.card}>
       <View style={styles.header}>
         <Text style={styles.title}>AI DUB · BURMESE</Text>
-        <View style={styles.badge}>
-          <Text style={styles.badgeText}>
-            {dub ? `${dub.segments.length} LINES` : "OFF"}
-          </Text>
+        <View style={styles.switchRow}>
+          {enabled && dub ? (
+            <Text style={styles.badgeText}>{dub.segments.length} LINES</Text>
+          ) : null}
+          <Switch
+            value={enabled}
+            onValueChange={onEnabledChange}
+            accessibilityLabel="AI Dub on or off"
+          />
         </View>
       </View>
 
-      <Text style={styles.hint}>
-        Step 1: Gemini listens to the video and writes each line in Burmese.
-      </Text>
-
-      {busy ? (
-        <View style={styles.busyRow}>
-          <ActivityIndicator color={C.primaryLight} />
-          <Text style={styles.busyText}>{STAGE_TEXT[stage]}</Text>
-          <Pressable onPress={onCancel} hitSlop={8}>
-            <Text style={styles.link}>Cancel</Text>
-          </Pressable>
-        </View>
+      {!enabled ? (
+        <Text style={styles.hint}>
+          AI Dub is off: no Burmese subtitles or voice in the preview or the
+          export, and the original sound plays at full volume. Use your own text
+          and audio instead.
+          {dub
+            ? " Your Burmese lines and voice are kept: switch it on to bring them back."
+            : ""}
+        </Text>
       ) : (
-        <Pressable
-          onPress={start}
-          disabled={disabled || apiKey === undefined}
-          style={[
-            styles.mainButton,
-            (disabled || apiKey === undefined) && { opacity: 0.5 },
-          ]}
-        >
-          <Text style={styles.mainButtonText}>
-            {!hasKey
-              ? "🔑 Add your free Gemini key"
-              : dub
-                ? "🎙 Listen & translate again"
-                : "🎙 Listen & translate"}
-          </Text>
-        </Pressable>
-      )}
-
-      {error && !busy && <Text style={styles.error}>{error}</Text>}
-
-      {dub && !busy && (
         <>
-          <Text style={styles.meta}>
-            Heard: {dub.sourceLanguage} · {dub.segments.length} lines · tap a
-            line to watch it
+          <Text style={styles.hint}>
+            Step 1: Gemini listens to the video and writes each line in Burmese.
           </Text>
-          {dub.segments.length === 0 ? (
-            <Text style={styles.hint}>No speech was found in this video.</Text>
-          ) : (
-            <ScrollView style={styles.list} nestedScrollEnabled>
-              {dub.segments.map((s) => {
-                const isNow = currentTime >= s.start && currentTime < s.end;
-                return (
-                  <Pressable
-                    key={s.id}
-                    onPress={() => onSeek(s.start)}
-                    style={[styles.line, isNow && styles.lineNow]}
-                  >
-                    <View style={styles.lineHeader}>
-                      <Text style={styles.lineTime}>
-                        {SPEAKER_LABELS[s.speaker ?? "man"].icon}
-                        {"  "}
-                        {formatTime(s.start)} – {formatTime(s.end)}
-                        {editedIds.has(s.id)
-                          ? "  ·  ✎ edited, voice not updated"
-                          : ""}
-                      </Text>
-                      <Pressable
-                        onPress={() => onEditLine(s.id)}
-                        hitSlop={8}
-                        style={styles.editButton}
-                        accessibilityLabel="Edit this line"
-                      >
-                        <Text style={styles.editText}>✎ Edit</Text>
-                      </Pressable>
-                    </View>
-                    <Text style={styles.lineText}>{s.text}</Text>
-                    {s.original ? (
-                      <Text style={styles.lineOriginal}>{s.original}</Text>
-                    ) : null}
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          )}
-          {undoLineId && deleted.some((s) => s.id === undoLineId) && (
-            <View style={styles.undoBar}>
-              <Text style={styles.undoText}>🗑 Line deleted</Text>
-              <Pressable onPress={() => onRestoreLine(undoLineId)} hitSlop={8}>
-                <Text style={styles.undoLink}>Undo</Text>
-              </Pressable>
-            </View>
-          )}
-          {deleted.length > 0 && (
-            <View style={styles.deletedBox}>
-              <Pressable
-                onPress={() => setShowDeleted((v) => !v)}
-                hitSlop={6}
-                style={styles.deletedHeader}
-              >
-                <Text style={styles.deletedTitle}>
-                  🗑 Deleted lines ({deleted.length})
-                </Text>
-                <Text style={styles.deletedTitle}>
-                  {showDeleted ? "▲" : "▼"}
-                </Text>
-              </Pressable>
-              {showDeleted &&
-                [...deleted].reverse().map((s) => (
-                  <View key={s.id} style={styles.deletedLine}>
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text style={styles.lineTime}>
-                        {formatTime(s.start)} – {formatTime(s.end)}
-                      </Text>
-                      <Text style={styles.deletedText} numberOfLines={2}>
-                        {s.text}
-                      </Text>
-                    </View>
-                    <Pressable
-                      onPress={() => onRestoreLine(s.id)}
-                      hitSlop={8}
-                      style={styles.restoreButton}
-                      accessibilityLabel="Restore this line"
-                    >
-                      <Text style={styles.restoreText}>↺ Restore</Text>
-                    </Pressable>
-                  </View>
-                ))}
-              {showDeleted && (
-                <Text style={styles.hint}>
-                  A restored line keeps its words, times and voice. Then tap
-                  “Apply changes” (no Gemini credit for its voice).
-                </Text>
-              )}
-            </View>
-          )}
-          {dub.segments.length > 0 && (
-            <View style={styles.burnRow}>
-              <Text style={styles.burnText}>
-                Burmese subtitles in exported video
-              </Text>
-              <Switch value={burnIn} onValueChange={onBurnInChange} />
-            </View>
-          )}
-          {dub.segments.length > 0 && (
-            <SubtitleStyleRow look={look} onChange={onLookChange} />
-          )}
-          {dub.segments.length > 0 && children}
-        </>
-      )}
 
-      {hasKey && (
-        <Pressable onPress={() => setKeyOpen(true)} hitSlop={6}>
-          <Text style={styles.keyLink}>
-            🔑 Gemini key: ••••{apiKey!.slice(-4)} · change
-          </Text>
-        </Pressable>
+          {busy ? (
+            <View style={styles.busyRow}>
+              <ActivityIndicator color={C.primaryLight} />
+              <Text style={styles.busyText}>{STAGE_TEXT[stage]}</Text>
+              <Pressable onPress={onCancel} hitSlop={8}>
+                <Text style={styles.link}>Cancel</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <Pressable
+              onPress={start}
+              disabled={disabled || apiKey === undefined}
+              style={[
+                styles.mainButton,
+                (disabled || apiKey === undefined) && { opacity: 0.5 },
+              ]}
+            >
+              <Text style={styles.mainButtonText}>
+                {!hasKey
+                  ? "🔑 Add your free Gemini key"
+                  : dub
+                    ? "🎙 Listen & translate again"
+                    : "🎙 Listen & translate"}
+              </Text>
+            </Pressable>
+          )}
+
+          {error && !busy && <Text style={styles.error}>{error}</Text>}
+
+          {dub && !busy && (
+            <>
+              <Text style={styles.meta}>
+                Heard: {dub.sourceLanguage} · {dub.segments.length} lines · tap
+                a line to watch it
+              </Text>
+              {dub.segments.length === 0 ? (
+                <Text style={styles.hint}>
+                  No speech was found in this video.
+                </Text>
+              ) : (
+                <ScrollView style={styles.list} nestedScrollEnabled>
+                  {dub.segments.map((s) => {
+                    const isNow = currentTime >= s.start && currentTime < s.end;
+                    return (
+                      <Pressable
+                        key={s.id}
+                        onPress={() => onSeek(s.start)}
+                        style={[styles.line, isNow && styles.lineNow]}
+                      >
+                        <View style={styles.lineHeader}>
+                          <Text style={styles.lineTime}>
+                            {SPEAKER_LABELS[s.speaker ?? "man"].icon}
+                            {"  "}
+                            {formatTime(s.start)} – {formatTime(s.end)}
+                            {editedIds.has(s.id)
+                              ? "  ·  ✎ edited, voice not updated"
+                              : ""}
+                          </Text>
+                          <Pressable
+                            onPress={() => onEditLine(s.id)}
+                            hitSlop={8}
+                            style={styles.editButton}
+                            accessibilityLabel="Edit this line"
+                          >
+                            <Text style={styles.editText}>✎ Edit</Text>
+                          </Pressable>
+                        </View>
+                        <Text style={styles.lineText}>{s.text}</Text>
+                        {s.original ? (
+                          <Text style={styles.lineOriginal}>{s.original}</Text>
+                        ) : null}
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              )}
+              {undoLineId && deleted.some((s) => s.id === undoLineId) && (
+                <View style={styles.undoBar}>
+                  <Text style={styles.undoText}>🗑 Line deleted</Text>
+                  <Pressable
+                    onPress={() => onRestoreLine(undoLineId)}
+                    hitSlop={8}
+                  >
+                    <Text style={styles.undoLink}>Undo</Text>
+                  </Pressable>
+                </View>
+              )}
+              {deleted.length > 0 && (
+                <View style={styles.deletedBox}>
+                  <Pressable
+                    onPress={() => setShowDeleted((v) => !v)}
+                    hitSlop={6}
+                    style={styles.deletedHeader}
+                  >
+                    <Text style={styles.deletedTitle}>
+                      🗑 Deleted lines ({deleted.length})
+                    </Text>
+                    <Text style={styles.deletedTitle}>
+                      {showDeleted ? "▲" : "▼"}
+                    </Text>
+                  </Pressable>
+                  {showDeleted &&
+                    [...deleted].reverse().map((s) => (
+                      <View key={s.id} style={styles.deletedLine}>
+                        <View style={{ flex: 1, gap: 2 }}>
+                          <Text style={styles.lineTime}>
+                            {formatTime(s.start)} – {formatTime(s.end)}
+                          </Text>
+                          <Text style={styles.deletedText} numberOfLines={2}>
+                            {s.text}
+                          </Text>
+                        </View>
+                        <Pressable
+                          onPress={() => onRestoreLine(s.id)}
+                          hitSlop={8}
+                          style={styles.restoreButton}
+                          accessibilityLabel="Restore this line"
+                        >
+                          <Text style={styles.restoreText}>↺ Restore</Text>
+                        </Pressable>
+                      </View>
+                    ))}
+                  {showDeleted && (
+                    <Text style={styles.hint}>
+                      A restored line keeps its words, times and voice. Then tap
+                      “Apply changes” (no Gemini credit for its voice).
+                    </Text>
+                  )}
+                </View>
+              )}
+              {dub.segments.length > 0 && (
+                <View style={styles.burnRow}>
+                  <Text style={styles.burnText}>
+                    Burmese subtitles in exported video
+                  </Text>
+                  <Switch value={burnIn} onValueChange={onBurnInChange} />
+                </View>
+              )}
+              {dub.segments.length > 0 && (
+                <SubtitleStyleRow look={look} onChange={onLookChange} />
+              )}
+              {dub.segments.length > 0 && children}
+            </>
+          )}
+
+          {hasKey && (
+            <Pressable onPress={() => setKeyOpen(true)} hitSlop={6}>
+              <Text style={styles.keyLink}>
+                🔑 Gemini key: ••••{apiKey!.slice(-4)} · change
+              </Text>
+            </Pressable>
+          )}
+        </>
       )}
 
       <KeyModal
@@ -472,6 +511,7 @@ const styles = StyleSheet.create({
     backgroundColor: C.elevated,
   },
   badgeText: { color: C.secondaryText, fontSize: 11, fontWeight: "700" },
+  switchRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   hint: { color: C.secondaryText, fontSize: 12 },
   meta: { color: C.secondaryText, fontSize: 12 },
   mainButton: {

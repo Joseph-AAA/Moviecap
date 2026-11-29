@@ -1,6 +1,7 @@
 import { Directory, File, Paths } from "expo-file-system";
 
 import MoviecapFfmpeg, {
+  keepExportAlive,
   isRenderingAvailable,
 } from "../../../modules/moviecap-ffmpeg";
 import { addProjectExport, getProjectExports } from "@/services/database";
@@ -13,7 +14,11 @@ import {
   type SourceInfo,
   type VideoEncoder,
 } from "@/services/render/renderPieces";
-import { buildTimeline, cropTimeline } from "@/services/timeline/editTimeline";
+import {
+  activeDub,
+  buildTimeline,
+  cropTimeline,
+} from "@/services/timeline/editTimeline";
 import { partsInRange, sourceToOutput } from "@/services/timeline/stretch";
 import { createProjectDirectory } from "@/services/videoStorage";
 import type { EditConfig } from "@/types/edit";
@@ -99,9 +104,21 @@ export interface SubtitleImageInput {
   uri: string;
 }
 
+/** A text/image layer picture with SOURCE times (see LayerImageMaker). */
+export interface LayerImageInput extends SubtitleImageInput {
+  x: number;
+  y: number;
+  width: number;
+  opacity?: number;
+  /** Made only for this export (deleted after it); images are NOT. */
+  temporary?: boolean;
+}
+
 interface RenderJob {
   /** Burmese subtitles to burn in (drawn on top of everything). */
   subtitles?: SubtitleImageInput[];
+  /** Text / image layers (above the blur, below the subtitles). */
+  layers?: LayerImageInput[];
   config: EditConfig;
   range: { start: number; end: number };
   output: File;
@@ -248,9 +265,9 @@ function startRender(job: RenderJob): RenderHandle {
       runFrames = totalFrames;
       // Slowed parts (from the Burmese voice) inside this range: the output
       // is longer; subtitles and the voice follow the OUTPUT timeline.
-      const slowParts = config.dub?.voice
-        ? (config.dub.voice.slowParts ?? [])
-        : [];
+      // AI Dub switched off: no voice, no slowed parts.
+      const dubVoice = activeDub(config)?.voice ?? null;
+      const slowParts = dubVoice ? (dubVoice.slowParts ?? []) : [];
       const toOutput = (t: number) => sourceToOutput(t, slowParts);
       const outputStart = toOutput(range.start);
       const rangeSlowParts = partsInRange(
@@ -272,9 +289,9 @@ function startRender(job: RenderJob): RenderHandle {
           source,
           encoder: finalEncoder,
           blurs: config.custom.blurs,
-          dub: config.dub?.voice
+          dub: dubVoice
             ? {
-                path: toFsPath(config.dub.voice.trackUri),
+                path: toFsPath(dubVoice.trackUri),
                 originalVolume: config.audio.originalVolume,
                 voiceVolume: config.audio.dubVolume,
               }
@@ -282,6 +299,53 @@ function startRender(job: RenderJob): RenderHandle {
           subtitleBottomY: config.subtitles.bottomY,
           slowParts: rangeSlowParts,
           voiceStart: outputStart,
+          // Your own audio inside the exported range (cut to fit it).
+          audios: (config.custom.audios ?? [])
+            .filter((a) => a.end > range.start && a.start < range.end)
+            .map((a) => {
+              const from = Math.max(a.start, range.start);
+              const to = Math.min(a.end, range.end);
+              return {
+                path: toFsPath(a.uri),
+                offset: a.offset + (from - a.start),
+                length: to - from,
+                at: toOutput(from) - outputStart,
+                volume: a.volume,
+              };
+            }),
+          originalVolume: config.audio.originalVolume,
+          // Videos on top inside the exported range (cut to fit it).
+          videos: (config.custom.videos ?? [])
+            .filter((v) => v.end > range.start && v.start < range.end)
+            .map((v) => {
+              const from = Math.max(v.start, range.start);
+              const to = Math.min(v.end, range.end);
+              return {
+                path: toFsPath(v.uri),
+                offset: v.offset + (from - v.start),
+                length: to - from,
+                at: toOutput(from) - outputStart,
+                x: v.x,
+                y: v.y,
+                width: v.width,
+                volume: v.volume,
+                hasAudio: v.hasAudio,
+              };
+            }),
+          layers: (job.layers ?? [])
+            .filter((l) => l.end > range.start && l.start < range.end)
+            .map((l) => ({
+              path: toFsPath(l.uri),
+              x: l.x,
+              y: l.y,
+              width: l.width,
+              opacity: l.opacity,
+              start: Math.max(
+                0,
+                toOutput(Math.max(l.start, range.start)) - outputStart,
+              ),
+              end: toOutput(Math.min(range.end, l.end)) - outputStart,
+            })),
           subtitles: (job.subtitles ?? [])
             .filter((s) => s.end > range.start && s.start < range.end)
             .map((s) => ({
@@ -354,15 +418,17 @@ export function renderProjectEdit(
     end: config.sourceDuration,
   },
   subtitles?: SubtitleImageInput[],
+  layers?: LayerImageInput[],
 ): RenderHandle {
   const output = new File(
     createProjectDirectory(projectId),
     `edit-${Date.now()}.mp4`,
   );
-  return startRender({
+  const handle = startRender({
     config,
     range,
     subtitles,
+    layers,
     output,
     onProgress,
     beforeStart: () => cleanUpRenderLeftovers(projectId),
@@ -374,6 +440,13 @@ export function renderProjectEdit(
         `Edited · ${new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" })}`,
       ),
   });
+  // Keep going when the app is left or the screen turns off (new app builds).
+  keepExportAlive(true);
+  handle.done.then(
+    () => keepExportAlive(false),
+    () => keepExportAlive(false),
+  );
+  return handle;
 }
 
 const EDITED_PREVIEW_MAX_WIDTH = 480;

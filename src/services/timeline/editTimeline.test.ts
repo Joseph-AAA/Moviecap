@@ -6,6 +6,10 @@ import { describe, it } from "node:test";
 import type { EditConfig, MyDefaultPreset, TransitionEffect } from "../../types/edit.ts";
 import {
   ALL_TRANSITION_KINDS,
+  activeDub,
+  hasBurnInSubtitles,
+  hasEditEffects,
+  isAiDubOn,
   DEFAULT_RULES,
   applyDefaultEdit,
   applyMyDefault,
@@ -437,5 +441,33 @@ describe("cropTimeline (export the trim selection with effects)", () => {
     const cropped = cropTimeline(full, 0, 60);
     assert.equal(cropped.items.length, full.items.length);
     assert.equal(cropped.cuts.length, full.cuts.length);
+  });
+});
+
+describe("AI Dub switch", () => {
+  it("off: the Burmese lines and voice are kept but not used", () => {
+    const dub = {
+      sourceLanguage: "Chinese",
+      model: "m",
+      generatedAt: "x",
+      segments: [{ id: "a", start: 1, end: 2, original: "", text: "က" }],
+      voice: {
+        name: "Auto",
+        trackUri: "file:///v.m4a",
+        lineCount: 1,
+        generatedAt: "x",
+      },
+    };
+    const on: EditConfig = { ...config(10), dub };
+    assert.equal(isAiDubOn(on), true, "missing = on");
+    assert.equal(activeDub(on), dub);
+    assert.equal(hasBurnInSubtitles(on), true);
+    assert.equal(hasEditEffects(on), true);
+
+    const off: EditConfig = { ...on, aiDubEnabled: false };
+    assert.equal(activeDub(off), null);
+    assert.equal(hasBurnInSubtitles(off), false);
+    assert.equal(hasEditEffects(off), false);
+    assert.equal(off.dub, dub, "kept for switching back on");
   });
 });

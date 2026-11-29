@@ -40,7 +40,7 @@ export async function createVideoProject(
 
     // The photo picker's own copy is no longer needed (the project has
     // its copy): don't keep every imported movie twice.
-    if (/\/cache\/ImagePicker\//.test(video.uri)) {
+    if (/\/caches?\/ImagePicker\//i.test(video.uri)) {
       try {
         const pickerCopy = new File(video.uri);
         if (pickerCopy.exists) pickerCopy.delete();

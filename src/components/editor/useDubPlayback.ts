@@ -31,6 +31,8 @@ export function useDubPlayback(
      * there, and the voice track — made for the longer timeline — follows.
      */
     slowParts?: SlowPart[];
+    /** Your own audio is mixed in: the original volume applies even without a voice. */
+    mixing?: boolean;
   },
 ) {
   const { trackUri, isPlaying, currentTime, originalVolume, voiceVolume } =
@@ -45,8 +47,9 @@ export function useDubPlayback(
 
   // Volumes (the original track is the video player's own sound).
   useEffect(() => {
-    player.volume = trackUri ? Math.max(0, Math.min(1, originalVolume)) : 1;
-  }, [player, trackUri, originalVolume]);
+    player.volume =
+      trackUri || options.mixing ? Math.max(0, Math.min(1, originalVolume)) : 1;
+  }, [player, trackUri, originalVolume, options.mixing]);
   useEffect(() => {
     voice.volume = Math.max(0, Math.min(1, voiceVolume));
   }, [voice, voiceVolume]);

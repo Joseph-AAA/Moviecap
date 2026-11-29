@@ -33,6 +33,36 @@ class MoviecapFfmpegModule : Module() {
     Events(PROGRESS_EVENT)
 
     /**
+     * Export started / ended: keep the app running in the background with a
+     * notification (see ExportKeepAliveService). Failures are ignored: the
+     * export itself never depends on it.
+     */
+    Function("startKeepAlive") { title: String ->
+      val context = appContext.reactContext ?: return@Function false
+      try {
+        val intent = android.content.Intent(context, ExportKeepAliveService::class.java)
+          .putExtra(ExportKeepAliveService.EXTRA_TITLE, title)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+          context.startForegroundService(intent)
+        } else {
+          context.startService(intent)
+        }
+        true
+      } catch (e: Throwable) {
+        false
+      }
+    }
+
+    Function("stopKeepAlive") {
+      val context = appContext.reactContext ?: return@Function false
+      try {
+        context.stopService(android.content.Intent(context, ExportKeepAliveService::class.java))
+      } catch (e: Throwable) {
+        false
+      }
+    }
+
+    /**
      * Read the facts the renderer needs. Width/height are the DISPLAY size
      * (already swapped for 90/270° rotation), because FFmpeg auto-rotates
      * frames when decoding.
