@@ -124,3 +124,46 @@ describe("long subtitles are split into parts", () => {
     assert.equal(visibleLength("a b"), 2);
   });
 });
+
+describe("Auto voice: each line by its speaker", () => {
+  it("picks Charon / Aoede / Leda, and a fixed voice for every line", async () => {
+    const { voiceForLine } = await import("./geminiTts.ts");
+    assert.equal(voiceForLine("Auto", { speaker: "man" }), "Charon");
+    assert.equal(voiceForLine("Auto", { speaker: "woman" }), "Aoede");
+    assert.equal(voiceForLine("Auto", { speaker: "child" }), "Leda");
+    assert.equal(voiceForLine("Auto", {}), "Charon");
+    assert.equal(voiceForLine("Kore", { speaker: "child" }), "Kore");
+    // Picked in Edit: that voice even when one voice is used for all.
+    assert.equal(
+      voiceForLine("Charon", { speaker: "woman", speakerFixed: true }),
+      "Aoede",
+    );
+  });
+
+  it("only lines whose voice changes are spoken again", () => {
+    // Made with Charon for every line (older pieces don't record a voice).
+    const withSpeakers = [
+      { ...lines[0], speaker: "man" as const },
+      { ...lines[1], speaker: "woman" as const },
+      lines[2],
+    ];
+    const toAuto = voiceChanges(withSpeakers, voiced, {
+      setting: "Auto",
+      madeWith: "Charon",
+    });
+    assert.deepEqual(toAuto.respeak, ["b"]);
+    // Speaker changed later in Auto: just that line.
+    const autoLines = Object.fromEntries(
+      Object.entries(voiced).map(([id, l]) => [
+        id,
+        { ...l, voice: id === "b" ? "Aoede" : "Charon" },
+      ]),
+    );
+    const edited = updateSegment(withSpeakers, "a", { speaker: "child" }, 20);
+    assert.deepEqual(
+      voiceChanges(edited, autoLines, { setting: "Auto", madeWith: "Auto" })
+        .respeak,
+      ["a"],
+    );
+  });
+});

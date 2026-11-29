@@ -49,11 +49,7 @@ export interface TransitionEffect {
 }
 
 export type ZoomDirection =
-  | "center"
-  | "top-left"
-  | "top-right"
-  | "bottom-left"
-  | "bottom-right";
+  "center" | "top-left" | "top-right" | "bottom-left" | "bottom-right";
 
 /**
  * Replace the video from `sourceTime` to `sourceTime + duration` with the
@@ -106,6 +102,9 @@ export interface DefaultEdit {
   freezes: FreezeEffect[];
 }
 
+/** Who speaks a line (picks the voice in "Auto" voice mode). */
+export type Speaker = "man" | "woman" | "child";
+
 /** One spoken line: the original words and the Burmese to show and speak. */
 export interface DubSegment {
   id: string;
@@ -116,6 +115,13 @@ export interface DubSegment {
   original: string;
   /** Burmese (Myanmar Unicode); the user can edit it. */
   text: string;
+  /** Who speaks it (from Gemini; the user can change it). Missing = man. */
+  speaker?: Speaker;
+  /**
+   * The user picked Male / Female / Kids for this line in Edit: it gets that
+   * voice (Charon / Aoede / Leda) even when one voice is chosen for all.
+   */
+  speakerFixed?: boolean;
 }
 
 /** The AI's listening + translation result for the whole source video. */
@@ -144,6 +150,12 @@ export interface DubVoice {
    * re-spoken alone. Missing on voices made before line editing existed.
    */
   lines?: Record<string, DubVoiceLine>;
+  /**
+   * Parts of the video played slower so long Burmese lines fit at normal
+   * voice speed (source times). The voice track follows the resulting,
+   * longer output timeline. Missing/empty = no slowed parts.
+   */
+  slowParts?: { start: number; end: number; speed: number }[];
 }
 
 /** One line's voice piece and what it was made from. */
@@ -152,6 +164,8 @@ export interface DubVoiceLine {
   uri: string;
   /** The Burmese text it speaks. */
   text: string;
+  /** Gemini voice that spoke it (missing on older voices = the DubVoice name). */
+  voice?: string;
   /** The line's times when the voice track was last built. */
   start: number;
   end: number;
@@ -176,6 +190,10 @@ export interface SubtitleSettings {
    * height (default 0.95). Set by dragging a subtitle on the preview.
    */
   bottomY?: number;
+  /** Subtitle look (missing = Medium, white, with box). */
+  size?: "S" | "M" | "L";
+  color?: "white" | "yellow";
+  box?: boolean;
 }
 
 export interface EditConfig {

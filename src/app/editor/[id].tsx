@@ -11,6 +11,10 @@ import SubtitleOverlay from "@/components/editor/SubtitleOverlay";
 import SubtitleSplitMeasurer, {
   splitKey,
 } from "@/components/editor/SubtitleSplitMeasurer";
+import {
+  subtitleLook,
+  type SubtitleLook,
+} from "@/components/editor/subtitleText";
 import { groupIntoParts, timeParts } from "@/services/dub/subtitleStyle";
 import {
   removeSegment,
@@ -26,6 +30,7 @@ import {
   DEFAULT_ORIGINAL_VOLUME,
   DEFAULT_VOICE,
   DEFAULT_VOICE_VOLUME,
+  voiceForLine,
 } from "@/services/dub/geminiTts";
 import ExportCard from "@/components/editor/ExportCard";
 import EditedPreviewBar, {
@@ -66,6 +71,7 @@ import type {
   DubVoice,
   EditConfig,
   MyDefaultPreset,
+  Speaker,
 } from "@/types/edit";
 import type { ProjectExport, VideoProject } from "@/types/project";
 import { clipDisplayName, formatClipDuration } from "@/utils/exportFormat";
@@ -443,7 +449,7 @@ export default function EditorScreen() {
       dub.segments[0];
     return tryVoice(
       line.text,
-      voiceName,
+      voiceForLine(voiceName, line),
       geminiKey,
       new AbortController().signal,
     );
@@ -499,7 +505,10 @@ export default function EditorScreen() {
   }, [dub?.voice, videoDuration]);
   const changes =
     dub && voiceTrack?.lines
-      ? voiceChanges(dub.segments, voiceTrack.lines)
+      ? voiceChanges(dub.segments, voiceTrack.lines, {
+          setting: voiceTrack.name,
+          madeWith: voiceTrack.name,
+        })
       : null;
   const editedIds = new Set(
     changes ? [...changes.respeak, ...changes.moved] : [],
@@ -514,6 +523,8 @@ export default function EditorScreen() {
     text: string;
     start: number;
     end: number;
+    speaker?: Speaker;
+    speakerFixed?: boolean;
   }) => {
     const id = editingLineId;
     setEditingLineId(null);
@@ -560,6 +571,20 @@ export default function EditorScreen() {
   // with the line's time shared by how much text each part has. The voice
   // is not affected. Wrap points come from laying the text out at the
   // export's normal size (SubtitleSplitMeasurer).
+  const look = useMemo(
+    () => subtitleLook(editConfig?.subtitles),
+    [editConfig?.subtitles],
+  );
+  const handleLookChange = (next: SubtitleLook) =>
+    editNow((base) => ({
+      ...base,
+      subtitles: {
+        ...base.subtitles,
+        size: next.size,
+        color: next.color,
+        box: next.box,
+      },
+    }));
   const [wraps, setWraps] = useState<Record<string, string[]>>({});
   const handleMeasured = useCallback((key: string, lines: string[]) => {
     setWraps((w) => (w[key] ? w : { ...w, [key]: lines }));
@@ -567,11 +592,11 @@ export default function EditorScreen() {
   const subtitleCues = useMemo(
     () =>
       (dub?.segments ?? []).flatMap((s) => {
-        const lines = wraps[splitKey(s)];
+        const lines = wraps[splitKey(s, look)];
         const parts = lines ? groupIntoParts(lines) : [s.text];
         return timeParts(parts.length ? parts : [s.text], s.start, s.end);
       }),
-    [dub?.segments, wraps],
+    [dub?.segments, wraps, look],
   );
 
   // Burmese subtitles burned into the export: drawn as images on Export.
@@ -583,7 +608,7 @@ export default function EditorScreen() {
           const maker = subtitleMakerRef.current;
           if (!maker)
             throw new Error("The subtitle drawing board is not ready.");
-          return maker.make(subtitleCues);
+          return maker.make(subtitleCues, look);
         }
       : undefined;
   const setBurnIn = (value: boolean) =>
@@ -637,9 +662,10 @@ export default function EditorScreen() {
     setSplit(value);
     if (final) saveAppSetting("landscapeSplit", String(value)).catch(() => {});
   };
-  // Zoomed-in video: the page holds still so drags move the video.
-  const [videoZoomed, setVideoZoomed] = useState(false);
-  const canScroll = isScrollEnabled && !videoZoomed;
+  // Zoomed-in video: the page holds still only while a finger drags the
+  // picture (VideoPreview reports it like other drags); touches anywhere
+  // else still scroll the page, so the tools under the video stay reachable.
+  const canScroll = isScrollEnabled;
 
   const handleApplyDefault = (regenerate: boolean) =>
     void updateEdit((base) => applyDefaultEdit(base, { regenerate }));
@@ -837,7 +863,6 @@ export default function EditorScreen() {
                 onDraggingChange={handleDraggingChange}
                 onDurationLoaded={setVideoDuration}
                 onPlayheadChange={handlePlayheadChange}
-                onZoomChange={setVideoZoomed}
                 seekRequest={seekRequest}
                 dubAudio={
                   voiceTrack && !clip
@@ -845,6 +870,7 @@ export default function EditorScreen() {
                         trackUri: voiceTrack.trackUri,
                         originalVolume,
                         voiceVolume,
+                        slowParts: voiceTrack.slowParts,
                       }
                     : null
                 }
@@ -875,6 +901,7 @@ export default function EditorScreen() {
                           {dub && dub.segments.length > 0 && (
                             <SubtitleOverlay
                               cues={subtitleCues}
+                              look={look}
                               currentTime={currentTime}
                               rect={rect}
                               visible={showSubtitles}
@@ -1017,6 +1044,8 @@ export default function EditorScreen() {
                   editedIds={editedIds}
                   burnIn={burnIn}
                   onBurnInChange={setBurnIn}
+                  look={look}
+                  onLookChange={handleLookChange}
                 >
                   <DubVoiceSection
                     voice={voiceTrack}
@@ -1025,7 +1054,9 @@ export default function EditorScreen() {
                     disabled={!videoDuration || !geminiKey || dubStage !== null}
                     originalVolume={originalVolume}
                     voiceVolume={voiceVolume}
-                    onMake={(name) => handleMakeVoice(name)}
+                    onMake={(name) =>
+                      handleMakeVoice(name, undefined, { existing: voiceTrack })
+                    }
                     pending={pendingVoice}
                     onApplyChanges={handleApplyChanges}
                     onCancel={handleCancelVoice}
@@ -1038,6 +1069,12 @@ export default function EditorScreen() {
               {!clip && (
                 <DubLineEditor
                   line={editingLine}
+                  currentVoice={
+                    editingLine && voiceTrack
+                      ? (voiceTrack.lines?.[editingLine.id]?.voice ??
+                        voiceForLine(voiceTrack.name, editingLine))
+                      : null
+                  }
                   onClose={() => setEditingLineId(null)}
                   onSave={handleSaveLine}
                   onDelete={handleDeleteLine}
@@ -1061,6 +1098,7 @@ export default function EditorScreen() {
       {!clip && dub && (
         <SubtitleSplitMeasurer
           segments={dub.segments}
+          look={look}
           measured={wraps}
           onMeasured={handleMeasured}
         />

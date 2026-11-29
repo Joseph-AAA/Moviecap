@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ComponentRef, type RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentRef,
+  type RefObject,
+} from "react";
 import { PanResponder, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { liveBlur, liveBlurSettings } from "@/components/editor/liveBlur";
@@ -31,9 +37,10 @@ interface BlurOverlayProps {
 
 /**
  * Blur drawn LIVE on the video picture (no rendering needed). Blurs active
- * at the playhead are just blurred, with no border. Only the blur picked on
- * the blur timeline shows its border, name and handles, and only while
- * paused: pressing play hides them. Tap empty space to deselect.
+ * at the playhead are just blurred, with no border. Tap a blur (while
+ * paused) — or pick it on the blur timeline — to show its border, handles
+ * and a big × to delete it; pressing play hides them. Tap empty space to
+ * deselect.
  */
 export default function BlurOverlay({
   blurs,
@@ -81,6 +88,7 @@ export default function BlurOverlay({
           rect={rect}
           isSelected={blur.id === selectedId}
           isEditing={blur.id === selectedId && !isPlaying}
+          canSelect={!isPlaying}
           isActive={active.includes(blur)}
           blurTarget={blurTarget}
           onSelect={onSelect}
@@ -98,6 +106,7 @@ function BlurBox({
   rect,
   isSelected,
   isEditing,
+  canSelect,
   isActive,
   blurTarget,
   onSelect,
@@ -109,6 +118,8 @@ function BlurBox({
   rect: VideoContentRect;
   isSelected: boolean;
   isEditing: boolean;
+  /** Paused: tapping the blur selects it. */
+  canSelect: boolean;
   isActive: boolean;
   blurTarget: RefObject<ComponentRef<typeof View> | null> | null;
   onSelect: (id: string | null) => void;
@@ -197,106 +208,136 @@ function BlurBox({
 
   const live = liveBlurSettings(blur.intensity);
 
+  // The label, × and handles are drawn OUTSIDE the box, as siblings on the
+  // picture (not children of the box): Android only delivers touches inside
+  // a view's own bounds, so controls hanging outside the box were hard to tap.
   return (
-    <View
-      style={[styles.box, { left, top, width, height }]}
-      pointerEvents="box-none"
-    >
-      {/* The blur itself (only while this blur is on at the playhead). */}
-      {isActive && (
-        <View
-          style={[StyleSheet.absoluteFill, styles.fillClip]}
-          pointerEvents="none"
-        >
-          {liveBlur && blurTarget ? (
-            <liveBlur.BlurView
-              blurTarget={blurTarget}
-              blurMethod="dimezisBlurViewSdk31Plus"
-              intensity={live.intensity}
-              blurReductionFactor={live.reductionFactor}
-              tint="dark"
-              style={StyleSheet.absoluteFill}
-            />
-          ) : (
-            // Older app build without live blur: a frosted box shows where.
-            <View style={[StyleSheet.absoluteFill, styles.frosted]} />
-          )}
-        </View>
-      )}
-
-      {/* Body: drag to move (only the picked blur, while paused). */}
-      {isEditing && (
-        <View
-          {...responders.move.panHandlers}
-          style={[
-            StyleSheet.absoluteFill,
-            {
-              borderWidth: 2,
-              borderColor: color,
-              borderStyle: isActive ? "solid" : "dashed",
-            },
-          ]}
-        />
-      )}
-
-      {/* Name label with × (delete). */}
-      {isEditing && (
-        <View
-          style={[
-            styles.label,
-            { backgroundColor: color },
-            labelAbove ? { bottom: height + 2 } : { top: 2 },
-          ]}
-        >
-          <Pressable onPress={() => onSelect(blur.id)} hitSlop={6}>
-            <Text style={styles.labelText}>{blurName(blur)}</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => onDelete(blur.id)}
-            hitSlop={8}
-            accessibilityLabel={`Delete ${blurName(blur)}`}
+    <>
+      <View
+        style={[styles.box, { left, top, width, height }]}
+        pointerEvents="box-none"
+      >
+        {/* The blur itself (only while this blur is on at the playhead). */}
+        {isActive && (
+          <View
+            style={[StyleSheet.absoluteFill, styles.fillClip]}
+            pointerEvents="none"
           >
-            <Text style={styles.labelClose}>×</Text>
-          </Pressable>
-        </View>
-      )}
+            {liveBlur && blurTarget ? (
+              <liveBlur.BlurView
+                blurTarget={blurTarget}
+                blurMethod="dimezisBlurViewSdk31Plus"
+                intensity={live.intensity}
+                blurReductionFactor={live.reductionFactor}
+                tint="dark"
+                style={StyleSheet.absoluteFill}
+              />
+            ) : (
+              // Older app build without live blur: a frosted box shows where.
+              <View style={[StyleSheet.absoluteFill, styles.frosted]} />
+            )}
+          </View>
+        )}
 
-      {isEditing && !isActive && (
-        <Text numberOfLines={1} style={styles.inactiveHint}>
-          not at this time
-        </Text>
-      )}
+        {isEditing ? (
+          // Body of the picked blur: drag to move.
+          <View
+            {...responders.move.panHandlers}
+            style={[
+              StyleSheet.absoluteFill,
+              {
+                borderWidth: 2,
+                borderColor: color,
+                borderStyle: isActive ? "solid" : "dashed",
+              },
+            ]}
+          />
+        ) : canSelect && isActive ? (
+          // Tap a blur to pick it (shows border, handles and ×).
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => onSelect(blur.id)}
+            accessibilityLabel={`Select ${blurName(blur)}`}
+          />
+        ) : null}
 
-      {/* Edge handles (picked box only): one direction each. */}
+        {isEditing && !isActive && (
+          <Text numberOfLines={1} style={styles.inactiveHint}>
+            not at this time
+          </Text>
+        )}
+      </View>
+
       {isEditing && (
         <>
+          {/* Name tag above (or inside, near the top edge) the box. */}
+          <View
+            pointerEvents="none"
+            style={[
+              styles.label,
+              {
+                backgroundColor: color,
+                left,
+                top: labelAbove ? top - 24 : top + 4,
+              },
+            ]}
+          >
+            <Text style={styles.labelText}>{blurName(blur)}</Text>
+          </View>
+
+          {/* Edge handles: one direction each. */}
           <View
             {...responders.left.panHandlers}
-            style={[styles.vHandleTouch, { left: -18, top: height / 2 - 22 }]}
+            style={[
+              styles.vHandleTouch,
+              { left: left - 18, top: top + height / 2 - 22 },
+            ]}
           >
             <View style={[styles.vHandle, { backgroundColor: color }]} />
           </View>
           <View
             {...responders.right.panHandlers}
-            style={[styles.vHandleTouch, { right: -18, top: height / 2 - 22 }]}
+            style={[
+              styles.vHandleTouch,
+              { left: left + width - 18, top: top + height / 2 - 22 },
+            ]}
           >
             <View style={[styles.vHandle, { backgroundColor: color }]} />
           </View>
           <View
             {...responders.top.panHandlers}
-            style={[styles.hHandleTouch, { top: -18, left: width / 2 - 22 }]}
+            style={[
+              styles.hHandleTouch,
+              { left: left + width / 2 - 22, top: top - 18 },
+            ]}
           >
             <View style={[styles.hHandle, { backgroundColor: color }]} />
           </View>
           <View
             {...responders.bottom.panHandlers}
-            style={[styles.hHandleTouch, { bottom: -18, left: width / 2 - 22 }]}
+            style={[
+              styles.hHandleTouch,
+              { left: left + width / 2 - 22, top: top + height - 18 },
+            ]}
           >
             <View style={[styles.hHandle, { backgroundColor: color }]} />
           </View>
+
+          {/* Big round × at the top-right corner: one tap deletes. */}
+          <Pressable
+            onPress={() => onDelete(blur.id)}
+            hitSlop={10}
+            style={[
+              styles.closeButton,
+              { left: left + width - 15, top: top - 15 },
+            ]}
+            accessibilityLabel={`Delete ${blurName(blur)}`}
+          >
+            <Text style={styles.closeText}>×</Text>
+          </Pressable>
         </>
       )}
-    </View>
+    </>
   );
 }
 
@@ -306,7 +347,6 @@ const styles = StyleSheet.create({
   frosted: { backgroundColor: "rgba(255,255,255,0.32)" },
   label: {
     position: "absolute",
-    left: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
@@ -315,11 +355,22 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   labelText: { color: "#000", fontSize: 11, fontWeight: "800" },
-  labelClose: {
-    color: "#000",
-    fontSize: 15,
+  closeButton: {
+    position: "absolute",
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#EF4444",
+    borderWidth: 2,
+    borderColor: "#FFFFFF",
+  },
+  closeText: {
+    color: "#FFFFFF",
+    fontSize: 20,
     fontWeight: "900",
-    lineHeight: 16,
+    lineHeight: 22,
   },
   inactiveHint: {
     position: "absolute",

@@ -10,9 +10,11 @@ import { captureRef } from "react-native-view-shot";
 
 import FitSubtitleText from "@/components/editor/FitSubtitleText";
 import {
-  SUBTITLE_REF_FONT,
+  subtitleFontSize,
   SUBTITLE_REF_WIDTH,
   subtitleTextStyle,
+  DEFAULT_SUBTITLE_LOOK,
+  type SubtitleLook,
 } from "@/components/editor/subtitleText";
 import type { SubtitleCue } from "@/services/dub/subtitleStyle";
 
@@ -29,6 +31,7 @@ export interface SubtitleImageMakerHandle {
   /** Draw every line as an image (same look as the preview). */
   make: (
     lines: SubtitleCue[],
+    look: SubtitleLook,
     onProgress?: (done: number, total: number) => void,
   ) => Promise<SubtitleImage[]>;
 }
@@ -39,7 +42,6 @@ export interface SubtitleImageMakerHandle {
  * the picture as in the preview (font = 5.85% of the area width).
  */
 const AREA_WIDTH = SUBTITLE_REF_WIDTH;
-const FONT_SIZE = SUBTITLE_REF_FONT;
 
 const nextFrame = () =>
   new Promise<void>((resolve) =>
@@ -58,6 +60,7 @@ export default function SubtitleImageMaker({
 }) {
   const viewRef = useRef<ComponentRef<typeof View>>(null);
   const [text, setText] = useState("");
+  const [look, setLook] = useState<SubtitleLook>(DEFAULT_SUBTITLE_LOOK);
   const drawnRef = useRef<(() => void) | null>(null);
 
   // Resolve the waiting capture once the new text is fitted and drawn.
@@ -70,7 +73,8 @@ export default function SubtitleImageMaker({
   };
 
   useImperativeHandle(ref, () => ({
-    make: async (lines, onProgress) => {
+    make: async (lines, chosenLook, onProgress) => {
+      setLook(chosenLook);
       const images: SubtitleImage[] = [];
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -102,8 +106,8 @@ export default function SubtitleImageMaker({
           <FitSubtitleText
             key={text}
             text={text}
-            baseSize={FONT_SIZE}
-            style={subtitleTextStyle}
+            baseSize={subtitleFontSize(look)}
+            style={subtitleTextStyle(look)}
             onFitted={handleFitted}
           />
         ) : null}

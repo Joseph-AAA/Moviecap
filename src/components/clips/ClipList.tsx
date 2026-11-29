@@ -165,12 +165,11 @@ export default function ClipList({
           return (
             <View key={clip.id}>
               <Pressable
-                // Card opens the clip in the editor; the thumbnail plays it.
+                // The card plays the exported video. Changes are made on the
+                // original project ("Edit project"): an export already has
+                // its blur, subtitles and voice burned in.
                 onPress={() => {
-                  router.push({
-                    pathname: "/editor/[id]",
-                    params: { id: clip.projectId, clipId: clip.id },
-                  });
+                  setPlaying(clip);
                 }}
                 disabled={isDeleting}
                 style={{
@@ -261,9 +260,37 @@ export default function ClipList({
                     </Text>
                   ) : null}
 
-                  <Text style={{ color: C.primaryLight, fontSize: 12 }}>
-                    Tap to edit · ▶ to play
-                  </Text>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 14,
+                    }}
+                  >
+                    <Text style={{ color: C.secondaryText, fontSize: 12 }}>
+                      Tap to play
+                    </Text>
+                    <Pressable
+                      onPress={() =>
+                        router.push({
+                          pathname: "/editor/[id]",
+                          params: { id: clip.projectId },
+                        })
+                      }
+                      hitSlop={8}
+                      accessibilityLabel="Edit the original project"
+                    >
+                      <Text
+                        style={{
+                          color: C.primaryLight,
+                          fontSize: 13,
+                          fontWeight: "700",
+                        }}
+                      >
+                        ✎ Edit project
+                      </Text>
+                    </Pressable>
+                  </View>
                 </View>
 
                 {allowManage &&

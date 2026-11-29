@@ -7,6 +7,7 @@
  * Interactions shape is the fallback.
  */
 
+import type { Speaker } from "../../types/edit.ts";
 import { classifyGeminiError, GEMINI_ENDPOINT, GeminiError } from "./gemini.ts";
 
 export const TTS_MODELS = [
@@ -25,7 +26,42 @@ export const DUB_VOICES = [
   { name: "Puck", label: "Puck", gender: "male" },
   { name: "Orus", label: "Orus", gender: "male" },
 ] as const;
-export const DEFAULT_VOICE = "Charon";
+/** Voice mode: each line gets the voice for its speaker (man/woman/child). */
+export const AUTO_VOICE = "Auto";
+/** Auto voices. Gemini has no child voice: Leda is the youngest-sounding. */
+export const SPEAKER_VOICES: Record<Speaker, string> = {
+  man: "Charon",
+  woman: "Aoede",
+  child: "Leda",
+};
+export const SPEAKER_LABELS: Record<Speaker, { icon: string; label: string }> =
+  {
+    man: { icon: "👨", label: "Male" },
+    woman: { icon: "👩", label: "Female" },
+    child: { icon: "🧒", label: "Kids" },
+  };
+export const DEFAULT_VOICE = AUTO_VOICE;
+
+/**
+ * The Gemini voice that speaks a line: by its speaker with "Auto" or when
+ * the user picked Male / Female / Kids for it; otherwise the chosen voice.
+ */
+export function voiceForLine(
+  setting: string,
+  line: { speaker?: Speaker; speakerFixed?: boolean },
+): string {
+  return setting === AUTO_VOICE || line.speakerFixed
+    ? SPEAKER_VOICES[line.speaker ?? "man"]
+    : setting;
+}
+
+/** Which of Male / Female / Kids a voice name is (null: another voice). */
+export function speakerOfVoice(voice: string): Speaker | null {
+  const found = (Object.keys(SPEAKER_VOICES) as Speaker[]).find(
+    (sp) => SPEAKER_VOICES[sp] === voice,
+  );
+  return found ?? null;
+}
 /** Volumes when a voice is first applied: Burmese 40%, original muted. */
 export const DEFAULT_VOICE_VOLUME = 0.4;
 export const DEFAULT_ORIGINAL_VOLUME = 0;

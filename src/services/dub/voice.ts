@@ -3,7 +3,6 @@ import { Directory, File, Paths } from "expo-file-system";
 import MoviecapFfmpeg from "../../../modules/moviecap-ffmpeg";
 import {
   base64ToBytes,
-  fitSpeed,
   parseWav,
   pcmFromBytes,
   placeLines,
@@ -19,10 +18,12 @@ import {
   parseTtsResponse,
   retryDelaySeconds,
   TTS_MODELS,
+  voiceForLine,
   type TtsApi,
 } from "@/services/dub/geminiTts";
 import { createProjectDirectory } from "@/services/videoStorage";
 import { voiceChanges } from "@/services/dub/lines";
+import { planVoice } from "@/services/timeline/stretch";
 import type { DubSegment, DubVoice, DubVoiceLine } from "@/types/edit";
 
 export class VoiceCancelledError extends Error {
@@ -214,10 +215,11 @@ export interface VoiceHandle {
 }
 
 /**
- * AI Dub voice. With no `existing` voice (or a different voice name) every
- * line is spoken. With an existing voice, ONLY lines whose words changed are
- * spoken again; moved lines are just re-placed and the rest are reused, so
- * Gemini is asked only for what changed. Each line's piece is kept in the
+ * AI Dub voice. `voice` is a Gemini voice name or "Auto" (each line by its
+ * speaker: man / woman / child). With no `existing` voice every line is
+ * spoken. With an existing voice, ONLY lines whose words or voice changed
+ * are spoken again; moved lines are just re-placed and the rest are reused,
+ * so Gemini is asked only for what changed. Each line's piece is kept in the
  * project folder; the whole-video track (.m4a) is rebuilt from the pieces.
  */
 export function makeBurmeseVoice(
@@ -240,11 +242,14 @@ export function makeBurmeseVoice(
     if (segments.length === 0)
       throw new Error("There are no Burmese lines to speak.");
 
-    const reuse = existing && existing.name === voice ? existing : null;
+    const reuse = existing ?? null;
     const oldLines = reuse?.lines ?? {};
     const respeak = new Set(
       reuse
-        ? voiceChanges(segments, reuse.lines).respeak
+        ? voiceChanges(segments, reuse.lines, {
+            setting: voice,
+            madeWith: reuse.name,
+          }).respeak
         : segments.map((s) => s.id),
     );
 
@@ -269,9 +274,10 @@ export function makeBurmeseVoice(
         while (next < toSpeak.length) {
           const segment = toSpeak[next++];
           try {
+            const lineVoice = voiceForLine(voice, segment);
             const pcm = await speakLine(
               segment.text,
-              voice,
+              lineVoice,
               apiKey,
               abort.signal,
             );
@@ -280,6 +286,7 @@ export function makeBurmeseVoice(
             pieces[segment.id] = {
               uri: file.uri,
               text: segment.text,
+              voice: lineVoice,
               start: segment.start,
               end: segment.end,
             };
@@ -315,6 +322,7 @@ export function makeBurmeseVoice(
         if (old.uri && new File(old.uri).exists) {
           pieces[segment.id] = {
             ...old,
+            voice: old.voice ?? reuse?.name,
             start: segment.start,
             end: segment.end,
           };
@@ -335,6 +343,7 @@ export function makeBurmeseVoice(
             pieces[segment.id] = {
               uri: file.uri,
               text: segment.text,
+              voice: old.voice ?? reuse.name,
               start: segment.start,
               end: segment.end,
             };
@@ -344,22 +353,39 @@ export function makeBurmeseVoice(
       if (Object.keys(pieces).length === 0)
         throw firstError ?? new Error("No line could be spoken.");
 
-      // 3. Place every piece at its line's time (sped up only if it can't fit).
-      const placed: { start: number; samples: Int16Array }[] = [];
-      for (let i = 0; i < segments.length; i++) {
-        const segment = segments[i];
+      // 3. Place the pieces so voices NEVER overlap: each line starts at its
+      //    time or right after the previous line has finished, whichever is
+      //    later (sped up a little first if it can't fit; catches up in pauses).
+      const ordered: { segment: DubSegment; pcm: Pcm }[] = [];
+      for (const segment of segments) {
         const piece = pieces[segment.id];
         if (!piece) continue;
         const pcm = await readPiece(piece.uri);
-        if (!pcm) continue;
-        const available = (segments[i + 1]?.start ?? duration) - segment.start;
-        const speed = fitSpeed(pcm.samples.length / pcm.sampleRate, available);
-        const ready = await preparePiece(pcm, speed, workDir, `p${i}`);
-        placed.push({ start: segment.start, samples: ready.samples });
+        if (pcm && pcm.samples.length > 0) ordered.push({ segment, pcm });
+      }
+      // Voice at normal speed: where a line is too long, that part of the
+      // VIDEO is slowed instead (never below 60%; voice at most 1.15x).
+      const plan = planVoice(
+        ordered.map(({ segment, pcm }) => ({
+          start: segment.start,
+          seconds: pcm.samples.length / pcm.sampleRate,
+        })),
+        duration,
+      );
+      const placed: { start: number; samples: Int16Array }[] = [];
+      for (let i = 0; i < ordered.length; i++) {
+        const ready = await preparePiece(
+          ordered[i].pcm,
+          plan.placements[i].speed,
+          workDir,
+          `p${i}`,
+        );
+        placed.push({ start: plan.placements[i].at, samples: ready.samples });
       }
 
       // 4. One track for the whole video (.m4a) for playback and export.
-      const track = placeLines(placed, TRACK_RATE, duration);
+      // The track follows the OUTPUT timeline (longer by the slowed parts).
+      const track = placeLines(placed, TRACK_RATE, plan.outputDuration);
       const wav = new File(workDir, "voice.wav");
       await wav.write(wavBytes(track, TRACK_RATE));
       const output = new File(dubDir, `voice-${Date.now()}.m4a`);
@@ -413,6 +439,7 @@ export function makeBurmeseVoice(
         lineCount: placed.length,
         generatedAt: new Date().toISOString(),
         lines: pieces,
+        slowParts: plan.slowParts,
       };
     } finally {
       try {

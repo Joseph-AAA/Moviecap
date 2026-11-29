@@ -9,7 +9,44 @@
  * request comes in variants that transcribe.ts tries in order.
  */
 
-import type { DubSegment } from "../../types/edit.ts";
+import type { DubSegment, Speaker } from "../../types/edit.ts";
+
+/** Gemini's speaker label -> man / woman / child (unknown -> undefined). */
+export function parseSpeaker(value: unknown): Speaker | undefined {
+  if (typeof value !== "string") return undefined;
+  const v = value.trim().toLowerCase();
+  if (/child|kid|boy|girl/.test(v)) return "child";
+  if (/woman|female|lady|^f$/.test(v)) return "woman";
+  if (/^man$|male|^m$|guy/.test(v)) return "man";
+  return undefined;
+}
+
+/**
+ * One person keeps one voice: lines with the same speaker id all get the
+ * type most of that person's lines got (fixes a few lines mislabelled,
+ * e.g. a woman heard as a man once). A tie keeps each line's own label.
+ */
+export function smoothSpeakers<
+  T extends { speakerId?: string; speaker?: Speaker },
+>(lines: T[]): T[] {
+  const votes = new Map<string, Map<Speaker, number>>();
+  for (const l of lines) {
+    if (!l.speakerId || !l.speaker) continue;
+    const count = votes.get(l.speakerId) ?? new Map<Speaker, number>();
+    count.set(l.speaker, (count.get(l.speaker) ?? 0) + 1);
+    votes.set(l.speakerId, count);
+  }
+  const winner = new Map<string, Speaker>();
+  for (const [id, count] of votes) {
+    const sorted = [...count.entries()].sort((a, b) => b[1] - a[1]);
+    if (sorted.length === 1 || sorted[0][1] > sorted[1][1])
+      winner.set(id, sorted[0][0]);
+  }
+  return lines.map((l) => {
+    const w = l.speakerId ? winner.get(l.speakerId) : undefined;
+    return w ? { ...l, speaker: w } : l;
+  });
+}
 
 export const GEMINI_ENDPOINT =
   "https://generativelanguage.googleapis.com/v1beta/models";
@@ -62,8 +99,28 @@ const RESULT_SCHEMA = {
             description:
               "Natural spoken Burmese translation (Myanmar Unicode).",
           },
+          speakerId: {
+            type: "string",
+            description:
+              "Which person speaks: S1, S2, S3... The same person always keeps the same id.",
+          },
+          speaker: {
+            type: "string",
+            enum: ["adult_male", "adult_female", "child"],
+            description:
+              "The speaking voice, judged ONLY by how it sounds (pitch and tone): " +
+              "adult_male (low, deep man's voice), adult_female (higher woman's voice), " +
+              "child (young boy or girl).",
+          },
         },
-        required: ["start", "end", "original", "burmese"],
+        required: [
+          "start",
+          "end",
+          "original",
+          "burmese",
+          "speakerId",
+          "speaker",
+        ],
       },
     },
   },
@@ -81,10 +138,17 @@ export const TRANSCRIBE_PROMPT = [
   "within its time. Keep each Burmese line short (at most about 40 Myanmar letters, so it",
   "fits two subtitle lines); split longer sentences into separate lines with their own times.",
   "Keep names of people and places. Do not translate music or noises.",
+  "For every line also say WHO speaks it. First tell the different people apart by their",
+  "voices and give each one an id (S1, S2, S3...); the same person always keeps the same id.",
+  'Then say what kind of voice that person has: "adult_female" for any grown woman or',
+  'young woman (a higher, female voice), "adult_male" for any grown man (a lower, male voice),',
+  '"child" only for a voice that sounds like a young child. Judge ONLY by the sound of the',
+  "voice (pitch and tone), never by the words, the story or who is talked about.",
+  "Listen carefully: do not label a woman's voice as male. A narrator is judged by their voice too.",
   "Lines must be in time order and must not overlap.",
   "If nobody speaks, return an empty segments list.",
   "Answer only with JSON in this shape:",
-  '{"language": "English", "segments": [{"start": 0.0, "end": 2.5, "original": "...", "burmese": "..."}]}',
+  '{"language": "English", "segments": [{"start": 0.0, "end": 2.5, "original": "...", "burmese": "...", "speakerId": "S1", "speaker": "adult_female"}]}',
 ].join(" ");
 
 /** The JSON body for generateContent. */
@@ -299,15 +363,21 @@ export function parseTranscribeResponse(
         end: parseTime(s.end),
         original: typeof s.original === "string" ? s.original.trim() : "",
         burmese: typeof s.burmese === "string" ? s.burmese.trim() : "",
+        speaker: parseSpeaker(s.speaker),
+        speakerId:
+          typeof s.speakerId === "string" && s.speakerId.trim()
+            ? s.speakerId.trim()
+            : undefined,
       };
     })
     .filter((s) => Number.isFinite(s.start) && s.burmese.length > 0)
     .sort((a, b) => a.start - b.start);
+  const voiced = smoothSpeakers(cleaned);
 
   const segments: DubSegment[] = [];
-  cleaned.forEach((s, i) => {
+  voiced.forEach((s, i) => {
     const start = Math.max(0, Math.min(s.start, duration));
-    const next = cleaned[i + 1];
+    const next = voiced[i + 1];
     let end = Number.isFinite(s.end) && s.end > start ? s.end : start + 2;
     if (next) end = Math.min(end, Math.max(start + 0.3, next.start));
     end = Math.min(end, duration);
@@ -318,6 +388,7 @@ export function parseTranscribeResponse(
       end: round(end),
       original: s.original,
       text: s.burmese,
+      ...(s.speaker ? { speaker: s.speaker } : {}),
     });
   });
 

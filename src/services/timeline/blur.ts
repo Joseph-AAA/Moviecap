@@ -171,19 +171,19 @@ function even(value: number): number {
  * box, Gaussian-blur it, overlay it back only during its time range.
  * Returns null when nothing in the range needs blurring.
  *
- * Uses crop / gblur / overlay / split, all in the bundled FFmpeg build.
+ * Uses crop / scale / avgblur / overlay / split, all in the bundled FFmpeg build.
  */
 /**
  * Size (px on a 720-wide picture) that each averaged cell covers.
- * Light 4 px, Medium 6 px, Strong 9 px, Max 13 px. (Max is the earlier
- * "Light": the user found the earlier levels too strong.)
+ * Light 13 px (the earlier "Max"), Medium 33 px (2.5x), Strong 46 px (3.5x),
+ * Max 52 px (4x).
  */
 export function blurCellSize(intensity: number): number {
   const level = clamp(intensity, 1, 10);
-  if (level >= 10) return 13;
-  if (level >= 7) return 9;
-  if (level >= 5) return 6;
-  return 4;
+  if (level >= 10) return 52;
+  if (level >= 7) return 46;
+  if (level >= 5) return 33;
+  return 13;
 }
 
 export function buildBlurFilter(
@@ -209,13 +209,15 @@ export function buildBlurFilter(
     const h = even(b.height * height);
     const x = even(clamp(b.x * width, 0, width - w));
     const y = even(clamp(b.y * height, 0, height - h));
-    // Shrink the area to a few pixels (averaging away all detail), soften,
-    // then stretch it back smoothly. A plain gblur on a thin subtitle band
-    // leaves letters readable; this does not. Max = one smooth smear.
+    // Shrink the area (averaging away detail), soften it, then stretch it
+    // back smoothly. Never fewer than 8 px per side: shrinking a thin band
+    // to 2 rows made it look like two separate layers.
     const cell = Math.max(2, blurCellSize(b.intensity) * sizeScale);
-    const tw = Math.max(2, even(w / cell));
-    const th = Math.max(2, even(h / cell));
-    const soften = tw >= 6 && th >= 6 ? ",gblur=sigma=1" : "";
+    const tw = Math.min(w, Math.max(8, even(w / cell)));
+    const th = Math.min(h, Math.max(8, even(h / cell)));
+    // Soften with avgblur twice (smooth, like a Gaussian). NOT gblur: on a
+    // small picture gblur paints bright GREEN bars along the edge.
+    const soften = ",avgblur=sizeX=1:sizeY=1,avgblur=sizeX=1:sizeY=1";
     const from = round(Math.max(0, b.start - rangeStart), 3);
     const to = round(Math.min(rangeEnd, b.end) - rangeStart, 3);
     const next = i === visible.length - 1 ? output : `bl${i}`;

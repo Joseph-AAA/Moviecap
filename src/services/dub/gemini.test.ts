@@ -183,3 +183,56 @@ describe("Gemini errors", () => {
     );
   });
 });
+
+describe("Gemini speaker (man / woman / child)", () => {
+  it("reads who speaks each line; unknown stays empty", () => {
+    const { segments } = parseTranscribeResponse(
+      answer({
+        language: "Chinese",
+        segments: [
+          { start: 0, end: 2, original: "a", burmese: "က", speaker: "woman" },
+          { start: 2, end: 4, original: "b", burmese: "ခ", speaker: "Child" },
+          { start: 4, end: 6, original: "c", burmese: "ဂ", speaker: "male" },
+          { start: 6, end: 8, original: "d", burmese: "ဃ" },
+        ],
+      }),
+      10,
+    );
+    assert.deepEqual(
+      segments.map((s) => s.speaker),
+      ["woman", "child", "man", undefined],
+    );
+    assert.ok(!("speaker" in segments[3]));
+  });
+});
+
+describe("one person keeps one voice", () => {
+  it("reads adult_male / adult_female and fixes a mislabelled line by majority", () => {
+    const line = (start: number, speakerId: string, speaker: string) => ({
+      start,
+      end: start + 1,
+      original: "x",
+      burmese: "က",
+      speakerId,
+      speaker,
+    });
+    const { segments } = parseTranscribeResponse(
+      answer({
+        language: "Chinese",
+        segments: [
+          line(0, "S1", "adult_female"),
+          line(1, "S2", "adult_male"),
+          line(2, "S1", "adult_male"), // the same woman, heard wrong once
+          line(3, "S1", "adult_female"),
+          line(4, "S3", "child"),
+          line(5, "S2", "adult_male"),
+        ],
+      }),
+      10,
+    );
+    assert.deepEqual(
+      segments.map((s) => s.speaker),
+      ["woman", "man", "woman", "woman", "child", "man"],
+    );
+  });
+});
