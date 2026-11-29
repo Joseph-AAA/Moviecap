@@ -55,6 +55,34 @@ export function removeSegment(
   return segments.filter((s) => s.id !== id);
 }
 
+/** Delete a line but keep it in the track's "deleted" list (restorable). */
+export function deleteLine<
+  T extends { segments: DubSegment[]; deleted?: DubSegment[] },
+>(track: T, id: string): T {
+  const line = track.segments.find((s) => s.id === id);
+  if (!line) return track;
+  return {
+    ...track,
+    segments: removeSegment(track.segments, id),
+    deleted: [...(track.deleted ?? []).filter((s) => s.id !== id), line],
+  };
+}
+
+/** Put a deleted line back (in time order). */
+export function restoreLine<
+  T extends { segments: DubSegment[]; deleted?: DubSegment[] },
+>(track: T, id: string): T {
+  const line = track.deleted?.find((s) => s.id === id);
+  if (!line) return track;
+  return {
+    ...track,
+    segments: [...track.segments.filter((s) => s.id !== id), line].sort(
+      (a, b) => a.start - b.start,
+    ),
+    deleted: (track.deleted ?? []).filter((s) => s.id !== id),
+  };
+}
+
 /** What has to happen to the voice after the lines were edited. */
 export interface VoiceChanges {
   /** New words (or no voice piece yet): need Gemini again. */
@@ -75,11 +103,23 @@ export function voiceChanges(
   segments: DubSegment[],
   lines: Record<string, DubVoiceLine> | undefined,
   voice?: { setting: string; madeWith: string },
+  /** Kept pieces of deleted lines: a restored line reuses its piece. */
+  spare?: Record<string, DubVoiceLine>,
 ): VoiceChanges {
   const respeak: string[] = [];
   const moved: string[] = [];
   for (const s of segments) {
-    const line = lines?.[s.id];
+    const kept = lines?.[s.id];
+    const fromSpare = !kept && spare?.[s.id];
+    const line = kept ?? spare?.[s.id];
+    if (fromSpare && line && line.text === s.text) {
+      const wrong =
+        !!voice &&
+        (line.voice ?? voice.madeWith) !== voiceForLine(voice.setting, s);
+      // Restored with its old voice: only placed again (no Gemini).
+      (wrong ? respeak : moved).push(s.id);
+      continue;
+    }
     const wrongVoice =
       !!voice &&
       !!line &&

@@ -230,6 +230,8 @@ export function makeBurmeseVoice(
   duration: number,
   onProgress: (done: number, total: number) => void,
   existing?: DubVoice | null,
+  /** Deleted lines whose pieces are kept for restoring. */
+  keepSpareIds: string[] = [],
 ): VoiceHandle {
   const abort = new AbortController();
 
@@ -243,13 +245,16 @@ export function makeBurmeseVoice(
       throw new Error("There are no Burmese lines to speak.");
 
     const reuse = existing ?? null;
-    const oldLines = reuse?.lines ?? {};
+    // Pieces of deleted lines count too: a restored line reuses its piece.
+    const oldLines = { ...(reuse?.spare ?? {}), ...(reuse?.lines ?? {}) };
     const respeak = new Set(
       reuse
-        ? voiceChanges(segments, reuse.lines, {
-            setting: voice,
-            madeWith: reuse.name,
-          }).respeak
+        ? voiceChanges(
+            segments,
+            reuse.lines,
+            { setting: voice, madeWith: reuse.name },
+            reuse.spare,
+          ).respeak
         : segments.map((s) => s.id),
     );
 
@@ -406,8 +411,19 @@ export function makeBurmeseVoice(
       if (!output.exists || output.size === 0)
         throw new Error("Could not save the voice track.");
 
+      // Deleted lines keep their pieces (restorable without Gemini).
+      const inTrack = new Set(segments.map((s) => s.id));
+      const spare: Record<string, DubVoiceLine> = {};
+      for (const id of keepSpareIds) {
+        const old = oldLines[id];
+        if (!inTrack.has(id) && old?.uri && new File(old.uri).exists)
+          spare[id] = { ...old, voice: old.voice ?? reuse?.name };
+      }
+
       // Tidy up: older tracks, and pieces no longer used.
-      const keep = new Set(Object.values(pieces).map((p) => p.uri));
+      const keep = new Set(
+        [...Object.values(pieces), ...Object.values(spare)].map((p) => p.uri),
+      );
       for (const item of dubDir.list()) {
         if (
           item instanceof File &&
@@ -440,6 +456,7 @@ export function makeBurmeseVoice(
         generatedAt: new Date().toISOString(),
         lines: pieces,
         slowParts: plan.slowParts,
+        spare,
       };
     } finally {
       try {

@@ -134,6 +134,11 @@ export interface DubTrack {
   generatedAt: string;
   /** The spoken Burmese track (made in step 3), or missing. */
   voice?: DubVoice | null;
+  /**
+   * Lines the user deleted (newest last), kept so they can be restored.
+   * Not shown, spoken or exported.
+   */
+  deleted?: DubSegment[];
 }
 
 /** All Burmese lines spoken and placed at their times, as one audio file. */
@@ -156,6 +161,11 @@ export interface DubVoice {
    * longer output timeline. Missing/empty = no slowed parts.
    */
   slowParts?: { start: number; end: number; speed: number }[];
+  /**
+   * Voice pieces of DELETED lines (not in the track), kept so a restored
+   * line gets its voice back without asking Gemini again.
+   */
+  spare?: Record<string, DubVoiceLine>;
 }
 
 /** One line's voice piece and what it was made from. */

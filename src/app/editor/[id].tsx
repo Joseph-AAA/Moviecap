@@ -17,7 +17,8 @@ import {
 } from "@/components/editor/subtitleText";
 import { groupIntoParts, timeParts } from "@/services/dub/subtitleStyle";
 import {
-  removeSegment,
+  deleteLine,
+  restoreLine,
   updateSegment,
   voiceChanges,
 } from "@/services/dub/lines";
@@ -382,6 +383,8 @@ export default function EditorScreen() {
       videoDuration,
       (done, total) => setVoiceProgress({ done, total }),
       options?.existing ?? null,
+      // Deleted lines keep their voice pieces (restorable without Gemini).
+      lines ? [] : (dub?.deleted ?? []).map((s) => s.id),
     );
     voiceHandleRef.current = handle;
     handle.done
@@ -488,10 +491,12 @@ export default function EditorScreen() {
   }, [dub?.voice, videoDuration]);
   const changes =
     dub && voiceTrack?.lines
-      ? voiceChanges(dub.segments, voiceTrack.lines, {
-          setting: voiceTrack.name,
-          madeWith: voiceTrack.name,
-        })
+      ? voiceChanges(
+          dub.segments,
+          voiceTrack.lines,
+          { setting: voiceTrack.name, madeWith: voiceTrack.name },
+          voiceTrack.spare,
+        )
       : null;
   const editedIds = new Set(
     changes ? [...changes.respeak, ...changes.moved] : [],
@@ -529,20 +534,27 @@ export default function EditorScreen() {
         : base,
     );
   };
+  // Deleted lines go to a "Deleted lines" list and can be restored; right
+  // after a delete, an Undo bar shows for a few seconds.
+  const [undoLineId, setUndoLineId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!undoLineId) return;
+    const timer = setTimeout(() => setUndoLineId(null), 6000);
+    return () => clearTimeout(timer);
+  }, [undoLineId]);
   const handleDeleteLine = () => {
     const id = editingLineId;
     setEditingLineId(null);
     if (!id) return;
     editNow((base) =>
-      base.dub
-        ? {
-            ...base,
-            dub: {
-              ...base.dub,
-              segments: removeSegment(base.dub.segments, id),
-            },
-          }
-        : base,
+      base.dub ? { ...base, dub: deleteLine(base.dub, id) } : base,
+    );
+    setUndoLineId(id);
+  };
+  const handleRestoreLine = (id: string) => {
+    setUndoLineId(null);
+    editNow((base) =>
+      base.dub ? { ...base, dub: restoreLine(base.dub, id) } : base,
     );
   };
   const handleApplyChanges = () => {
@@ -1010,6 +1022,8 @@ export default function EditorScreen() {
                 onSeek={(time) => setSeekRequest({ time, key: Date.now() })}
                 onEditLine={setEditingLineId}
                 editedIds={editedIds}
+                undoLineId={undoLineId}
+                onRestoreLine={handleRestoreLine}
                 burnIn={burnIn}
                 onBurnInChange={setBurnIn}
                 look={look}
