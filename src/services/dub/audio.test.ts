@@ -307,3 +307,44 @@ describe("subtitle position", () => {
     assert.match(graph(5), /y=main_h\*0\.98-overlay_h/);
   });
 });
+
+describe("voice lines never overlap", () => {
+  it("a line that fits plays at its own time, normal speed", async () => {
+    const { scheduleLines } = await import("./audio.ts");
+    const plan = scheduleLines(
+      [
+        { start: 1, seconds: 2 },
+        { start: 5, seconds: 1 },
+      ],
+      10,
+    );
+    assert.deepEqual(
+      plan.map((p) => [p.at, p.speed]),
+      [
+        [1, 1],
+        [5, 1],
+      ],
+    );
+  });
+
+  it("a long line is sped up first, then the next line waits (no overlap)", async () => {
+    const { scheduleLines, LINE_GAP } = await import("./audio.ts");
+    const plan = scheduleLines(
+      [
+        { start: 0, seconds: 6 }, // slot 3 s: even at 1.4x it needs ~4.3 s
+        { start: 3, seconds: 1 },
+        { start: 10, seconds: 1 }, // after a pause: back on time
+      ],
+      20,
+    );
+    assert.equal(plan[0].speed, 1.4);
+    assert.ok(
+      plan[1].at >= plan[0].end + LINE_GAP - 1e-9,
+      "second waits for the first",
+    );
+    assert.ok(plan[1].at > 3);
+    assert.equal(plan[2].at, 10, "catches up in the pause");
+    for (let i = 1; i < plan.length; i++)
+      assert.ok(plan[i].at >= plan[i - 1].end);
+  });
+});

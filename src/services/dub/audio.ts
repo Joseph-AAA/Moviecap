@@ -183,3 +183,38 @@ export function placeLines(
   }
   return out;
 }
+
+/** Breath between two spoken lines (seconds). */
+export const LINE_GAP = 0.15;
+
+/**
+ * When each spoken line starts and how much it is sped up, so voices NEVER
+ * overlap: a line starts at its own time, or right after the previous line
+ * has finished (+ a short breath), whichever is later. A line that is too
+ * long for its slot is first sped up (at most `maxSpeed`); if it still
+ * doesn't fit, the following lines simply wait — and catch up again in the
+ * next pause. Subtitles keep their own times.
+ */
+export function scheduleLines(
+  lines: { start: number; seconds: number }[],
+  totalSeconds: number,
+  maxSpeed = 1.4,
+  gap = LINE_GAP,
+): { at: number; speed: number; end: number }[] {
+  const plan: { at: number; speed: number; end: number }[] = [];
+  let free = 0; // when the previous voice has finished (+ gap)
+  lines.forEach((line, i) => {
+    const at = Math.max(line.start, free);
+    const nextStart = lines[i + 1]?.start ?? totalSeconds;
+    const slot = Math.max(0, nextStart - at - gap);
+    const speed = slot > 0 ? fitSpeed(line.seconds, slot, maxSpeed) : maxSpeed;
+    const end = at + line.seconds / speed;
+    plan.push({
+      at: Math.round(at * 1000) / 1000,
+      speed,
+      end: Math.round(end * 1000) / 1000,
+    });
+    free = end + gap;
+  });
+  return plan;
+}

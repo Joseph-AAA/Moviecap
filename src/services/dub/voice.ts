@@ -3,10 +3,10 @@ import { Directory, File, Paths } from "expo-file-system";
 import MoviecapFfmpeg from "../../../modules/moviecap-ffmpeg";
 import {
   base64ToBytes,
-  fitSpeed,
   parseWav,
   pcmFromBytes,
   placeLines,
+  scheduleLines,
   rateFromMime,
   trimSilence,
   wavBytes,
@@ -344,18 +344,32 @@ export function makeBurmeseVoice(
       if (Object.keys(pieces).length === 0)
         throw firstError ?? new Error("No line could be spoken.");
 
-      // 3. Place every piece at its line's time (sped up only if it can't fit).
-      const placed: { start: number; samples: Int16Array }[] = [];
-      for (let i = 0; i < segments.length; i++) {
-        const segment = segments[i];
+      // 3. Place the pieces so voices NEVER overlap: each line starts at its
+      //    time or right after the previous line has finished, whichever is
+      //    later (sped up a little first if it can't fit; catches up in pauses).
+      const ordered: { segment: DubSegment; pcm: Pcm }[] = [];
+      for (const segment of segments) {
         const piece = pieces[segment.id];
         if (!piece) continue;
         const pcm = await readPiece(piece.uri);
-        if (!pcm) continue;
-        const available = (segments[i + 1]?.start ?? duration) - segment.start;
-        const speed = fitSpeed(pcm.samples.length / pcm.sampleRate, available);
-        const ready = await preparePiece(pcm, speed, workDir, `p${i}`);
-        placed.push({ start: segment.start, samples: ready.samples });
+        if (pcm && pcm.samples.length > 0) ordered.push({ segment, pcm });
+      }
+      const plan = scheduleLines(
+        ordered.map(({ segment, pcm }) => ({
+          start: segment.start,
+          seconds: pcm.samples.length / pcm.sampleRate,
+        })),
+        duration,
+      );
+      const placed: { start: number; samples: Int16Array }[] = [];
+      for (let i = 0; i < ordered.length; i++) {
+        const ready = await preparePiece(
+          ordered[i].pcm,
+          plan[i].speed,
+          workDir,
+          `p${i}`,
+        );
+        placed.push({ start: plan[i].at, samples: ready.samples });
       }
 
       // 4. One track for the whole video (.m4a) for playback and export.
