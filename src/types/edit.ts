@@ -303,6 +303,8 @@ export interface SubtitleSettings {
   size?: "S" | "M" | "L";
   color?: "white" | "yellow";
   box?: boolean;
+  /** Subtitle font (missing = the phone's font). */
+  font?: "system" | "noto" | "padauk";
 }
 
 export interface EditConfig {

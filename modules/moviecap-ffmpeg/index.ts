@@ -30,6 +30,9 @@ declare class MoviecapFfmpegModule extends NativeModule<MoviecapFfmpegEvents> {
     args: string[],
   ): Promise<{ sessionId: number; logTail: string }>;
   cancel(sessionId: number | null): void;
+  /** Missing in app builds made before background export existed. */
+  startKeepAlive?(title: string): boolean;
+  stopKeepAlive?(): boolean;
 }
 
 /**
@@ -45,3 +48,16 @@ export function isRenderingAvailable(): boolean {
 }
 
 export default MoviecapFfmpeg;
+
+/**
+ * Keep an export running when the app is left or the screen turns off
+ * (notification while it runs). Does nothing in older app builds.
+ */
+export function keepExportAlive(on: boolean, title = "MovieCap is exporting…") {
+  try {
+    if (on) MoviecapFfmpeg?.startKeepAlive?.(title);
+    else MoviecapFfmpeg?.stopKeepAlive?.();
+  } catch {
+    // never block an export
+  }
+}

@@ -1,5 +1,7 @@
 import type { TextStyle } from "react-native";
 
+import { textFontStyle } from "@/components/editor/layerText";
+
 import type { SubtitleSettings } from "@/types/edit";
 
 /**
@@ -20,9 +22,18 @@ export interface SubtitleLook {
   color: SubtitleColor;
   /** Soft dark box behind the text (off: a stronger outline instead). */
   box: boolean;
+  /** Bundled Burmese font, or the phone's own. */
+  font: SubtitleFont;
 }
 
-export const DEFAULT_SUBTITLE_LOOK: SubtitleLook = { size: "M", color: "white", box: true };
+export type SubtitleFont = "system" | "noto" | "padauk";
+
+export const DEFAULT_SUBTITLE_LOOK: SubtitleLook = {
+  size: "M",
+  color: "white",
+  box: true,
+  font: "system",
+};
 
 const SIZE_SCALE: Record<SubtitleSize, number> = { S: 0.8, M: 1, L: 1.25 };
 const TEXT_COLOR: Record<SubtitleColor, string> = { white: "#FFFFFF", yellow: "#FFD60A" };
@@ -32,11 +43,13 @@ export function subtitleLook(settings: Partial<SubtitleSettings> | undefined): S
     size: settings?.size ?? DEFAULT_SUBTITLE_LOOK.size,
     color: settings?.color ?? DEFAULT_SUBTITLE_LOOK.color,
     box: settings?.box ?? DEFAULT_SUBTITLE_LOOK.box,
+    font: settings?.font ?? DEFAULT_SUBTITLE_LOOK.font,
   };
 }
 
 /** Short key: lines are re-measured (and re-split) when the look changes. */
-export const lookKey = (look: SubtitleLook) => `${look.size}${look.color[0]}${look.box ? 1 : 0}`;
+export const lookKey = (look: SubtitleLook) =>
+  `${look.size}${look.color[0]}${look.box ? 1 : 0}${look.font[0]}`;
 
 /** Font size at the reference (export) layout. */
 export const subtitleFontSize = (look: SubtitleLook) =>
@@ -46,6 +59,8 @@ export function subtitleTextStyle(look: SubtitleLook): TextStyle {
   return {
     color: TEXT_COLOR[look.color],
     fontWeight: "800",
+    // A bundled font: its Bold file (same look on every phone).
+    ...(look.font === "system" ? {} : textFontStyle(look.font, "bold")),
     textAlign: "center",
     paddingHorizontal: 10,
     paddingVertical: 2,

@@ -92,6 +92,17 @@ function SubtitleStyleRow({
     <View style={styles.styleBlock}>
       <Text style={styles.styleTitle}>Subtitle style</Text>
       <View style={styles.styleRow}>
+        {chip(look.font === "system", "Phone font", () =>
+          onChange({ ...look, font: "system" }),
+        )}
+        {chip(look.font === "noto", "Noto မြန်မာ", () =>
+          onChange({ ...look, font: "noto" }),
+        )}
+        {chip(look.font === "padauk", "Padauk ပိတောက်", () =>
+          onChange({ ...look, font: "padauk" }),
+        )}
+      </View>
+      <View style={styles.styleRow}>
         {(["S", "M", "L"] as const).map((size) =>
           chip(
             look.size === size,

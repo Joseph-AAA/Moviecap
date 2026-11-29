@@ -821,6 +821,7 @@ export default function EditorScreen() {
         size: next.size,
         color: next.color,
         box: next.box,
+        font: next.font,
       },
     }));
   const [wraps, setWraps] = useState<Record<string, string[]>>({});

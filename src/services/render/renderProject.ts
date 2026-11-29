@@ -1,6 +1,7 @@
 import { Directory, File, Paths } from "expo-file-system";
 
 import MoviecapFfmpeg, {
+  keepExportAlive,
   isRenderingAvailable,
 } from "../../../modules/moviecap-ffmpeg";
 import { addProjectExport, getProjectExports } from "@/services/database";
@@ -423,7 +424,7 @@ export function renderProjectEdit(
     createProjectDirectory(projectId),
     `edit-${Date.now()}.mp4`,
   );
-  return startRender({
+  const handle = startRender({
     config,
     range,
     subtitles,
@@ -439,6 +440,13 @@ export function renderProjectEdit(
         `Edited · ${new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" })}`,
       ),
   });
+  // Keep going when the app is left or the screen turns off (new app builds).
+  keepExportAlive(true);
+  handle.done.then(
+    () => keepExportAlive(false),
+    () => keepExportAlive(false),
+  );
+  return handle;
 }
 
 const EDITED_PREVIEW_MAX_WIDTH = 480;
