@@ -8,9 +8,11 @@ import {
   DEFAULT_SUBTITLE_Y,
 } from "@/services/dub/subtitleStyle";
 import {
-  SUBTITLE_REF_FONT,
+  DEFAULT_SUBTITLE_LOOK,
+  subtitleFontSize,
   SUBTITLE_REF_WIDTH,
   subtitleTextStyle,
+  type SubtitleLook,
 } from "@/components/editor/subtitleText";
 import type { SubtitleCue } from "@/services/dub/subtitleStyle";
 
@@ -26,6 +28,7 @@ export default function SubtitleOverlay({
   visible,
   onToggle,
   bottomY = DEFAULT_SUBTITLE_Y,
+  look = DEFAULT_SUBTITLE_LOOK,
   onMove,
   onDraggingChange,
 }: {
@@ -37,6 +40,8 @@ export default function SubtitleOverlay({
   onToggle: () => void;
   /** Where the subtitles' bottom edge sits, as a fraction of the picture height. */
   bottomY?: number;
+  /** Size, colour and box chosen for the subtitles. */
+  look?: SubtitleLook;
   /** Save the new position (on release). */
   onMove?: (bottomY: number) => void;
   onDraggingChange?: (dragging: boolean) => void;
@@ -126,8 +131,8 @@ export default function SubtitleOverlay({
               <FitSubtitleText
                 key={line.text}
                 text={line.text}
-                baseSize={SUBTITLE_REF_FONT}
-                style={subtitleTextStyle}
+                baseSize={subtitleFontSize(look)}
+                style={subtitleTextStyle(look)}
               />
             </View>
           </View>

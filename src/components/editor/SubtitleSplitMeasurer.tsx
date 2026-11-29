@@ -1,15 +1,17 @@
 import { StyleSheet, Text, View } from "react-native";
 
 import {
-  SUBTITLE_REF_FONT,
+  lookKey,
   SUBTITLE_REF_WIDTH,
+  subtitleFontSize,
   subtitleTextStyle,
+  type SubtitleLook,
 } from "@/components/editor/subtitleText";
 import type { DubSegment } from "@/types/edit";
 
 /** Key for a measured line: its id and exact text (re-measured when edited). */
-export const splitKey = (s: Pick<DubSegment, "id" | "text">) =>
-  `${s.id}|${s.text}`;
+export const splitKey = (s: Pick<DubSegment, "id" | "text">, look: SubtitleLook) =>
+  `${lookKey(look)}|${s.id}|${s.text}`;
 
 /**
  * Lays out every Burmese line off-screen at the export's normal size and
@@ -18,31 +20,30 @@ export const splitKey = (s: Pick<DubSegment, "id" | "text">) =>
  */
 export default function SubtitleSplitMeasurer({
   segments,
+  look,
   measured,
   onMeasured,
 }: {
   segments: DubSegment[];
+  look: SubtitleLook;
   /** Keys already measured (not laid out again). */
   measured: Record<string, string[]>;
   onMeasured: (key: string, lines: string[]) => void;
 }) {
-  const todo = segments.filter((s) => s.text.trim() && !measured[splitKey(s)]);
+  const todo = segments.filter((s) => s.text.trim() && !measured[splitKey(s, look)]);
   if (todo.length === 0) return null;
   return (
     <View pointerEvents="none" style={styles.offscreen}>
       {todo.map((s) => (
-        <View key={splitKey(s)} style={styles.area}>
+        <View key={splitKey(s, look)} style={styles.area}>
           <Text
             style={[
-              subtitleTextStyle,
-              {
-                fontSize: SUBTITLE_REF_FONT,
-                lineHeight: SUBTITLE_REF_FONT * 1.65,
-              },
+              subtitleTextStyle(look),
+              { fontSize: subtitleFontSize(look), lineHeight: subtitleFontSize(look) * 1.65 },
             ]}
             onTextLayout={(e) =>
               onMeasured(
-                splitKey(s),
+                splitKey(s, look),
                 e.nativeEvent.lines.map((l) => l.text),
               )
             }

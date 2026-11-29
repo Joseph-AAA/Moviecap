@@ -176,6 +176,10 @@ export interface SubtitleSettings {
    * height (default 0.95). Set by dragging a subtitle on the preview.
    */
   bottomY?: number;
+  /** Subtitle look (missing = Medium, white, with box). */
+  size?: "S" | "M" | "L";
+  color?: "white" | "yellow";
+  box?: boolean;
 }
 
 export interface EditConfig {

@@ -14,6 +14,7 @@ import {
 } from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
+import type { SubtitleLook } from "@/components/editor/subtitleText";
 import type { TranscribeStage } from "@/services/dub/transcribe";
 import type { DubTrack } from "@/types/edit";
 
@@ -45,8 +46,45 @@ interface DubPanelProps {
   /** Burn the Burmese subtitles into the exported video. */
   burnIn: boolean;
   onBurnInChange: (value: boolean) => void;
+  /** Subtitle size / colour / box. */
+  look: SubtitleLook;
+  onLookChange: (look: SubtitleLook) => void;
   /** Voice + volume controls, shown once there are lines. */
   children?: ReactNode;
+}
+
+/** Subtitle size, colour and background box (preview + export). */
+function SubtitleStyleRow({
+  look,
+  onChange,
+}: {
+  look: SubtitleLook;
+  onChange: (look: SubtitleLook) => void;
+}) {
+  const chip = (on: boolean, label: string, onPress: () => void, swatch?: string) => (
+    <Pressable key={label} onPress={onPress} style={[styles.styleChip, on && styles.styleChipOn]}>
+      {swatch ? <View style={[styles.swatch, { backgroundColor: swatch }]} /> : null}
+      <Text style={[styles.styleChipText, on && styles.styleChipTextOn]}>{label}</Text>
+    </Pressable>
+  );
+  return (
+    <View style={styles.styleBlock}>
+      <Text style={styles.styleTitle}>Subtitle style</Text>
+      <View style={styles.styleRow}>
+        {(["S", "M", "L"] as const).map((size) =>
+          chip(look.size === size, size === "S" ? "Small" : size === "M" ? "Medium" : "Large", () =>
+            onChange({ ...look, size }),
+          ),
+        )}
+      </View>
+      <View style={styles.styleRow}>
+        {chip(look.color === "white", "White", () => onChange({ ...look, color: "white" }), "#FFFFFF")}
+        {chip(look.color === "yellow", "Yellow", () => onChange({ ...look, color: "yellow" }), "#FFD60A")}
+        {chip(look.box, "Box", () => onChange({ ...look, box: true }))}
+        {chip(!look.box, "No box", () => onChange({ ...look, box: false }))}
+      </View>
+    </View>
+  );
 }
 
 const formatTime = (seconds: number) => {
@@ -74,6 +112,8 @@ export default function DubPanel({
   editedIds,
   burnIn,
   onBurnInChange,
+  look,
+  onLookChange,
   children,
 }: DubPanelProps) {
   const [keyOpen, setKeyOpen] = useState(false);
@@ -201,6 +241,9 @@ export default function DubPanel({
               </Text>
               <Switch value={burnIn} onValueChange={onBurnInChange} />
             </View>
+          )}
+          {dub.segments.length > 0 && (
+            <SubtitleStyleRow look={look} onChange={onLookChange} />
           )}
           {dub.segments.length > 0 && children}
         </>
@@ -371,6 +414,23 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   lineNow: { borderWidth: 1, borderColor: C.primaryLight },
+  styleBlock: { gap: 8 },
+  styleTitle: { color: C.text, fontSize: 13, fontWeight: "600" },
+  styleRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  styleChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  styleChipOn: { borderColor: C.primaryLight, backgroundColor: "rgba(139,92,246,0.18)" },
+  styleChipText: { color: C.secondaryText, fontSize: 13, fontWeight: "600" },
+  styleChipTextOn: { color: C.text },
+  swatch: { width: 12, height: 12, borderRadius: 6, borderWidth: 1, borderColor: "#00000055" },
   burnRow: {
     flexDirection: "row",
     alignItems: "center",
