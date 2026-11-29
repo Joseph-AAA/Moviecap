@@ -38,6 +38,17 @@ export async function createVideoProject(
       projectDirectory,
     );
 
+    // The photo picker's own copy is no longer needed (the project has
+    // its copy): don't keep every imported movie twice.
+    if (/\/cache\/ImagePicker\//.test(video.uri)) {
+      try {
+        const pickerCopy = new File(video.uri);
+        if (pickerCopy.exists) pickerCopy.delete();
+      } catch {
+        // tidied at the next app start instead
+      }
+    }
+
     // 3. Generate and permanently store the thumbnail.
     const thumbnailUri = await createProjectThumbnail(
       originalFile.uri,

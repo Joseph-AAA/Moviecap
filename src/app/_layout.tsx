@@ -1,5 +1,6 @@
 import { AnimatedSplashOverlay } from "@/components/animated-icon";
 import { initializeDatabase } from "@/services/database";
+import { tidyStorage } from "@/services/storage";
 import { DarkTheme, Stack, ThemeProvider } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect } from "react";
@@ -9,9 +10,16 @@ SplashScreen.preventAutoHideAsync();
 
 export default function RootLayout() {
   useEffect(() => {
-    initializeDatabase().catch((error) => {
-      console.error("Database initialization failed:", error);
-    });
+    initializeDatabase()
+      // Nothing is importing or exporting yet: remove temporary files
+      // left from earlier (never project videos, voices or clips).
+      .then(() => tidyStorage())
+      .then((freed) => {
+        if (freed > 0) console.log(`Tidied ${Math.round(freed / 1024)} KB`);
+      })
+      .catch((error) => {
+        console.error("Database initialization failed:", error);
+      });
   }, []);
 
   return (

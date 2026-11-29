@@ -44,6 +44,10 @@ interface DubPanelProps {
   onEditLine: (id: string) => void;
   /** Lines edited since the voice was made (voice not updated yet). */
   editedIds: Set<string>;
+  /** A line just deleted: show "Line deleted · Undo". */
+  undoLineId: string | null;
+  /** Put a deleted line back. */
+  onRestoreLine: (id: string) => void;
   /** Burn the Burmese subtitles into the exported video. */
   burnIn: boolean;
   onBurnInChange: (value: boolean) => void;
@@ -135,6 +139,8 @@ export default function DubPanel({
   onSaveKey,
   onSeek,
   onEditLine,
+  undoLineId,
+  onRestoreLine,
   editedIds,
   burnIn,
   onBurnInChange,
@@ -143,6 +149,8 @@ export default function DubPanel({
   children,
 }: DubPanelProps) {
   const [keyOpen, setKeyOpen] = useState(false);
+  const [showDeleted, setShowDeleted] = useState(false);
+  const deleted = dub?.deleted ?? [];
   const busy = stage !== null;
   const hasKey = Boolean(apiKey);
 
@@ -261,6 +269,57 @@ export default function DubPanel({
                 );
               })}
             </ScrollView>
+          )}
+          {undoLineId && deleted.some((s) => s.id === undoLineId) && (
+            <View style={styles.undoBar}>
+              <Text style={styles.undoText}>🗑 Line deleted</Text>
+              <Pressable onPress={() => onRestoreLine(undoLineId)} hitSlop={8}>
+                <Text style={styles.undoLink}>Undo</Text>
+              </Pressable>
+            </View>
+          )}
+          {deleted.length > 0 && (
+            <View style={styles.deletedBox}>
+              <Pressable
+                onPress={() => setShowDeleted((v) => !v)}
+                hitSlop={6}
+                style={styles.deletedHeader}
+              >
+                <Text style={styles.deletedTitle}>
+                  🗑 Deleted lines ({deleted.length})
+                </Text>
+                <Text style={styles.deletedTitle}>
+                  {showDeleted ? "▲" : "▼"}
+                </Text>
+              </Pressable>
+              {showDeleted &&
+                [...deleted].reverse().map((s) => (
+                  <View key={s.id} style={styles.deletedLine}>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text style={styles.lineTime}>
+                        {formatTime(s.start)} – {formatTime(s.end)}
+                      </Text>
+                      <Text style={styles.deletedText} numberOfLines={2}>
+                        {s.text}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => onRestoreLine(s.id)}
+                      hitSlop={8}
+                      style={styles.restoreButton}
+                      accessibilityLabel="Restore this line"
+                    >
+                      <Text style={styles.restoreText}>↺ Restore</Text>
+                    </Pressable>
+                  </View>
+                ))}
+              {showDeleted && (
+                <Text style={styles.hint}>
+                  A restored line keeps its words, times and voice. Then tap
+                  “Apply changes” (no Gemini credit for its voice).
+                </Text>
+              )}
+            </View>
           )}
           {dub.segments.length > 0 && (
             <View style={styles.burnRow}>
@@ -497,6 +556,36 @@ const styles = StyleSheet.create({
   },
   lineText: { color: C.text, fontSize: 15, lineHeight: 24 },
   lineOriginal: { color: C.secondaryText, fontSize: 12 },
+  undoBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: C.elevated,
+  },
+  undoText: { color: C.text, fontSize: 13, fontWeight: "600" },
+  undoLink: { color: C.primaryLight, fontSize: 14, fontWeight: "800" },
+  deletedBox: {
+    gap: 8,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 10,
+    padding: 10,
+  },
+  deletedHeader: { flexDirection: "row", justifyContent: "space-between" },
+  deletedTitle: { color: C.secondaryText, fontSize: 13, fontWeight: "700" },
+  deletedLine: { flexDirection: "row", alignItems: "center", gap: 10 },
+  deletedText: { color: C.secondaryText, fontSize: 14 },
+  restoreButton: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: C.primary,
+  },
+  restoreText: { color: C.primaryLight, fontSize: 13, fontWeight: "700" },
   keyLink: { color: C.secondaryText, fontSize: 12 },
   backdrop: {
     flex: 1,

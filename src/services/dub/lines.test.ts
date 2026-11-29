@@ -5,9 +5,11 @@ import { describe, it } from "node:test";
 
 import type { DubSegment } from "../../types/edit.ts";
 import {
+  deleteLine,
   hasVoiceChanges,
   lineAt,
   removeSegment,
+  restoreLine,
   updateSegment,
   voiceChanges,
 } from "./lines.ts";
@@ -165,5 +167,32 @@ describe("Auto voice: each line by its speaker", () => {
         .respeak,
       ["a"],
     );
+  });
+});
+
+describe("deleted lines can be restored", () => {
+  it("delete keeps the line in a list; restore puts it back in time order", () => {
+    const track: { segments: DubSegment[]; deleted?: DubSegment[] } = {
+      segments: lines,
+    };
+    const after = deleteLine(track, "b");
+    assert.deepEqual(after.segments.map((s) => s.id), ["a", "c"]);
+    assert.deepEqual(after.deleted?.map((s) => s.id), ["b"]);
+    const back = restoreLine(after, "b");
+    assert.deepEqual(back.segments.map((s) => s.id), ["a", "b", "c"]);
+    assert.deepEqual(back.deleted, []);
+  });
+
+  it("a restored line reuses its kept voice piece (no Gemini)", () => {
+    // Voice was rebuilt after deleting "b": its piece is in `spare`.
+    const { b, ...withoutB } = voiced;
+    const changes = voiceChanges(
+      lines,
+      withoutB,
+      { setting: "Charon", madeWith: "Charon" },
+      { b },
+    );
+    assert.deepEqual(changes.respeak, []);
+    assert.deepEqual(changes.moved, ["b"]);
   });
 });

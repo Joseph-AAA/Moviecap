@@ -50,6 +50,9 @@ export default function ImportVideoScreen() {
         height: video.height,
       });
 
+      // Saved: the picker's temporary copy is gone, so it can't be saved twice.
+      setVideo(null);
+
       // AI Dub runs by itself the first time this video is opened in the editor.
       await saveAppSetting(`autoDub:${project.id}`, "1").catch(() => {});
 

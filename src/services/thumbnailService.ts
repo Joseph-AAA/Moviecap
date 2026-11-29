@@ -72,6 +72,11 @@ export async function createProjectThumbnail(
     const permanentFile = new File(projectDirectory, "thumbnail.jpg");
 
     await temporaryFile.copy(permanentFile);
+    try {
+      temporaryFile.delete();
+    } catch {
+      // only the temporary copy
+    }
 
     if (!permanentFile.exists) {
       throw new Error("Permanent thumbnail file was not created.");
