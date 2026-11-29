@@ -6,6 +6,8 @@ import LayerImageMaker, {
 import LayersTimeline, {
   type TimelineBar,
 } from "@/components/editor/LayersTimeline";
+import ImageOverlay from "@/components/editor/ImageOverlay";
+import ImagePanel from "@/components/editor/ImagePanel";
 import TextOverlay from "@/components/editor/TextOverlay";
 import TextPanel from "@/components/editor/TextPanel";
 import DefaultEditPanel from "@/components/editor/DefaultEditPanel";
@@ -46,6 +48,7 @@ import EditedPreviewBar, {
   type EditedPreviewStatus,
 } from "@/components/editor/EditedPreviewBar";
 import {
+  type LayerImageInput,
   isRenderingAvailable,
   RenderCancelledError,
   renderEditedPreview,
@@ -80,6 +83,7 @@ import type {
   DubSegment,
   DubVoice,
   EditConfig,
+  ImageLayer,
   MyDefaultPreset,
   Speaker,
   TextLayer,
@@ -106,12 +110,17 @@ import {
   updateBlur,
 } from "@/services/timeline/blur";
 import {
+  addImage,
   addText,
+  deleteImage,
   deleteText,
+  imageName,
   LAYER_COLORS,
   textName,
+  updateImage,
   updateText,
 } from "@/services/timeline/layers";
+import { deleteLayerFile, pickLayerImage } from "@/services/layerFiles";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -311,12 +320,67 @@ export default function EditorScreen() {
     editNow((base) => deleteText(base, textId));
     setSelectedLayerId((current) => (current === textId ? null : current));
   };
+  // ---- Image layers: picked from the gallery, copied into the project.
+  const [imageBusy, setImageBusy] = useState(false);
+  const pickImage = async () => {
+    if (!project) return null;
+    setImageBusy(true);
+    try {
+      return await pickLayerImage(project.id);
+    } catch (err) {
+      Alert.alert(
+        "Could not add the image",
+        err instanceof Error ? err.message : String(err),
+      );
+      return null;
+    } finally {
+      setImageBusy(false);
+    }
+  };
+  const handleAddImage = async () => {
+    const file = await pickImage();
+    if (!file) return;
+    let newId: string | null = null;
+    editNow((base) => {
+      const result = addImage(base, playheadRef.current, file);
+      newId = result.id;
+      return result.config;
+    });
+    if (newId) setSelectedLayerId(newId);
+  };
+  const handleReplaceImage = async (imageId: string) => {
+    const old = latestEditRef.current?.custom.images?.find(
+      (i) => i.id === imageId,
+    );
+    const file = await pickImage();
+    if (!file) return;
+    editNow((base) =>
+      updateImage(base, imageId, {
+        uri: file.uri,
+        aspect: file.width > 0 ? file.height / file.width : 1,
+      }),
+    );
+    if (old) deleteLayerFile(old.uri);
+  };
+  const handleChangeImage = (imageId: string, patch: Partial<ImageLayer>) =>
+    editNow((base) => updateImage(base, imageId, patch));
+  const handleDeleteImage = (imageId: string) => {
+    const old = latestEditRef.current?.custom.images?.find(
+      (i) => i.id === imageId,
+    );
+    editNow((base) => deleteImage(base, imageId));
+    setSelectedLayerId((current) => (current === imageId ? null : current));
+    if (old) deleteLayerFile(old.uri);
+  };
+
   // LAYERS timeline: move/resize a bar of any kind.
   const handleLayerTimes = (layerId: string, start: number, end: number) =>
     editNow((base) =>
       layerId.startsWith("text-")
         ? updateText(base, layerId, { start, end })
-        : updateBlur(base, layerId, { start, end }),
+        : layerId.startsWith("image-")
+          ? updateImage(base, layerId, { start, end })
+          : updateBlur(base, layerId, { start, end }),
     );
   // ---- AI Dub step 1: listen & translate with the user's Gemini key.
   const [geminiKey, setGeminiKey] = useState<string | null | undefined>(
@@ -693,6 +757,7 @@ export default function EditorScreen() {
     editNow((base) => updateBlur(base, blurId, { intensity }));
   const blurs = editConfig?.custom.blurs ?? [];
   const texts = editConfig?.custom.texts ?? [];
+  const images = editConfig?.custom.images ?? [];
   const layerBars: TimelineBar[] = [
     ...blurs.map((b) => ({
       id: b.id,
@@ -700,6 +765,13 @@ export default function EditorScreen() {
       color: blurColor(b),
       start: b.start,
       end: b.end,
+    })),
+    ...images.map((i) => ({
+      id: i.id,
+      label: `🖼 ${imageName(i)}`,
+      color: LAYER_COLORS.image,
+      start: i.start,
+      end: i.end,
     })),
     ...texts.map((t) => ({
       id: t.id,
@@ -711,12 +783,23 @@ export default function EditorScreen() {
   ];
   // Text layers drawn as pictures for the export (same look as the preview).
   const layerMakerRef = useRef<LayerImageMakerHandle>(null);
+  // Images first (below), then texts (on top).
   const prepareLayers =
-    texts.length > 0
-      ? async () => {
+    texts.length + images.length > 0
+      ? async (): Promise<LayerImageInput[]> => {
+          const imageLayers: LayerImageInput[] = images.map((i) => ({
+            start: i.start,
+            end: i.end,
+            x: i.x,
+            y: i.y,
+            width: i.width,
+            opacity: i.opacity,
+            uri: i.uri,
+          }));
+          if (texts.length === 0) return imageLayers;
           const maker = layerMakerRef.current;
           if (!maker) throw new Error("The text drawing board is not ready.");
-          return maker.makeTexts(texts);
+          return [...imageLayers, ...(await maker.makeTexts(texts))];
         }
       : undefined;
 
@@ -802,7 +885,12 @@ export default function EditorScreen() {
         ? {
             ...editConfig,
             // Blur and text are drawn live on top (no preview render).
-            custom: { ...editConfig.custom, blurs: [], texts: [] },
+            custom: {
+              ...editConfig.custom,
+              blurs: [],
+              texts: [],
+              images: [],
+            },
             // The voice is played live too; it never needs a preview render.
             dub: null,
           }
@@ -978,6 +1066,17 @@ export default function EditorScreen() {
                       onDelete={handleDeleteBlur}
                       onDraggingChange={handleDraggingChange}
                     />
+                    <ImageOverlay
+                      images={images}
+                      currentTime={currentTime}
+                      rect={rect}
+                      isPlaying={isPlaying}
+                      selectedId={selectedLayerId}
+                      onSelect={setSelectedLayerId}
+                      onCommit={handleChangeImage}
+                      onDelete={handleDeleteImage}
+                      onDraggingChange={handleDraggingChange}
+                    />
                     <TextOverlay
                       texts={texts}
                       currentTime={currentTime}
@@ -1111,6 +1210,18 @@ export default function EditorScreen() {
                 onAdd={handleAddText}
                 onChange={handleChangeText}
                 onDelete={handleDeleteText}
+                onDone={() => setSelectedLayerId(null)}
+              />
+
+              <ImagePanel
+                images={images}
+                selectedId={selectedLayerId}
+                disabled={!videoDuration}
+                busy={imageBusy}
+                onAdd={() => void handleAddImage()}
+                onReplace={(imageId) => void handleReplaceImage(imageId)}
+                onChange={handleChangeImage}
+                onDelete={handleDeleteImage}
                 onDone={() => setSelectedLayerId(null)}
               />
 

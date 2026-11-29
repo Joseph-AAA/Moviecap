@@ -108,6 +108,9 @@ export interface LayerImageInput extends SubtitleImageInput {
   x: number;
   y: number;
   width: number;
+  opacity?: number;
+  /** Made only for this export (deleted after it); images are NOT. */
+  temporary?: boolean;
 }
 
 interface RenderJob {
@@ -302,6 +305,7 @@ function startRender(job: RenderJob): RenderHandle {
               x: l.x,
               y: l.y,
               width: l.width,
+              opacity: l.opacity,
               start: Math.max(
                 0,
                 toOutput(Math.max(l.start, range.start)) - outputStart,

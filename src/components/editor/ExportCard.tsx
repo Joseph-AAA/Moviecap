@@ -154,7 +154,10 @@ export default function ExportCard({
       setProgress(null);
       // The subtitle pictures were only needed for this export.
       subtitles?.forEach((s) => deleteTemporaryFile(s.uri));
-      layers?.forEach((l) => deleteTemporaryFile(l.uri));
+      // Text pictures were made for this export; images are the project's own.
+      layers?.forEach((l) => {
+        if (l.temporary) deleteTemporaryFile(l.uri);
+      });
     }
   };
 

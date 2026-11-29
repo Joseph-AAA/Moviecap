@@ -6,7 +6,10 @@ import { describe, it } from "node:test";
 import { buildFinalArgs } from "../render/renderPieces.ts";
 import { createEmptyEditConfig, hasEditEffects } from "./editTimeline.ts";
 import {
+  addImage,
   addText,
+  imagesOf,
+  updateImage,
   deleteText,
   MAX_TEXT_SIZE,
   packLanes,
@@ -81,5 +84,37 @@ describe("text layers in the export", () => {
     );
     assert.ok(graph.indexOf("[lay0]") < graph.indexOf("[sub0]"), "text below the subtitles");
     assert.ok(graph.endsWith("[vout]"));
+  });
+});
+
+describe("image layers", () => {
+  it("adds an image from the playhead to the end, keeping its shape", () => {
+    const file = { uri: "file:///p/layers/a.png", width: 400, height: 200 };
+    const { config, id } = addImage(base(), 4, file, NOW);
+    const [img] = imagesOf(config);
+    assert.equal(img.id, id);
+    assert.deepEqual([img.start, img.end], [4, 20]);
+    assert.equal(img.aspect, 0.5);
+    assert.ok(img.x + img.width <= 1);
+    assert.equal(hasEditEffects(config), true);
+    const bigger = imagesOf(updateImage(config, id, { width: 2, opacity: 0 }, NOW))[0];
+    assert.ok(bigger.x + bigger.width <= 1.0001, "stays on the picture");
+    assert.ok(bigger.opacity > 0, "never fully invisible");
+  });
+
+  it("export: a see-through image gets its opacity", () => {
+    const args = buildFinalArgs({
+      listPath: "/l.txt",
+      inputPath: "/in.mp4",
+      outputPath: "/o.mp4",
+      rangeStart: 0,
+      duration: 10,
+      hasAudio: false,
+      source: { width: 720, height: 1280, frameRate: 30, hasAudio: false, videoBitrate: 2_000_000 },
+      encoder: "mpeg4",
+      layers: [{ path: "/logo.png", start: 0, end: 10, x: 0.7, y: 0.04, width: 0.25, opacity: 0.35 }],
+    });
+    const graph = args[args.indexOf("-filter_complex") + 1];
+    assert.match(graph, /scale=180:-1,format=rgba,colorchannelmixer=aa=0\.35\[lay0\]/);
   });
 });

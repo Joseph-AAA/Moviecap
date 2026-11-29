@@ -4,7 +4,7 @@
  * Pure (type-only imports) so it runs in `npm test`.
  */
 
-import type { EditConfig, TextLayer } from "../../types/edit.ts";
+import type { EditConfig, ImageLayer, TextLayer } from "../../types/edit.ts";
 
 export const MIN_LAYER_SECONDS = 0.5;
 /** Text box width limits (fractions of the picture width). */
@@ -29,7 +29,11 @@ export const TEXT_COLORS = [
 export const LAYER_COLORS = {
   blur: "#F87171",
   text: "#60A5FA",
+  image: "#4ADE80",
 } as const;
+
+/** Image width limits (fractions of the picture width). */
+export const MIN_IMAGE_WIDTH = 0.05;
 
 const clamp = (v: number, min: number, max: number) =>
   Math.min(max, Math.max(min, v));
@@ -168,4 +172,98 @@ export function packLanes(bars: Pick<LayerBar, "id" | "start" | "end">[]): {
     lanes[bar.id] = lane;
   }
   return { lanes, rows: laneEnds.length };
+}
+
+// ---------------------------------------------------------------------------
+// Images
+
+export const imageName = (i: Pick<ImageLayer, "number">) => `Image ${i.number}`;
+
+export const imagesOf = (config: EditConfig): ImageLayer[] =>
+  config.custom.images ?? [];
+
+export function clampImage(i: ImageLayer, duration: number): ImageLayer {
+  const width = round(clamp(i.width, MIN_IMAGE_WIDTH, 1));
+  const start = clamp(i.start, 0, Math.max(0, duration - MIN_LAYER_SECONDS));
+  return {
+    ...i,
+    width,
+    x: round(clamp(i.x, 0, 1 - width)),
+    y: round(clamp(i.y, 0, 0.97)),
+    start: round(start, 3),
+    end: round(clamp(i.end, start + MIN_LAYER_SECONDS, duration), 3),
+    opacity: round(clamp(i.opacity, 0.05, 1), 2),
+  };
+}
+
+/**
+ * "Add image": in the top-right corner, a quarter of the picture wide,
+ * from the playhead to the end of the video (handy for a logo).
+ */
+export function addImage(
+  config: EditConfig,
+  at: number,
+  file: { uri: string; width: number; height: number },
+  now: Date = new Date(),
+): { config: EditConfig; id: string } {
+  const images = imagesOf(config);
+  const number = Math.max(0, ...images.map((i) => i.number)) + 1;
+  const id = `image-${now.getTime().toString(36)}-${number}`;
+  const duration = config.sourceDuration;
+  const layer = clampImage(
+    {
+      id,
+      number,
+      start: at,
+      end: duration,
+      x: 0.7,
+      y: 0.08,
+      width: 0.25,
+      aspect: file.width > 0 ? file.height / file.width : 1,
+      uri: file.uri,
+      opacity: 1,
+    },
+    duration,
+  );
+  return {
+    id,
+    config: {
+      ...config,
+      custom: { ...config.custom, images: [...images, layer] },
+      updatedAt: now.toISOString(),
+    },
+  };
+}
+
+export function updateImage(
+  config: EditConfig,
+  id: string,
+  patch: Partial<Omit<ImageLayer, "id" | "number">>,
+  now: Date = new Date(),
+): EditConfig {
+  return {
+    ...config,
+    custom: {
+      ...config.custom,
+      images: imagesOf(config).map((i) =>
+        i.id === id ? clampImage({ ...i, ...patch }, config.sourceDuration) : i,
+      ),
+    },
+    updatedAt: now.toISOString(),
+  };
+}
+
+export function deleteImage(
+  config: EditConfig,
+  id: string,
+  now: Date = new Date(),
+): EditConfig {
+  return {
+    ...config,
+    custom: {
+      ...config.custom,
+      images: imagesOf(config).filter((i) => i.id !== id),
+    },
+    updatedAt: now.toISOString(),
+  };
 }

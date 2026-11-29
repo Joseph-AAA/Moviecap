@@ -135,7 +135,7 @@ export default function StorageScreen() {
             <Row icon="🎬" label="Original videos" bytes={usage.originals} />
             <Row icon="📤" label="Exported clips" bytes={usage.exports} />
             <Row icon="🗣" label="Burmese voices" bytes={usage.voices} />
-            <Row icon="🖼" label="Thumbnails & settings" bytes={usage.other} />
+            <Row icon="🖼" label="Thumbnails, images & settings" bytes={usage.other} />
             <Row
               icon="✨"
               label="Edited previews"

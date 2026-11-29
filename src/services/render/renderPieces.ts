@@ -456,6 +456,8 @@ export interface FinalArgsInput {
     x: number;
     y: number;
     width: number;
+    /** 0..1 (missing = fully visible). */
+    opacity?: number;
   }[];
   /** Bottom edge of the subtitles as a fraction of the height (default 0.95). */
   subtitleBottomY?: number;
@@ -582,7 +584,11 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
         i === layers.length - 1 && !hasSubtitles,
       );
       graphParts.push(
-        `[${layerIndexes[i]}:v]scale=${even(source.width * l.width)}:-1[lay${i}]`,
+        `[${layerIndexes[i]}:v]scale=${even(source.width * l.width)}:-1` +
+          (l.opacity !== undefined && l.opacity < 1
+            ? `,format=rgba,colorchannelmixer=aa=${num(l.opacity)}`
+            : "") +
+          `[lay${i}]`,
         `[${videoLabel}][lay${i}]overlay=x=main_w*${num(l.x)}:y=main_h*${num(l.y)}:` +
           `enable='between(t,${num(l.start)},${num(l.end)})'[${label}]`,
       );

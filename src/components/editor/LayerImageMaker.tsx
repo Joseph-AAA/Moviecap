@@ -22,6 +22,8 @@ export interface LayerImage {
   width: number;
   /** file:// URI of the PNG. */
   uri: string;
+  /** Made only for this export (deleted after it). */
+  temporary?: boolean;
 }
 
 export interface LayerImageMakerHandle {
@@ -81,6 +83,7 @@ export default function LayerImageMaker({
           y: t.y,
           width: t.width,
           uri: uri.startsWith("file://") ? uri : `file://${uri}`,
+          temporary: true,
         });
       }
       setLayer(null);
