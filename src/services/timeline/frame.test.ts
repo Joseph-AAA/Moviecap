@@ -1,0 +1,61 @@
+// Run with: npm test
+/// <reference types="node" />
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { buildFinalArgs } from "../render/renderPieces.ts";
+import { createEmptyEditConfig, hasEditEffects } from "./editTimeline.ts";
+import {
+  buildFrameFilter,
+  clampFrame,
+  defaultFrame,
+  frameRect,
+  MAX_FRAME_THICKNESS,
+} from "./frame.ts";
+
+describe("frames", () => {
+  it("neon is 5 px and gold 4 px; a frame counts as an effect", () => {
+    assert.equal(defaultFrame("neon").thickness, 5);
+    assert.equal(defaultFrame("gold").thickness, 4);
+    const config = { ...createEmptyEditConfig("file:///v.mp4", 10), frame: defaultFrame("gold") };
+    assert.equal(hasEditEffects(config), true);
+  });
+
+  it("custom: thickness and inset stay in range; size follows the picture", () => {
+    const f = clampFrame({ style: "neon", thickness: 99, insetX: -1, insetY: 0.9 });
+    assert.equal(f.thickness, MAX_FRAME_THICKNESS);
+    assert.equal(f.insetX, 0);
+    assert.equal(f.insetY, 0.25);
+    // 5 px on a 720-wide picture = 8 px on 1080; 5% inset each side.
+    const r = frameRect({ style: "neon", thickness: 5, insetX: 0.05, insetY: 0.05 }, 1080, 1920);
+    assert.deepEqual(r, { x: 54, y: 96, w: 972, h: 1728, t: 8 });
+  });
+
+  it("export: gold = two lines; neon = turning rainbow on the frame line", () => {
+    const gold = buildFrameFilter(defaultFrame("gold"), 720, 1280, 30, 10, "v0", "vout");
+    assert.equal((gold.match(/drawbox=/g) ?? []).length, 2);
+    assert.match(gold, /^\[v0\].*\[vout\]$/);
+    const neon = buildFrameFilter(defaultFrame("neon"), 720, 1280, 30, 10, "v0", "vout");
+    assert.match(neon, /gradients=s=720x1280:r=30:d=10:/);
+    assert.match(neon, /alphamerge/);
+    assert.match(neon, /\[v0\]\[nfr\]overlay=0:0:shortest=1\[vout\]$/);
+  });
+
+  it("export: the frame is drawn below the Burmese subtitles", () => {
+    const args = buildFinalArgs({
+      listPath: "/l.txt",
+      inputPath: "/in.mp4",
+      outputPath: "/o.mp4",
+      rangeStart: 0,
+      duration: 10,
+      hasAudio: false,
+      source: { width: 720, height: 1280, frameRate: 30, hasAudio: false, videoBitrate: 2_000_000 },
+      encoder: "mpeg4",
+      frame: defaultFrame("gold"),
+      subtitles: [{ path: "/s.png", start: 1, end: 3 }],
+    });
+    const graph = args[args.indexOf("-filter_complex") + 1];
+    assert.ok(graph.indexOf("drawbox") < graph.indexOf("[sub0]"));
+    assert.ok(graph.endsWith("[vout]"));
+  });
+});
