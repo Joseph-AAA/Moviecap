@@ -1,0 +1,224 @@
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+
+import { MovieCapColors as C } from "@/constants/theme";
+import {
+  formatBytes,
+  getStorageUsage,
+  tidyStorage,
+  type StorageUsage,
+} from "@/services/storage";
+
+/**
+ * ⚙ Storage: how much space MovieCap uses, and a Clean up button that
+ * removes only temporary files and edited previews (never videos, voices
+ * or exported clips).
+ */
+export default function StorageScreen() {
+  const router = useRouter();
+  const [usage, setUsage] = useState<StorageUsage | null>(null);
+  const [cleaning, setCleaning] = useState(false);
+
+  const load = useCallback(() => {
+    getStorageUsage()
+      .then(setUsage)
+      .catch((error) => {
+        console.warn("Storage usage failed:", error);
+        Alert.alert("Storage", "Could not read the storage sizes.");
+      });
+  }, []);
+  useFocusEffect(load);
+
+  const cleanable = usage ? usage.temporary + usage.previews : 0;
+  const total = usage
+    ? usage.originals +
+      usage.exports +
+      usage.voices +
+      usage.other +
+      usage.previews +
+      usage.temporary
+    : 0;
+
+  const cleanUp = () => {
+    Alert.alert(
+      "Clean up?",
+      "Temporary files and edited previews are removed. Your videos, " +
+        "Burmese voices, edits and exported clips are NOT touched. " +
+        "Edited previews are made again when you watch them.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Clean up",
+          onPress: async () => {
+            setCleaning(true);
+            try {
+              const freed = await tidyStorage({ previews: true });
+              load();
+              Alert.alert("Done", `${formatBytes(freed)} freed.`);
+            } catch (error) {
+              console.warn("Clean up failed:", error);
+              Alert.alert("Clean up", "Could not remove some files.");
+            } finally {
+              setCleaning(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  return (
+    <SafeAreaView style={styles.page} edges={["top", "bottom"]}>
+      <View style={styles.header}>
+        <Pressable onPress={() => router.back()} hitSlop={10}>
+          <Text style={styles.back}>‹ Back</Text>
+        </Pressable>
+        <Text style={styles.title}>Storage</Text>
+        <View style={{ width: 56 }} />
+      </View>
+
+      {!usage ? (
+        <ActivityIndicator color={C.primaryLight} style={{ marginTop: 40 }} />
+      ) : (
+        <ScrollView contentContainerStyle={styles.content}>
+          <View style={styles.card}>
+            <Text style={styles.big}>{formatBytes(total)}</Text>
+            <Text style={styles.meta}>
+              used by MovieCap · {formatBytes(usage.free)} free on this phone
+            </Text>
+          </View>
+
+          <View style={styles.card}>
+            <Row icon="🎬" label="Original videos" bytes={usage.originals} />
+            <Row icon="📤" label="Exported clips" bytes={usage.exports} />
+            <Row icon="🗣" label="Burmese voices" bytes={usage.voices} />
+            <Row icon="🖼" label="Thumbnails & settings" bytes={usage.other} />
+            <Row
+              icon="✨"
+              label="Edited previews"
+              hint="made again when needed"
+              bytes={usage.previews}
+            />
+            <Row
+              icon="🧹"
+              label="Temporary files"
+              hint="safe to remove"
+              bytes={usage.temporary}
+            />
+          </View>
+
+          <Pressable
+            onPress={cleanUp}
+            disabled={cleaning || cleanable === 0}
+            style={[
+              styles.button,
+              (cleaning || cleanable === 0) && { opacity: 0.5 },
+            ]}
+          >
+            {cleaning ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.buttonText}>
+                {cleanable > 0
+                  ? `🧹 Clean up ${formatBytes(cleanable)}`
+                  : "✓ Nothing to clean up"}
+              </Text>
+            )}
+          </Pressable>
+          <Text style={styles.meta}>
+            Temporary files are also removed each time the app starts. To free
+            more space, delete clips or projects you no longer need.
+          </Text>
+
+          {usage.projects.length > 0 && (
+            <>
+              <Text style={styles.section}>BY PROJECT</Text>
+              <View style={styles.card}>
+                {usage.projects.map((p) => (
+                  <Row key={p.id} label={p.name} bytes={p.bytes} />
+                ))}
+              </View>
+            </>
+          )}
+        </ScrollView>
+      )}
+    </SafeAreaView>
+  );
+}
+
+function Row({
+  icon,
+  label,
+  hint,
+  bytes,
+}: {
+  icon?: string;
+  label: string;
+  hint?: string;
+  bytes: number;
+}) {
+  return (
+    <View style={styles.row}>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.rowLabel} numberOfLines={1}>
+          {icon ? `${icon}  ` : ""}
+          {label}
+        </Text>
+        {hint ? <Text style={styles.rowHint}>{hint}</Text> : null}
+      </View>
+      <Text style={styles.rowValue}>{formatBytes(bytes)}</Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  page: { flex: 1, backgroundColor: C.background },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  back: { color: C.primaryLight, fontSize: 16, fontWeight: "700", width: 56 },
+  title: { color: C.text, fontSize: 18, fontWeight: "800" },
+  content: { padding: 16, gap: 14, paddingBottom: 40 },
+  card: {
+    backgroundColor: C.card,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: C.border,
+    padding: 14,
+    gap: 12,
+  },
+  big: { color: C.text, fontSize: 28, fontWeight: "800" },
+  meta: { color: C.secondaryText, fontSize: 12 },
+  section: {
+    color: C.secondaryText,
+    fontSize: 12,
+    fontWeight: "700",
+    letterSpacing: 1,
+    marginTop: 6,
+  },
+  row: { flexDirection: "row", alignItems: "center", gap: 12 },
+  rowLabel: { color: C.text, fontSize: 14, fontWeight: "600" },
+  rowHint: { color: C.secondaryText, fontSize: 11, marginTop: 1 },
+  rowValue: { color: C.text, fontSize: 14, fontWeight: "700" },
+  button: {
+    alignItems: "center",
+    paddingVertical: 13,
+    borderRadius: 12,
+    backgroundColor: C.primary,
+  },
+  buttonText: { color: "#fff", fontSize: 15, fontWeight: "700" },
+});

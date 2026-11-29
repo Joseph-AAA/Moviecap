@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { deleteTemporaryFile } from "@/services/storage";
 import { ActivityIndicator, Alert, Pressable, Text, View } from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
@@ -101,9 +102,9 @@ export default function ExportCard({
   const exportWithEffects = async () => {
     if (!config) return;
     setProgress(0);
+    // Burmese subtitles: drawn by the phone as images, burned in on top.
+    let subtitles: SubtitleImageInput[] | undefined;
     try {
-      // Burmese subtitles: drawn by the phone as images, burned in on top.
-      let subtitles: SubtitleImageInput[] | undefined;
       if (prepareSubtitles) {
         try {
           subtitles = await prepareSubtitles();
@@ -137,6 +138,8 @@ export default function ExportCard({
     } finally {
       renderRef.current = null;
       setProgress(null);
+      // The subtitle pictures were only needed for this export.
+      subtitles?.forEach((s) => deleteTemporaryFile(s.uri));
     }
   };
 
