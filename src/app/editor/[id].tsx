@@ -662,9 +662,10 @@ export default function EditorScreen() {
     setSplit(value);
     if (final) saveAppSetting("landscapeSplit", String(value)).catch(() => {});
   };
-  // Zoomed-in video: the page holds still so drags move the video.
-  const [videoZoomed, setVideoZoomed] = useState(false);
-  const canScroll = isScrollEnabled && !videoZoomed;
+  // Zoomed-in video: the page holds still only while a finger drags the
+  // picture (VideoPreview reports it like other drags); touches anywhere
+  // else still scroll the page, so the tools under the video stay reachable.
+  const canScroll = isScrollEnabled;
 
   const handleApplyDefault = (regenerate: boolean) =>
     void updateEdit((base) => applyDefaultEdit(base, { regenerate }));
@@ -862,7 +863,6 @@ export default function EditorScreen() {
                 onDraggingChange={handleDraggingChange}
                 onDurationLoaded={setVideoDuration}
                 onPlayheadChange={handlePlayheadChange}
-                onZoomChange={setVideoZoomed}
                 seekRequest={seekRequest}
                 dubAudio={
                   voiceTrack && !clip
