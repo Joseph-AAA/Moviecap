@@ -14,6 +14,7 @@ import {
 } from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
+import { SPEAKER_LABELS } from "@/services/dub/geminiTts";
 import type { SubtitleLook } from "@/components/editor/subtitleText";
 import type { TranscribeStage } from "@/services/dub/transcribe";
 import type { DubTrack } from "@/types/edit";
@@ -61,10 +62,23 @@ function SubtitleStyleRow({
   look: SubtitleLook;
   onChange: (look: SubtitleLook) => void;
 }) {
-  const chip = (on: boolean, label: string, onPress: () => void, swatch?: string) => (
-    <Pressable key={label} onPress={onPress} style={[styles.styleChip, on && styles.styleChipOn]}>
-      {swatch ? <View style={[styles.swatch, { backgroundColor: swatch }]} /> : null}
-      <Text style={[styles.styleChipText, on && styles.styleChipTextOn]}>{label}</Text>
+  const chip = (
+    on: boolean,
+    label: string,
+    onPress: () => void,
+    swatch?: string,
+  ) => (
+    <Pressable
+      key={label}
+      onPress={onPress}
+      style={[styles.styleChip, on && styles.styleChipOn]}
+    >
+      {swatch ? (
+        <View style={[styles.swatch, { backgroundColor: swatch }]} />
+      ) : null}
+      <Text style={[styles.styleChipText, on && styles.styleChipTextOn]}>
+        {label}
+      </Text>
     </Pressable>
   );
   return (
@@ -72,14 +86,26 @@ function SubtitleStyleRow({
       <Text style={styles.styleTitle}>Subtitle style</Text>
       <View style={styles.styleRow}>
         {(["S", "M", "L"] as const).map((size) =>
-          chip(look.size === size, size === "S" ? "Small" : size === "M" ? "Medium" : "Large", () =>
-            onChange({ ...look, size }),
+          chip(
+            look.size === size,
+            size === "S" ? "Small" : size === "M" ? "Medium" : "Large",
+            () => onChange({ ...look, size }),
           ),
         )}
       </View>
       <View style={styles.styleRow}>
-        {chip(look.color === "white", "White", () => onChange({ ...look, color: "white" }), "#FFFFFF")}
-        {chip(look.color === "yellow", "Yellow", () => onChange({ ...look, color: "yellow" }), "#FFD60A")}
+        {chip(
+          look.color === "white",
+          "White",
+          () => onChange({ ...look, color: "white" }),
+          "#FFFFFF",
+        )}
+        {chip(
+          look.color === "yellow",
+          "Yellow",
+          () => onChange({ ...look, color: "yellow" }),
+          "#FFD60A",
+        )}
         {chip(look.box, "Box", () => onChange({ ...look, box: true }))}
         {chip(!look.box, "No box", () => onChange({ ...look, box: false }))}
       </View>
@@ -211,6 +237,8 @@ export default function DubPanel({
                   >
                     <View style={styles.lineHeader}>
                       <Text style={styles.lineTime}>
+                        {SPEAKER_LABELS[s.speaker ?? "man"].icon}
+                        {"  "}
                         {formatTime(s.start)} – {formatTime(s.end)}
                         {editedIds.has(s.id)
                           ? "  ·  ✎ edited, voice not updated"
@@ -427,10 +455,19 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: C.border,
   },
-  styleChipOn: { borderColor: C.primaryLight, backgroundColor: "rgba(139,92,246,0.18)" },
+  styleChipOn: {
+    borderColor: C.primaryLight,
+    backgroundColor: "rgba(139,92,246,0.18)",
+  },
   styleChipText: { color: C.secondaryText, fontSize: 13, fontWeight: "600" },
   styleChipTextOn: { color: C.text },
-  swatch: { width: 12, height: 12, borderRadius: 6, borderWidth: 1, borderColor: "#00000055" },
+  swatch: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: "#00000055",
+  },
   burnRow: {
     flexDirection: "row",
     alignItems: "center",

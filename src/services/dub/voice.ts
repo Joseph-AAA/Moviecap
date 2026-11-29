@@ -18,6 +18,7 @@ import {
   parseTtsResponse,
   retryDelaySeconds,
   TTS_MODELS,
+  voiceForLine,
   type TtsApi,
 } from "@/services/dub/geminiTts";
 import { createProjectDirectory } from "@/services/videoStorage";
@@ -214,10 +215,11 @@ export interface VoiceHandle {
 }
 
 /**
- * AI Dub voice. With no `existing` voice (or a different voice name) every
- * line is spoken. With an existing voice, ONLY lines whose words changed are
- * spoken again; moved lines are just re-placed and the rest are reused, so
- * Gemini is asked only for what changed. Each line's piece is kept in the
+ * AI Dub voice. `voice` is a Gemini voice name or "Auto" (each line by its
+ * speaker: man / woman / child). With no `existing` voice every line is
+ * spoken. With an existing voice, ONLY lines whose words or voice changed
+ * are spoken again; moved lines are just re-placed and the rest are reused,
+ * so Gemini is asked only for what changed. Each line's piece is kept in the
  * project folder; the whole-video track (.m4a) is rebuilt from the pieces.
  */
 export function makeBurmeseVoice(
@@ -240,11 +242,14 @@ export function makeBurmeseVoice(
     if (segments.length === 0)
       throw new Error("There are no Burmese lines to speak.");
 
-    const reuse = existing && existing.name === voice ? existing : null;
+    const reuse = existing ?? null;
     const oldLines = reuse?.lines ?? {};
     const respeak = new Set(
       reuse
-        ? voiceChanges(segments, reuse.lines).respeak
+        ? voiceChanges(segments, reuse.lines, {
+            setting: voice,
+            madeWith: reuse.name,
+          }).respeak
         : segments.map((s) => s.id),
     );
 
@@ -269,9 +274,10 @@ export function makeBurmeseVoice(
         while (next < toSpeak.length) {
           const segment = toSpeak[next++];
           try {
+            const lineVoice = voiceForLine(voice, segment);
             const pcm = await speakLine(
               segment.text,
-              voice,
+              lineVoice,
               apiKey,
               abort.signal,
             );
@@ -280,6 +286,7 @@ export function makeBurmeseVoice(
             pieces[segment.id] = {
               uri: file.uri,
               text: segment.text,
+              voice: lineVoice,
               start: segment.start,
               end: segment.end,
             };
@@ -315,6 +322,7 @@ export function makeBurmeseVoice(
         if (old.uri && new File(old.uri).exists) {
           pieces[segment.id] = {
             ...old,
+            voice: old.voice ?? reuse?.name,
             start: segment.start,
             end: segment.end,
           };
@@ -335,6 +343,7 @@ export function makeBurmeseVoice(
             pieces[segment.id] = {
               uri: file.uri,
               text: segment.text,
+              voice: old.voice ?? reuse.name,
               start: segment.start,
               end: segment.end,
             };

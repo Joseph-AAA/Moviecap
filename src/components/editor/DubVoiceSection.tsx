@@ -11,7 +11,12 @@ import {
 } from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
-import { DEFAULT_VOICE, DUB_VOICES } from "@/services/dub/geminiTts";
+import {
+  AUTO_VOICE,
+  DEFAULT_VOICE,
+  DUB_VOICES,
+  SPEAKER_VOICES,
+} from "@/services/dub/geminiTts";
 import type { DubVoice } from "@/types/edit";
 
 interface DubVoiceSectionProps {
@@ -90,7 +95,10 @@ export default function DubVoiceSection({
     tryPlayer.pause();
     Alert.alert(
       "Apply the Burmese voice?",
-      `Every Burmese line is spoken by “${chosen}” and added to the video. ` +
+      (chosen === AUTO_VOICE
+        ? "Each Burmese line is spoken by a man, woman or child voice " +
+          `(${SPEAKER_VOICES.man}, ${SPEAKER_VOICES.woman}, ${SPEAKER_VOICES.child}) and added to the video. `
+        : `Every Burmese line is spoken by “${chosen}” and added to the video. `) +
         "The text of the lines is sent to Google Gemini." +
         (voice ? " The current voice is replaced." : ""),
       [
@@ -116,6 +124,24 @@ export default function DubVoiceSection({
         </View>
       ) : showPicker ? (
         <>
+          <Pressable
+            onPress={() => setChosen(AUTO_VOICE)}
+            style={[
+              styles.chip,
+              styles.autoChip,
+              chosen === AUTO_VOICE && styles.chipOn,
+            ]}
+          >
+            <Text
+              style={[
+                styles.chipText,
+                chosen === AUTO_VOICE && styles.chipTextOn,
+              ]}
+            >
+              👥 Auto: 👨 {SPEAKER_VOICES.man} · 👩 {SPEAKER_VOICES.woman} · 🧒{" "}
+              {SPEAKER_VOICES.child}
+            </Text>
+          </Pressable>
           <View style={styles.voiceRow}>
             {DUB_VOICES.map((v) => {
               const on = v.name === chosen;
@@ -363,6 +389,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: C.border,
   },
+  autoChip: { alignSelf: "flex-start" },
   chipOn: {
     borderColor: C.primaryLight,
     backgroundColor: "rgba(139,92,246,0.18)",

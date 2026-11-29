@@ -10,7 +10,23 @@ import {
 } from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
-import type { DubSegment } from "@/types/edit";
+import {
+  SPEAKER_LABELS,
+  SPEAKER_VOICES,
+  speakerOfVoice,
+} from "@/services/dub/geminiTts";
+import type { DubSegment, Speaker } from "@/types/edit";
+
+const SPEAKERS: Speaker[] = ["man", "woman", "child"];
+
+type SavePatch = {
+  text: string;
+  start: number;
+  end: number;
+  /** Only when the user picked Male / Female / Kids. */
+  speaker?: Speaker;
+  speakerFixed?: boolean;
+};
 
 const formatTime = (seconds: number) => {
   const m = Math.floor(seconds / 60);
@@ -25,13 +41,16 @@ const formatTime = (seconds: number) => {
  */
 export default function DubLineEditor({
   line,
+  currentVoice,
   onClose,
   onSave,
   onDelete,
 }: {
   line: DubSegment | null;
+  /** The voice speaking this line now (null: no voice yet). */
+  currentVoice: string | null;
   onClose: () => void;
-  onSave: (patch: { text: string; start: number; end: number }) => void;
+  onSave: (patch: SavePatch) => void;
   onDelete: () => void;
 }) {
   return (
@@ -45,6 +64,7 @@ export default function DubLineEditor({
         <EditorBody
           key={line.id}
           line={line}
+          currentVoice={currentVoice}
           onClose={onClose}
           onSave={onSave}
           onDelete={onDelete}
@@ -56,18 +76,26 @@ export default function DubLineEditor({
 
 function EditorBody({
   line,
+  currentVoice,
   onClose,
   onSave,
   onDelete,
 }: {
   line: DubSegment;
+  currentVoice: string | null;
   onClose: () => void;
-  onSave: (patch: { text: string; start: number; end: number }) => void;
+  onSave: (patch: SavePatch) => void;
   onDelete: () => void;
 }) {
   const [text, setText] = useState(line.text);
   const [start, setStart] = useState(line.start);
   const [end, setEnd] = useState(line.end);
+  // The line's current voice is selected (none if it is another voice, e.g. Kore).
+  const initialSpeaker: Speaker | null = currentVoice
+    ? speakerOfVoice(currentVoice)
+    : (line.speaker ?? "man");
+  const [speaker, setSpeaker] = useState<Speaker | null>(initialSpeaker);
+  const picked = speaker !== null && speaker !== initialSpeaker;
   const nudge = (which: "start" | "end", delta: number) => {
     const round = (v: number) => Math.round(v * 10) / 10;
     if (which === "start")
@@ -80,6 +108,31 @@ function EditorBody({
     <Pressable style={styles.backdrop} onPress={onClose}>
       <Pressable style={styles.sheet} onPress={() => {}}>
         <Text style={styles.title}>Edit Burmese line</Text>
+        {/* Voice for this line: the current one is selected. */}
+        <View style={styles.speakerRow}>
+          {SPEAKERS.map((sp) => {
+            const on = sp === speaker;
+            return (
+              <Pressable
+                key={sp}
+                onPress={() => setSpeaker(sp)}
+                style={[styles.speakerChip, on && styles.speakerChipOn]}
+                accessibilityLabel={`${SPEAKER_LABELS[sp].label} voice`}
+              >
+                <Text style={[styles.speakerText, on && styles.speakerTextOn]}>
+                  {SPEAKER_LABELS[sp].icon} {SPEAKER_LABELS[sp].label}
+                </Text>
+                <Text style={[styles.speakerVoice, on && styles.speakerTextOn]}>
+                  {SPEAKER_VOICES[sp]}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        {currentVoice && speaker === null ? (
+          <Text style={styles.hint}>Now spoken by {currentVoice}.</Text>
+        ) : null}
+
         {line.original ? (
           <Text style={styles.original}>{line.original}</Text>
         ) : null}
@@ -120,7 +173,8 @@ function EditorBody({
 
         <Text style={styles.hint}>
           Saving changes only this line. Then tap “Apply changes”: only edited
-          words get a new voice; the other lines keep theirs.
+          words (or a changed Man / Woman / Child with the Auto voice) get a new
+          voice; the other lines keep theirs.
         </Text>
 
         <View style={styles.buttons}>
@@ -145,7 +199,14 @@ function EditorBody({
             </Pressable>
             <Pressable
               disabled={!canSave}
-              onPress={() => onSave({ text, start, end })}
+              onPress={() =>
+                onSave({
+                  text,
+                  start,
+                  end,
+                  ...(picked ? { speaker: speaker!, speakerFixed: true } : {}),
+                })
+              }
               hitSlop={6}
             >
               <Text style={[styles.link, !canSave && { opacity: 0.4 }]}>
@@ -189,6 +250,22 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   timeRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  speakerRow: { flexDirection: "row", gap: 8 },
+  speakerChip: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  speakerChipOn: {
+    borderColor: C.primaryLight,
+    backgroundColor: "rgba(139,92,246,0.18)",
+  },
+  speakerText: { color: C.secondaryText, fontSize: 14, fontWeight: "600" },
+  speakerTextOn: { color: C.text },
+  speakerVoice: { color: C.secondaryText, fontSize: 11, marginTop: 1 },
   timeLabel: { color: C.secondaryText, fontSize: 13, width: 54 },
   step: {
     width: 36,

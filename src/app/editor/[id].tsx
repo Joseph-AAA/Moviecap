@@ -30,6 +30,7 @@ import {
   DEFAULT_ORIGINAL_VOLUME,
   DEFAULT_VOICE,
   DEFAULT_VOICE_VOLUME,
+  voiceForLine,
 } from "@/services/dub/geminiTts";
 import ExportCard from "@/components/editor/ExportCard";
 import EditedPreviewBar, {
@@ -70,6 +71,7 @@ import type {
   DubVoice,
   EditConfig,
   MyDefaultPreset,
+  Speaker,
 } from "@/types/edit";
 import type { ProjectExport, VideoProject } from "@/types/project";
 import { clipDisplayName, formatClipDuration } from "@/utils/exportFormat";
@@ -447,7 +449,7 @@ export default function EditorScreen() {
       dub.segments[0];
     return tryVoice(
       line.text,
-      voiceName,
+      voiceForLine(voiceName, line),
       geminiKey,
       new AbortController().signal,
     );
@@ -503,7 +505,10 @@ export default function EditorScreen() {
   }, [dub?.voice, videoDuration]);
   const changes =
     dub && voiceTrack?.lines
-      ? voiceChanges(dub.segments, voiceTrack.lines)
+      ? voiceChanges(dub.segments, voiceTrack.lines, {
+          setting: voiceTrack.name,
+          madeWith: voiceTrack.name,
+        })
       : null;
   const editedIds = new Set(
     changes ? [...changes.respeak, ...changes.moved] : [],
@@ -518,6 +523,8 @@ export default function EditorScreen() {
     text: string;
     start: number;
     end: number;
+    speaker?: Speaker;
+    speakerFixed?: boolean;
   }) => {
     const id = editingLineId;
     setEditingLineId(null);
@@ -1047,7 +1054,9 @@ export default function EditorScreen() {
                     disabled={!videoDuration || !geminiKey || dubStage !== null}
                     originalVolume={originalVolume}
                     voiceVolume={voiceVolume}
-                    onMake={(name) => handleMakeVoice(name)}
+                    onMake={(name) =>
+                      handleMakeVoice(name, undefined, { existing: voiceTrack })
+                    }
                     pending={pendingVoice}
                     onApplyChanges={handleApplyChanges}
                     onCancel={handleCancelVoice}
@@ -1060,6 +1069,12 @@ export default function EditorScreen() {
               {!clip && (
                 <DubLineEditor
                   line={editingLine}
+                  currentVoice={
+                    editingLine && voiceTrack
+                      ? (voiceTrack.lines?.[editingLine.id]?.voice ??
+                        voiceForLine(voiceTrack.name, editingLine))
+                      : null
+                  }
                   onClose={() => setEditingLineId(null)}
                   onSave={handleSaveLine}
                   onDelete={handleDeleteLine}
