@@ -46,12 +46,25 @@ const sleep = (ms: number, signal: AbortSignal) =>
 /** The first model/API combination that worked, reused for later lines. */
 let workingRoute: { model: string; api: TtsApi } | null = null;
 
+/** A line that gets no answer within this time is asked again (then skipped). */
+const LINE_TIMEOUT_MS = 45000;
+const MAX_TIMEOUTS = 2;
+
+/** Thrown for a line Gemini never answered: that line is skipped, not all. */
+class LineTimeoutError extends GeminiError {
+  constructor() {
+    super("Gemini did not answer for this line in time.", "other");
+  }
+}
+
 /** One Burmese line -> 16-bit mono PCM (silence trimmed). */
 async function speakLine(
   text: string,
   voice: string,
   apiKey: string,
   signal: AbortSignal,
+  /** What the line is waiting for (shown to the user), or null when done. */
+  onWait?: (status: string | null) => void,
 ): Promise<Pcm> {
   const routes = workingRoute
     ? [workingRoute]
@@ -62,6 +75,8 @@ async function speakLine(
         })),
       );
   let lastError: unknown = null;
+  let timeouts = 0;
+  let networkRetries = 0;
 
   for (const route of routes) {
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -71,7 +86,18 @@ async function speakLine(
         voice,
         text,
       );
+      // This try gets its own time limit (a request with no answer would
+      // otherwise wait forever and the voice would stop at e.g. 31 / 32).
+      const attemptAbort = new AbortController();
+      const forwardCancel = () => attemptAbort.abort();
+      signal.addEventListener("abort", forwardCancel);
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        attemptAbort.abort();
+      }, LINE_TIMEOUT_MS);
       let response: Response;
+      let answer: string;
       try {
         response = await fetch(url, {
           method: "POST",
@@ -83,20 +109,40 @@ async function speakLine(
               : {}),
           },
           body: JSON.stringify(body),
-          signal,
+          signal: attemptAbort.signal,
         });
+        answer = await response.text();
       } catch (error) {
         if (signal.aborted) throw new VoiceCancelledError();
+        if (timedOut) {
+          timeouts++;
+          if (timeouts >= MAX_TIMEOUTS) throw new LineTimeoutError();
+          onWait?.("No answer from Gemini for a line, trying again…");
+          attempt--; // a slow answer is not a "too many requests" try
+          continue;
+        }
+        // A short internet drop: wait a moment and try once more.
+        if (networkRetries < 1) {
+          networkRetries++;
+          onWait?.("Internet problem, trying again…");
+          await sleep(3000, signal);
+          attempt--;
+          continue;
+        }
         throw new GeminiError(
           `Could not reach Gemini. Check the internet connection. (${String(error)})`,
           "network",
         );
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", forwardCancel);
       }
-      const answer = await response.text();
 
       if (response.status === 429 && !isDailyLimit(answer) && attempt < 3) {
-        // Too many requests per minute on the free plan: wait and retry.
-        await sleep(retryDelaySeconds(answer) * 1000, signal);
+        // Too many requests per minute: wait and retry.
+        const seconds = retryDelaySeconds(answer);
+        onWait?.(`Waiting for Gemini's limit… about ${Math.ceil(seconds)} s`);
+        await sleep(seconds * 1000, signal);
         continue;
       }
       if (!response.ok) {
@@ -118,6 +164,7 @@ async function speakLine(
         samples: pcmFromBytes(bytes),
       };
       workingRoute = route;
+      onWait?.(null);
       return {
         sampleRate: pcm.sampleRate,
         samples: trimSilence(pcm.samples, pcm.sampleRate),
@@ -232,6 +279,8 @@ export function makeBurmeseVoice(
   existing?: DubVoice | null,
   /** Deleted lines whose pieces are kept for restoring. */
   keepSpareIds: string[] = [],
+  /** What it is waiting for right now (null: nothing). */
+  onStatus?: (status: string | null) => void,
 ): VoiceHandle {
   const abort = new AbortController();
 
@@ -265,13 +314,46 @@ export function makeBurmeseVoice(
     const workDir = new Directory(Paths.cache, `voice-${Date.now()}`);
     workDir.create({ intermediates: true, idempotent: true });
 
+    // Lines already made in an earlier run that did not finish (stopped,
+    // cancelled, app closed): reused, so making the voice continues where
+    // it stopped instead of from line 1 (and no line is paid for twice).
+    const progressFile = new File(dubDir, "voice-progress.json");
+    let progress: Record<string, DubVoiceLine> = {};
+    try {
+      if (progressFile.exists) progress = JSON.parse(await progressFile.text());
+    } catch {
+      progress = {};
+    }
+    let saving = Promise.resolve();
+    const saveProgress = () => {
+      const snapshot = JSON.stringify(progress);
+      saving = saving.then(() => progressFile.write(snapshot)).catch(() => {});
+      return saving;
+    };
+
     try {
       const pieces: Record<string, DubVoiceLine> = {};
-      const toSpeak = segments.filter((s) => respeak.has(s.id));
-      let finished = 0;
+      const needed = segments.filter((s) => respeak.has(s.id));
+      for (const segment of needed) {
+        const made = progress[segment.id];
+        if (
+          made &&
+          made.text === segment.text &&
+          made.voice === voiceForLine(voice, segment) &&
+          new File(made.uri).exists
+        ) {
+          pieces[segment.id] = {
+            ...made,
+            start: segment.start,
+            end: segment.end,
+          };
+        }
+      }
+      const toSpeak = needed.filter((s) => !pieces[s.id]);
+      let finished = needed.length - toSpeak.length;
       let failed = 0;
       let firstError: unknown = null;
-      onProgress(0, toSpeak.length);
+      onProgress(finished, needed.length);
 
       // 1. Speak only the lines that need it (two at a time).
       let next = 0;
@@ -285,6 +367,7 @@ export function makeBurmeseVoice(
               lineVoice,
               apiKey,
               abort.signal,
+              onStatus,
             );
             const file = new File(piecesDir, `${segment.id}-${Date.now()}.wav`);
             await file.write(wavBytes(pcm.samples, pcm.sampleRate));
@@ -295,6 +378,9 @@ export function makeBurmeseVoice(
               start: segment.start,
               end: segment.end,
             };
+            // Saved at once: kept even if the rest stops.
+            progress[segment.id] = pieces[segment.id];
+            void saveProgress();
           } catch (error) {
             if (abort.signal.aborted) throw new VoiceCancelledError();
             const kind = error instanceof GeminiError ? error.kind : "other";
@@ -308,13 +394,16 @@ export function makeBurmeseVoice(
               throw error;
             failed++;
             firstError ??= error;
+            onStatus?.(null);
           }
           finished++;
-          onProgress(finished, toSpeak.length);
+          onProgress(finished, needed.length);
         }
       };
       await Promise.all([worker(), worker()]);
+      await saving;
       if (abort.signal.aborted) throw new VoiceCancelledError();
+      onStatus?.("Putting the voice together…");
 
       // 2. Reuse every other line's piece (old voices: cut from the old track).
       const oldStarts = Object.values(oldLines)

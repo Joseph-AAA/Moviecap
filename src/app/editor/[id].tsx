@@ -608,6 +608,8 @@ export default function EditorScreen() {
     total: number;
   } | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  // What making the voice is waiting for (e.g. Gemini's limit), or null.
+  const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
   const voiceHandleRef = useRef<VoiceHandle | null>(null);
   useEffect(() => () => voiceHandleRef.current?.cancel(), []);
 
@@ -630,10 +632,19 @@ export default function EditorScreen() {
       options?.existing ?? null,
       // Deleted lines keep their voice pieces (restorable without Gemini).
       lines ? [] : (dub?.deleted ?? []).map((s) => s.id),
+      setVoiceStatus,
     );
     voiceHandleRef.current = handle;
     handle.done
       .then((voice) => {
+        // Lines Gemini never answered were skipped: say so (Apply changes
+        // makes only those).
+        const missing = segments.length - voice.lineCount;
+        if (missing > 0)
+          setVoiceError(
+            `${missing} ${missing === 1 ? "line" : "lines"} got no voice (Gemini did not answer). ` +
+              "Tap “Apply changes” to make only those.",
+          );
         editNow((base) => {
           if (!base.dub) return base;
           const first = !base.dub.voice;
@@ -659,6 +670,7 @@ export default function EditorScreen() {
       .finally(() => {
         if (voiceHandleRef.current === handle) voiceHandleRef.current = null;
         setVoiceProgress(null);
+        setVoiceStatus(null);
       });
   };
   useEffect(() => {
@@ -1447,6 +1459,7 @@ export default function EditorScreen() {
                 <DubVoiceSection
                   voice={voiceTrack}
                   progress={voiceProgress}
+                  status={voiceStatus}
                   error={voiceError}
                   disabled={!videoDuration || !geminiKey || dubStage !== null}
                   originalVolume={originalVolume}
