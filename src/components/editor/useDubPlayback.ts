@@ -1,6 +1,6 @@
 /* eslint-disable react-hooks/immutability -- expo-video players are controlled by setting their properties. */
 import { useVideoPlayer, type VideoPlayer } from "expo-video";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 import {
   sourceToOutput,
@@ -33,6 +33,8 @@ export function useDubPlayback(
     slowParts?: SlowPart[];
     /** Your own audio is mixed in: the original volume applies even without a voice. */
     mixing?: boolean;
+    /** Whole-video speed (1 = normal): video and voice play faster/slower together. */
+    speed?: number;
   },
 ) {
   const { trackUri, isPlaying, currentTime, originalVolume, voiceVolume } =
@@ -77,13 +79,32 @@ export function useDubPlayback(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice, trackUri, currentTime, partsKey]);
 
-  // Slowed parts: the video plays slower there (sound keeps its pitch).
-  const rate = speedAt(currentTime, parts);
+  // Slowed parts: the video plays slower there (sound keeps its pitch);
+  // the whole-video speed applies on top, to the voice too.
+  const speed = options.speed ?? 1;
+  const rate = speedAt(currentTime, parts) * speed;
+  const appliedRateRef = useRef<number | null>(null);
   useEffect(() => {
-    player.preservesPitch = true;
-    if (Math.abs(player.playbackRate - rate) > 0.001)
+    if (
+      appliedRateRef.current !== null &&
+      Math.abs(appliedRateRef.current - rate) < 0.001
+    )
+      return;
+    // Applied just AFTER this update (not in the middle of it): changing
+    // the rate makes the player report the time again, which must not
+    // start a new update while this one is still running (endless loop).
+    const timer = setTimeout(() => {
+      appliedRateRef.current = rate;
+      player.preservesPitch = true;
       player.playbackRate = rate;
+    }, 0);
+    return () => clearTimeout(timer);
   }, [player, rate]);
+  useEffect(() => {
+    voice.preservesPitch = true;
+    if (Math.abs(voice.playbackRate - speed) > 0.001)
+      voice.playbackRate = speed;
+  }, [voice, speed]);
 
   // Without a voice track the video's sound is back to normal.
   useEffect(() => {

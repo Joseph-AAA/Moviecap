@@ -11,15 +11,17 @@ export async function exportTrimmedRange(
   projectId: string,
   start: number,
   end: number,
+  /** Whole-video speed (1 = normal). */
+  speed = 1,
 ): Promise<string> {
   // Loaded only when used: apps without its native code (e.g. Expo Go on
   // an iPhone) would crash at start if it were imported at the top.
-  let trim: typeof import("react-native-video-trim").trim;
+  type VideoTrim = typeof import("react-native-video-trim");
+  let trim: VideoTrim["trim"];
   try {
-    trim = (
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      require("react-native-video-trim") as typeof import("react-native-video-trim")
-    ).trim;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const lib = require("react-native-video-trim") as VideoTrim;
+    trim = lib.trim;
   } catch {
     throw new Error(
       "Export needs the MovieCap app (not available in Expo Go).",
@@ -35,7 +37,7 @@ export async function exportTrimmedRange(
     removeAfterFailedToSavePhoto: false,
     enablePreciseTrimming: true,
     removeAudio: false,
-    speed: 1.0,
+    speed,
   });
 
   if (!result.success || !result.outputPath) {

@@ -14,8 +14,8 @@ import {
 } from "./frame.ts";
 
 describe("frames", () => {
-  it("neon is 5 px and gold 4 px; a frame counts as an effect", () => {
-    assert.equal(defaultFrame("neon").thickness, 5);
+  it("neon is 20 px and gold 4 px; a frame counts as an effect", () => {
+    assert.equal(defaultFrame("neon").thickness, 20);
     assert.equal(defaultFrame("gold").thickness, 4);
     const config = { ...createEmptyEditConfig("file:///v.mp4", 10), frame: defaultFrame("gold") };
     assert.equal(hasEditEffects(config), true);
@@ -57,5 +57,31 @@ describe("frames", () => {
     const graph = args[args.indexOf("-filter_complex") + 1];
     assert.ok(graph.indexOf("drawbox") < graph.indexOf("[sub0]"));
     assert.ok(graph.endsWith("[vout]"));
+  });
+});
+
+describe("whole-video speed", () => {
+  const base = {
+    listPath: "/l.txt",
+    inputPath: "/in.mp4",
+    outputPath: "/o.mp4",
+    rangeStart: 0,
+    duration: 12,
+    hasAudio: true,
+    source: { width: 720, height: 1280, frameRate: 30, hasAudio: true, videoBitrate: 2_000_000 },
+    encoder: "mpeg4" as const,
+  };
+  it("1.5x: picture and sound sped up last; output 8 s", () => {
+    const args = buildFinalArgs({ ...base, speed: 1.5, frame: defaultFrame("gold") });
+    const graph = args[args.indexOf("-filter_complex") + 1];
+    assert.match(graph, /\[vout\]setpts=PTS\/1\.5,fps=30\[vspeed\]/);
+    assert.match(graph, /\[1:a\]atempo=1\.5\[aspeed\]/);
+    assert.equal(args[args.lastIndexOf("-t") + 1], "8");
+  });
+  it("a speed change alone counts as an effect; 1x adds nothing", () => {
+    const config = { ...createEmptyEditConfig("file:///v.mp4", 10), speed: 0.75 };
+    assert.equal(hasEditEffects(config), true);
+    const args = buildFinalArgs({ ...base, speed: 1 });
+    assert.ok(!args.includes("-filter_complex"));
   });
 });

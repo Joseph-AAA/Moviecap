@@ -34,6 +34,7 @@ export default function AudioPanel({
   onOriginalVolume,
   onDelete,
   onDone,
+  onSetDefault,
   onDraggingChange,
 }: {
   audios: AudioLayer[];
@@ -50,6 +51,8 @@ export default function AudioPanel({
   onOriginalVolume: (value: number, final: boolean) => void;
   onDelete: (id: string) => void;
   onDone: () => void;
+  /** Save the picked item as a default for every NEW video. */
+  onSetDefault?: (id: string) => void;
   onDraggingChange?: (dragging: boolean) => void;
 }) {
   const selected = audios.find((a) => a.id === selectedId) ?? null;
@@ -161,6 +164,17 @@ export default function AudioPanel({
             On LAYERS: drag the orange bar to change when it plays, drag its
             ends to make it shorter.
           </Text>
+          {onSetDefault && (
+            <Pressable
+              onPress={() => onSetDefault(selected.id)}
+              style={styles.starButton}
+              accessibilityLabel="Set as default for new videos"
+            >
+              <Text style={styles.starText}>
+                ⭐ Set as default (new videos)
+              </Text>
+            </Pressable>
+          )}
           <View style={styles.footer}>
             <Pressable onPress={() => onDelete(selected.id)} hitSlop={6}>
               <Text style={styles.delete}>Delete</Text>
@@ -176,6 +190,16 @@ export default function AudioPanel({
 }
 
 const styles = StyleSheet.create({
+  starButton: {
+    alignSelf: "flex-start",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#FACC15",
+    backgroundColor: "rgba(250,204,21,0.12)",
+  },
+  starText: { color: "#FDE68A", fontSize: 13, fontWeight: "700" },
   card: {
     backgroundColor: C.card,
     borderRadius: 14,

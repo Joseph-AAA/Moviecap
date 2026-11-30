@@ -35,6 +35,7 @@ export default function TextPanel({
   onChange,
   onDelete,
   onDone,
+  onSetDefault,
 }: {
   texts: TextLayer[];
   selectedId: string | null;
@@ -44,6 +45,8 @@ export default function TextPanel({
   onDelete: (id: string) => void;
   /** Finish editing (unselect the text). */
   onDone: () => void;
+  /** Save the picked text as a default for every NEW video. */
+  onSetDefault?: (id: string) => void;
 }) {
   const selected = texts.find((t) => t.id === selectedId) ?? null;
 
@@ -79,6 +82,9 @@ export default function TextPanel({
           onChange={(patch) => onChange(selected.id, patch)}
           onDelete={() => onDelete(selected.id)}
           onDone={onDone}
+          onSetDefault={
+            onSetDefault ? () => onSetDefault(selected.id) : undefined
+          }
         />
       )}
     </View>
@@ -90,11 +96,13 @@ function TextEditor({
   onChange,
   onDelete,
   onDone,
+  onSetDefault,
 }: {
   layer: TextLayer;
   onChange: (patch: Partial<TextLayer>) => void;
   onDelete: () => void;
   onDone: () => void;
+  onSetDefault?: () => void;
 }) {
   // Typed words stay local (no cursor jumps) and are saved as you type.
   const [draft, setDraft] = useState(layer.text);
@@ -207,6 +215,15 @@ function TextEditor({
         On the video: drag to move · right handle = width · corner = size. On
         LAYERS: drag the bar to change when it shows.
       </Text>
+      {onSetDefault && (
+        <Pressable
+          onPress={onSetDefault}
+          style={styles.starButton}
+          accessibilityLabel="Set as default for new videos"
+        >
+          <Text style={styles.starText}>⭐ Set as default (new videos)</Text>
+        </Pressable>
+      )}
       <View style={styles.boxRow}>
         <Pressable onPress={onDelete} hitSlop={6}>
           <Text style={styles.delete}>Delete {textName(layer)}</Text>
@@ -256,6 +273,16 @@ function Swatches({
 }
 
 const styles = StyleSheet.create({
+  starButton: {
+    alignSelf: "flex-start",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#FACC15",
+    backgroundColor: "rgba(250,204,21,0.12)",
+  },
+  starText: { color: "#FDE68A", fontSize: 13, fontWeight: "700" },
   card: {
     backgroundColor: C.card,
     borderRadius: 14,

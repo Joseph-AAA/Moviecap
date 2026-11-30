@@ -20,10 +20,13 @@ export default function AudioLayersPlayback({
   audios,
   currentTime,
   isPlaying,
+  speed = 1,
 }: {
   audios: AudioLayer[];
   currentTime: number;
   isPlaying: boolean;
+  /** Whole-video speed (1 = normal). */
+  speed?: number;
 }) {
   return (
     <>
@@ -33,6 +36,7 @@ export default function AudioLayersPlayback({
           layer={a}
           currentTime={currentTime}
           isPlaying={isPlaying}
+          speed={speed}
         />
       ))}
     </>
@@ -43,10 +47,12 @@ function OneAudio({
   layer,
   currentTime,
   isPlaying,
+  speed,
 }: {
   layer: AudioLayer;
   currentTime: number;
   isPlaying: boolean;
+  speed: number;
 }) {
   const player = useVideoPlayer(layer.uri, (p) => {
     p.loop = false;
@@ -58,6 +64,10 @@ function OneAudio({
   useEffect(() => {
     player.volume = Math.max(0, Math.min(1, layer.volume));
   }, [player, layer.volume]);
+  useEffect(() => {
+    player.preservesPitch = true;
+    player.playbackRate = speed;
+  }, [player, speed]);
 
   // Heard only while playing inside its time.
   const shouldPlay = isPlaying && inside;

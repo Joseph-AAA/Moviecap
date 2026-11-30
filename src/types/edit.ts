@@ -348,6 +348,8 @@ export interface EditConfig {
   };
   audio: AudioSettings;
   subtitles: SubtitleSettings;
+  /** Speed of the whole finished video, 0.5-2 (missing = 1, normal). */
+  speed?: number;
   /** Border around the video (missing = no frame). */
   frame?: FrameSettings | null;
   /** AI Dub: Burmese lines (missing on edits saved before AI Dub). */

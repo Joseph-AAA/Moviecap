@@ -5,6 +5,8 @@ import { ActivityIndicator, Alert, Pressable, Text, View } from "react-native";
 import { MovieCapColors as C } from "@/constants/theme";
 import { keepExportAlive } from "../../../modules/moviecap-ffmpeg";
 import { exportTrimmedRange } from "@/services/render/exportTrim";
+import { saveClipToGallery, shareClip } from "@/services/shareClip";
+
 import {
   isRenderingAvailable,
   RenderCancelledError,
@@ -16,6 +18,12 @@ import {
 import { hasEditEffects } from "@/services/timeline/editTimeline";
 import type { EditConfig } from "@/types/edit";
 import { formatClipDuration } from "@/utils/exportFormat";
+
+const showShareError = (error: unknown) =>
+  Alert.alert(
+    "Could not do that",
+    error instanceof Error ? error.message : String(error),
+  );
 
 interface ExportCardProps {
   projectId: string;
@@ -35,7 +43,12 @@ interface ExportCardProps {
   prepareSubtitles?: () => Promise<SubtitleImageInput[]>;
   /** Text layers drawn as images for this export. */
   prepareLayers?: () => Promise<LayerImageInput[]>;
+  /** Choose the speed of the whole finished video. */
+  onSpeedChange?: (speed: number) => void;
 }
+
+/** Speeds offered for the whole finished video. */
+const SPEEDS = [0.5, 0.75, 1, 1.1, 1.25, 1.5, 2];
 
 const MIN_EXPORT_SECONDS = 0.5;
 const WHOLE_VIDEO_TOLERANCE = 0.25;
@@ -58,11 +71,13 @@ export default function ExportCard({
   onExportEnd,
   prepareSubtitles,
   prepareLayers,
+  onSpeedChange,
 }: ExportCardProps) {
   const [progress, setProgress] = useState<number | null>(null);
   const [isTrimming, setIsTrimming] = useState(false);
   const renderRef = useRef<RenderHandle | null>(null);
 
+  const speed = config?.speed ?? 1;
   const withEffects = config !== null && hasEditEffects(config);
   const canRender = isRenderingAvailable();
   const isWhole =
@@ -80,11 +95,32 @@ export default function ExportCard({
       : `Export ${rangeText} · effects need the latest app build`
     : `Export ${rangeText} · no effects`;
 
-  const done = () => {
+  const done = (uri: string) => {
     onExported?.();
     Alert.alert(
       "Export saved",
-      "Find it under Trimmed Clips on the Projects page. Your original video is unchanged.",
+      "It is in MovieCap under Recent Clips. Save it to your Gallery or share it now?",
+      [
+        { text: "Later", style: "cancel" },
+        {
+          text: "📤 Share",
+          onPress: () => void shareClip(uri).catch(showShareError),
+        },
+        {
+          text: "💾 Save to Gallery",
+          onPress: () =>
+            void saveClipToGallery(uri)
+              .then((ok) =>
+                Alert.alert(
+                  ok ? "Saved to Gallery" : "Not saved",
+                  ok
+                    ? "Find it in your phone's Gallery / Photos."
+                    : "Please allow MovieCap to save to your photos and try again.",
+                ),
+              )
+              .catch(showShareError),
+        },
+      ],
     );
   };
 
@@ -92,8 +128,9 @@ export default function ExportCard({
     try {
       setIsTrimming(true);
       keepExportAlive(true);
-      await exportTrimmedRange(sourceUri, projectId, range.start, range.end);
-      done();
+      done(
+        await exportTrimmedRange(sourceUri, projectId, range.start, range.end),
+      );
     } catch (error) {
       console.error("Export failed:", error);
       Alert.alert(
@@ -140,8 +177,7 @@ export default function ExportCard({
         layers,
       );
       renderRef.current = handle;
-      await handle.done;
-      done();
+      done(await handle.done);
     } catch (error) {
       if (!(error instanceof RenderCancelledError)) {
         console.error("Render failed:", error);
@@ -200,7 +236,54 @@ export default function ExportCard({
     >
       <Text style={{ color: C.secondaryText, fontSize: 12 }}>
         {summary} · {formatClipDuration(length)}
+        {speed !== 1 ? ` → ${formatClipDuration(length / speed)}` : ""}
       </Text>
+
+      {/* Speed of the whole finished video (picture and all sound). */}
+      {onSpeedChange && (
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: C.text, fontSize: 13, fontWeight: "600" }}>
+            ⏩ Speed
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {SPEEDS.map((s) => {
+              const on = Math.abs(s - speed) < 0.001;
+              return (
+                <Pressable
+                  key={s}
+                  onPress={() => onSpeedChange(s)}
+                  disabled={isBusy}
+                  style={{
+                    paddingHorizontal: 11,
+                    paddingVertical: 6,
+                    borderRadius: 14,
+                    borderWidth: 1,
+                    borderColor: on ? C.primaryLight : C.border,
+                    backgroundColor: on
+                      ? "rgba(139,92,246,0.18)"
+                      : "transparent",
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: on ? C.text : C.secondaryText,
+                      fontSize: 13,
+                      fontWeight: on ? "700" : "500",
+                    }}
+                  >
+                    {s}×
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {speed !== 1 && (
+            <Text style={{ color: C.secondaryText, fontSize: 12 }}>
+              The preview plays at {speed}× too. Voices keep their normal pitch.
+            </Text>
+          )}
+        </View>
+      )}
 
       {progress !== null ? (
         <View style={{ gap: 8 }}>

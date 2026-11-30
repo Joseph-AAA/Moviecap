@@ -23,6 +23,8 @@ interface DubVoiceSectionProps {
   voice: DubVoice | null;
   /** Making the voice: lines done / total, or null when idle. */
   progress: { done: number; total: number } | null;
+  /** What it is waiting for right now (e.g. Gemini's limit). */
+  status?: string | null;
   error: string | null;
   disabled?: boolean;
   originalVolume: number;
@@ -47,6 +49,7 @@ interface DubVoiceSectionProps {
 export default function DubVoiceSection({
   voice,
   progress,
+  status,
   error,
   disabled,
   originalVolume,
@@ -113,14 +116,20 @@ export default function DubVoiceSection({
       <Text style={styles.title}>BURMESE VOICE</Text>
 
       {busy ? (
-        <View style={styles.busyRow}>
-          <ActivityIndicator color={C.primaryLight} />
-          <Text style={styles.busyText}>
-            Making voice… {progress.done} / {progress.total} lines
+        <View style={{ gap: 4 }}>
+          <View style={styles.busyRow}>
+            <ActivityIndicator color={C.primaryLight} />
+            <Text style={styles.busyText}>
+              Making voice… {progress.done} / {progress.total} lines
+            </Text>
+            <Pressable onPress={onCancel} hitSlop={8}>
+              <Text style={styles.link}>Cancel</Text>
+            </Pressable>
+          </View>
+          {status ? <Text style={styles.meta}>⏳ {status}</Text> : null}
+          <Text style={styles.meta}>
+            Finished lines are kept: if it stops, it continues from there.
           </Text>
-          <Pressable onPress={onCancel} hitSlop={8}>
-            <Text style={styles.link}>Cancel</Text>
-          </Pressable>
         </View>
       ) : showPicker ? (
         <>

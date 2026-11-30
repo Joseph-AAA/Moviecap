@@ -12,7 +12,16 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import { AUTO_DUB_NEW_SETTING } from "@/constants/settings";
+import {
+  APPLY_MY_DEFAULTS_SETTING,
+  AUTO_DUB_NEW_SETTING,
+} from "@/constants/settings";
+import {
+  loadMyDefaults,
+  removeMyDefault,
+  saveFrameDefault,
+} from "@/services/myDefaultsStore";
+import type { MyDefaults } from "@/services/timeline/myDefaults";
 import { MovieCapColors as C } from "@/constants/theme";
 import { getAppSetting, saveAppSetting } from "@/services/database";
 import {
@@ -34,8 +43,17 @@ export default function StorageScreen() {
   const [cleaning, setCleaning] = useState(false);
   // AI Dub runs by itself on new videos unless switched off here.
   const [autoDub, setAutoDub] = useState(true);
+  // "My defaults": items added to every NEW video.
+  const [myDefaults, setMyDefaults] = useState<MyDefaults | null>(null);
+  const [applyDefaults, setApplyDefaults] = useState(true);
 
   const load = useCallback(() => {
+    loadMyDefaults()
+      .then(setMyDefaults)
+      .catch(() => {});
+    getAppSetting(APPLY_MY_DEFAULTS_SETTING)
+      .then((value) => setApplyDefaults(value !== "off"))
+      .catch(() => {});
     getAppSetting(AUTO_DUB_NEW_SETTING)
       .then((value) => setAutoDub(value !== "off"))
       .catch(() => {});
@@ -123,6 +141,105 @@ export default function StorageScreen() {
             </View>
           </View>
 
+          <Text style={styles.section}>MY DEFAULTS</Text>
+          <View style={styles.card}>
+            <View style={styles.row}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowLabel}>
+                  ⭐ Add my defaults to new videos
+                </Text>
+                <Text style={styles.rowHint}>
+                  Saved with “⭐ Set as default” in the Edit page (text, image,
+                  video, music, frame).
+                </Text>
+              </View>
+              <Switch
+                value={applyDefaults}
+                onValueChange={(on) => {
+                  setApplyDefaults(on);
+                  saveAppSetting(
+                    APPLY_MY_DEFAULTS_SETTING,
+                    on ? "on" : "off",
+                  ).catch(() => {});
+                }}
+              />
+            </View>
+            {myDefaults &&
+            myDefaults.texts.length +
+              myDefaults.images.length +
+              myDefaults.videos.length +
+              myDefaults.audios.length ===
+              0 &&
+            !myDefaults.frame ? (
+              <Text style={styles.rowHint}>Nothing saved yet.</Text>
+            ) : null}
+            {myDefaults &&
+              [
+                ...myDefaults.texts.map((t) => ({
+                  kind: "texts" as const,
+                  key: t.key,
+                  label: `T  ${t.text.split(String.fromCharCode(10))[0] || "Text"}`,
+                })),
+                ...myDefaults.images.map((i) => ({
+                  kind: "images" as const,
+                  key: i.key,
+                  label: "🖼  Image",
+                })),
+                ...myDefaults.videos.map((v) => ({
+                  kind: "videos" as const,
+                  key: v.key,
+                  label: `🎞  ${v.name || "Video"}`,
+                })),
+                ...myDefaults.audios.map((a) => ({
+                  kind: "audios" as const,
+                  key: a.key,
+                  label: `🎵  ${a.name || "Music"}`,
+                })),
+              ].map((item) => (
+                <View key={item.key} style={styles.row}>
+                  <Text
+                    style={[styles.rowLabel, { flex: 1 }]}
+                    numberOfLines={1}
+                  >
+                    {item.label}
+                  </Text>
+                  <Pressable
+                    hitSlop={8}
+                    onPress={() =>
+                      removeMyDefault(item.kind, item.key)
+                        .then(loadMyDefaults)
+                        .then(setMyDefaults)
+                        .catch(() => {})
+                    }
+                    accessibilityLabel="Remove this default"
+                  >
+                    <Text style={styles.remove}>✕ Remove</Text>
+                  </Pressable>
+                </View>
+              ))}
+            {myDefaults?.frame && (
+              <View style={styles.row}>
+                <Text style={[styles.rowLabel, { flex: 1 }]}>
+                  {myDefaults.frame.style === "neon"
+                    ? "⚡ Neon frame"
+                    : "✨ Gold frame"}{" "}
+                  · {myDefaults.frame.thickness} px
+                </Text>
+                <Pressable
+                  hitSlop={8}
+                  onPress={() =>
+                    saveFrameDefault(null)
+                      .then(loadMyDefaults)
+                      .then(setMyDefaults)
+                      .catch(() => {})
+                  }
+                >
+                  <Text style={styles.remove}>✕ Remove</Text>
+                </Pressable>
+              </View>
+            )}
+          </View>
+
           <Text style={styles.section}>STORAGE</Text>
           <View style={styles.card}>
             <Text style={styles.big}>{formatBytes(total)}</Text>
@@ -135,7 +252,11 @@ export default function StorageScreen() {
             <Row icon="🎬" label="Original videos" bytes={usage.originals} />
             <Row icon="📤" label="Exported clips" bytes={usage.exports} />
             <Row icon="🗣" label="Burmese voices" bytes={usage.voices} />
-            <Row icon="🖼" label="Thumbnails, images & settings" bytes={usage.other} />
+            <Row
+              icon="🖼"
+              label="Thumbnails, images & settings"
+              bytes={usage.other}
+            />
             <Row
               icon="✨"
               label="Edited previews"
@@ -246,6 +367,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: 12 },
   rowLabel: { color: C.text, fontSize: 14, fontWeight: "600" },
   rowHint: { color: C.secondaryText, fontSize: 11, marginTop: 1 },
+  remove: { color: "#F87171", fontSize: 13, fontWeight: "700" },
   rowValue: { color: C.text, fontSize: 14, fontWeight: "700" },
   button: {
     alignItems: "center",

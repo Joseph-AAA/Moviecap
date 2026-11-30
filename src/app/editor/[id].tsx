@@ -137,6 +137,15 @@ import {
   videoName,
 } from "@/services/timeline/layers";
 import {
+  isApplyMyDefaultsOn,
+  prepareMyDefaults,
+  saveAudioDefault,
+  saveFrameDefault,
+  saveImageDefault,
+  saveTextDefault,
+  saveVideoDefault,
+} from "@/services/myDefaultsStore";
+import {
   canPickAudioFile,
   deleteLayerFile,
   pickAudioFile,
@@ -488,6 +497,54 @@ export default function EditorScreen() {
     if (old) deleteLayerFile(old.uri);
   };
 
+  // "⭐ Set as default": this item is added to every NEW video.
+  const handleSetDefault = (
+    kind: "text" | "image" | "video" | "audio" | "frame",
+    layerId?: string,
+  ) => {
+    const config = latestEditRef.current;
+    if (!config || !videoDuration) return;
+    const custom = config.custom;
+    const save =
+      kind === "frame"
+        ? saveFrameDefault(config.frame ?? null)
+        : kind === "text"
+          ? (() => {
+              const t = custom.texts?.find((x) => x.id === layerId);
+              return t ? saveTextDefault(t, videoDuration) : null;
+            })()
+          : kind === "image"
+            ? (() => {
+                const i = custom.images?.find((x) => x.id === layerId);
+                return i ? saveImageDefault(i, videoDuration) : null;
+              })()
+            : kind === "video"
+              ? (() => {
+                  const v = custom.videos?.find((x) => x.id === layerId);
+                  return v ? saveVideoDefault(v, videoDuration) : null;
+                })()
+              : (() => {
+                  const a = custom.audios?.find((x) => x.id === layerId);
+                  return a ? saveAudioDefault(a, videoDuration) : null;
+                })();
+    if (!save) return;
+    save
+      .then(() =>
+        Alert.alert(
+          "⭐ Saved as default",
+          kind === "frame"
+            ? "New videos will get this frame."
+            : "New videos will get this too (same place, size and timing). See ⚙ Settings → My defaults.",
+        ),
+      )
+      .catch((err) =>
+        Alert.alert(
+          "Could not save",
+          err instanceof Error ? err.message : String(err),
+        ),
+      );
+  };
+
   // LAYERS timeline: move/resize a bar of any kind.
   const handleLayerTimes = (layerId: string, start: number, end: number) =>
     editNow((base) =>
@@ -579,6 +636,13 @@ export default function EditorScreen() {
         saveAppSetting(key, "done").catch(() => {});
         // 1. Default Edit (transitions + zoom-in freezes), like Apply Default.
         editNow((base) => (base.defaultEdit ? base : applyDefaultEdit(base)));
+        // 1b. My defaults (title text, logo, video logo, music, frame).
+        void isApplyMyDefaultsOn()
+          .then((on) => (on ? prepareMyDefaults(project.id) : null))
+          .then((add) => {
+            if (add) editNow(add);
+          })
+          .catch((err) => console.warn("My defaults not added:", err));
         // 2. AI Dub: translate, then the default Burmese voice (needs the
         //    key). Switched off for new videos (⚙): start with AI Dub off.
         getAppSetting(AUTO_DUB_NEW_SETTING)
@@ -608,6 +672,8 @@ export default function EditorScreen() {
     total: number;
   } | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  // What making the voice is waiting for (e.g. Gemini's limit), or null.
+  const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
   const voiceHandleRef = useRef<VoiceHandle | null>(null);
   useEffect(() => () => voiceHandleRef.current?.cancel(), []);
 
@@ -630,10 +696,19 @@ export default function EditorScreen() {
       options?.existing ?? null,
       // Deleted lines keep their voice pieces (restorable without Gemini).
       lines ? [] : (dub?.deleted ?? []).map((s) => s.id),
+      setVoiceStatus,
     );
     voiceHandleRef.current = handle;
     handle.done
       .then((voice) => {
+        // Lines Gemini never answered were skipped: say so (Apply changes
+        // makes only those).
+        const missing = segments.length - voice.lineCount;
+        if (missing > 0)
+          setVoiceError(
+            `${missing} ${missing === 1 ? "line" : "lines"} got no voice (Gemini did not answer). ` +
+              "Tap “Apply changes” to make only those.",
+          );
         editNow((base) => {
           if (!base.dub) return base;
           const first = !base.dub.voice;
@@ -659,6 +734,7 @@ export default function EditorScreen() {
       .finally(() => {
         if (voiceHandleRef.current === handle) voiceHandleRef.current = null;
         setVoiceProgress(null);
+        setVoiceStatus(null);
       });
   };
   useEffect(() => {
@@ -1031,6 +1107,8 @@ export default function EditorScreen() {
             },
             // The frame is drawn live on top too.
             frame: null,
+            // Speed is played live too (never rendered into the preview).
+            speed: 1,
             // The voice is played live too; it never needs a preview render.
             dub: null,
           }
@@ -1170,6 +1248,7 @@ export default function EditorScreen() {
                 onDurationLoaded={setVideoDuration}
                 onPlayheadChange={handlePlayheadChange}
                 seekRequest={seekRequest}
+                playbackSpeed={editConfig?.speed ?? 1}
                 dubAudio={
                   voiceTrack && dubOn
                     ? {
@@ -1212,9 +1291,11 @@ export default function EditorScreen() {
                       audios={audios}
                       currentTime={currentTime}
                       isPlaying={isPlaying}
+                      speed={editConfig?.speed ?? 1}
                     />
                     <VideoLayerOverlay
                       videos={videos}
+                      speed={editConfig?.speed ?? 1}
                       currentTime={currentTime}
                       rect={rect}
                       isPlaying={isPlaying}
@@ -1327,6 +1408,9 @@ export default function EditorScreen() {
                   onExportEnd={() => setPreviewRun((n) => n + 1)}
                   prepareSubtitles={prepareSubtitles}
                   prepareLayers={prepareLayers}
+                  onSpeedChange={(speed) =>
+                    editNow((base) => ({ ...base, speed }))
+                  }
                 />
               )}
 
@@ -1365,6 +1449,7 @@ export default function EditorScreen() {
               />
 
               <TextPanel
+                onSetDefault={(id) => handleSetDefault("text", id)}
                 texts={texts}
                 selectedId={selectedLayerId}
                 disabled={!videoDuration}
@@ -1375,6 +1460,7 @@ export default function EditorScreen() {
               />
 
               <ImagePanel
+                onSetDefault={(id) => handleSetDefault("image", id)}
                 images={images}
                 selectedId={selectedLayerId}
                 disabled={!videoDuration}
@@ -1387,12 +1473,14 @@ export default function EditorScreen() {
               />
 
               <FramePanel
+                onSetDefault={() => handleSetDefault("frame")}
                 frame={editConfig?.frame}
                 disabled={!videoDuration}
                 onChange={(frame) => editNow((base) => ({ ...base, frame }))}
               />
 
               <AudioPanel
+                onSetDefault={(id) => handleSetDefault("audio", id)}
                 audios={audios}
                 selectedId={selectedLayerId}
                 disabled={!videoDuration}
@@ -1411,6 +1499,7 @@ export default function EditorScreen() {
               />
 
               <VideoLayerPanel
+                onSetDefault={(id) => handleSetDefault("video", id)}
                 videos={videos}
                 selectedId={selectedLayerId}
                 disabled={!videoDuration}
@@ -1447,6 +1536,7 @@ export default function EditorScreen() {
                 <DubVoiceSection
                   voice={voiceTrack}
                   progress={voiceProgress}
+                  status={voiceStatus}
                   error={voiceError}
                   disabled={!videoDuration || !geminiKey || dubStage !== null}
                   originalVolume={originalVolume}

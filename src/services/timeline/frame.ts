@@ -10,7 +10,7 @@ export const FRAME_STYLES: {
   label: string;
   thickness: number;
 }[] = [
-  { style: "neon", label: "⚡ Neon (moving)", thickness: 5 },
+  { style: "neon", label: "⚡ Neon (moving)", thickness: 20 },
   { style: "gold", label: "✨ Gold double", thickness: 4 },
 ];
 

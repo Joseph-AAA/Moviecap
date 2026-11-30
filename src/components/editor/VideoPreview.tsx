@@ -60,6 +60,8 @@ interface VideoPreviewProps {
   onZoomChange?: (zoomed: boolean) => void;
   /** Fixed picture height (landscape: smaller, so the timelines fit). */
   videoHeight?: number;
+  /** Whole-video speed for the preview (1 = normal). */
+  playbackSpeed?: number;
   /** AI Dub: Burmese voice track played with the video, and both volumes (0-1). */
   dubAudio?: {
     /** null: no Burmese voice (only your own audio is mixed in). */
@@ -107,6 +109,7 @@ export default function VideoPreview({
   videoOverlay,
   aboveTimeline,
   videoHeight,
+  playbackSpeed = 1,
   onZoomChange,
   dubAudio,
 }: VideoPreviewProps) {
@@ -127,6 +130,7 @@ export default function VideoPreview({
     voiceVolume: dubAudio?.voiceVolume ?? 1,
     slowParts: dubAudio?.slowParts,
     mixing: dubAudio != null,
+    speed: playbackSpeed,
   });
   const [duration, setDuration] = useState(0);
   const [barWidth, setBarWidth] = useState(0);
@@ -268,6 +272,9 @@ export default function VideoPreview({
       return;
     }
 
+    // The same time again (e.g. reported while the play speed changes):
+    // nothing to redraw. Prevents an endless update loop.
+    if (Math.abs(time - currentTimeRef.current) < 0.005) return;
     currentTimeRef.current = time;
     setCurrentTime(time);
   });

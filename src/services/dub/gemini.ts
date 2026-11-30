@@ -247,7 +247,8 @@ export function classifyGeminiError(status: number, body: string): GeminiError {
     text.includes("resource_exhausted")
   ) {
     return new GeminiError(
-      "Gemini's limit is reached for now (on the free plan: the daily limit). Please wait a little and try again.",
+      "Gemini's limit is reached for now. Please wait a little and try again " +
+        "(a daily limit resets at midnight US time, about 3-4 pm in Malaysia).",
       "quota",
       status,
     );
