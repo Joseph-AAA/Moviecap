@@ -30,6 +30,7 @@ export default function ImagePanel({
   onChange,
   onDelete,
   onDone,
+  onSetDefault,
 }: {
   images: ImageLayer[];
   selectedId: string | null;
@@ -41,6 +42,8 @@ export default function ImagePanel({
   onChange: (id: string, patch: Partial<ImageLayer>) => void;
   onDelete: (id: string) => void;
   onDone: () => void;
+  /** Save the picked item as a default for every NEW video. */
+  onSetDefault?: (id: string) => void;
 }) {
   const selected = images.find((i) => i.id === selectedId) ?? null;
 
@@ -97,6 +100,17 @@ export default function ImagePanel({
             On the video: drag to move · corner = size. On LAYERS: drag the bar
             to change when it shows.
           </Text>
+          {onSetDefault && (
+            <Pressable
+              onPress={() => onSetDefault(selected.id)}
+              style={styles.starButton}
+              accessibilityLabel="Set as default for new videos"
+            >
+              <Text style={styles.starText}>
+                ⭐ Set as default (new videos)
+              </Text>
+            </Pressable>
+          )}
           <View style={styles.footer}>
             <View style={{ flexDirection: "row", gap: 16 }}>
               <Pressable onPress={() => onDelete(selected.id)} hitSlop={6}>
@@ -121,6 +135,16 @@ export default function ImagePanel({
 }
 
 const styles = StyleSheet.create({
+  starButton: {
+    alignSelf: "flex-start",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#FACC15",
+    backgroundColor: "rgba(250,204,21,0.12)",
+  },
+  starText: { color: "#FDE68A", fontSize: 13, fontWeight: "700" },
   card: {
     backgroundColor: C.card,
     borderRadius: 14,

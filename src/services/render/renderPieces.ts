@@ -472,6 +472,11 @@ export interface FinalArgsInput {
     at: number;
     volume: number;
   }[];
+  /**
+   * Speed of the whole finished video (0.5-2; 1 = normal). Applied last,
+   * to the picture and all sound together (voices keep their pitch).
+   */
+  speed?: number;
   /** Border around the picture for the whole video (null: none). */
   frame?: FrameSettings | null;
   /** Original sound volume when your own audio is mixed in (no voice). */
@@ -772,6 +777,25 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     audioMap = `${audioIndexes[0]}:a:0`;
   }
 
+  // ---- Speed: the finished picture and sound, faster or slower together.
+  const speed = Math.min(2, Math.max(0.5, input.speed ?? 1));
+  let finalLength = outDuration;
+  if (Math.abs(speed - 1) > 0.001) {
+    const videoIn = (finalVideo ?? "[0:v]").replace(/:0\]$/, "]");
+    graphParts.push(
+      `${videoIn.startsWith("[") ? videoIn : `[${videoIn}]`}setpts=PTS/${num(speed)},fps=${num(outputFps(source))}[vspeed]`,
+    );
+    finalVideo = "[vspeed]";
+    if (audioMap) {
+      const audioIn = audioMap.startsWith("[")
+        ? audioMap
+        : `[${audioMap.replace(/:0$/, "")}]`;
+      graphParts.push(`${audioIn}atempo=${num(speed)}[aspeed]`);
+      audioMap = "[aspeed]";
+    }
+    finalLength = outDuration / speed;
+  }
+
   const audioCodec = ["-c:a", "aac", "-b:a", "160k", "-ar", String(AUDIO_RATE)];
   return [
     "-y",
@@ -788,7 +812,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     ...(audioMap ? ["-map", audioMap, ...audioCodec] : []),
     ...videoCodecArgs(encoder, source, "final"),
     "-t",
-    num(outDuration),
+    num(finalLength),
     "-movflags",
     "+faststart",
     outputPath,

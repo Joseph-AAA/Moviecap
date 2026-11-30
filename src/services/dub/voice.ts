@@ -24,6 +24,12 @@ import {
 import { createProjectDirectory } from "@/services/videoStorage";
 import { voiceChanges } from "@/services/dub/lines";
 import { planVoice } from "@/services/timeline/stretch";
+import {
+  groupLines,
+  groupText,
+  RequestPacer,
+  splitAtPauses,
+} from "@/services/dub/voiceBatch";
 import type { DubSegment, DubVoice, DubVoiceLine } from "@/types/edit";
 
 export class VoiceCancelledError extends Error {
@@ -46,6 +52,39 @@ const sleep = (ms: number, signal: AbortSignal) =>
 /** The first model/API combination that worked, reused for later lines. */
 let workingRoute: { model: string; api: TtsApi } | null = null;
 
+/** Requests start at a steady pace under Google's per-minute limit. */
+const pacer = new RequestPacer(3000);
+
+/**
+ * Voice models whose DAILY limit was reached today: the next model (with
+ * its own daily limit) is used instead. Forgotten the next day.
+ */
+let exhausted = { day: "", models: new Set<string>() };
+function exhaustedModels(): Set<string> {
+  const day = new Date().toISOString().slice(0, 10);
+  if (exhausted.day !== day) exhausted = { day, models: new Set() };
+  return exhausted.models;
+}
+
+/** Model/API routes to try, the one that worked first; skips used-up models. */
+function ttsRoutes(): { model: string; api: TtsApi }[] {
+  const usedUp = exhaustedModels();
+  const all = TTS_MODELS.filter((m) => !usedUp.has(m)).flatMap((model) =>
+    (["generateContent", "interactions"] as TtsApi[]).map((api) => ({
+      model,
+      api,
+    })),
+  );
+  if (workingRoute && !usedUp.has(workingRoute.model)) {
+    const first = workingRoute;
+    return [
+      first,
+      ...all.filter((r) => r.model !== first.model || r.api !== first.api),
+    ];
+  }
+  return all;
+}
+
 /** A line that gets no answer within this time is asked again (then skipped). */
 const LINE_TIMEOUT_MS = 45000;
 const MAX_TIMEOUTS = 2;
@@ -66,19 +105,20 @@ async function speakLine(
   /** What the line is waiting for (shown to the user), or null when done. */
   onWait?: (status: string | null) => void,
 ): Promise<Pcm> {
-  const routes = workingRoute
-    ? [workingRoute]
-    : TTS_MODELS.flatMap((model) =>
-        (["generateContent", "interactions"] as TtsApi[]).map((api) => ({
-          model,
-          api,
-        })),
-      );
+  const routes = ttsRoutes();
+  if (routes.length === 0) {
+    throw new GeminiError(
+      "Today's Burmese voice limit at Google is reached (all voice models). " +
+        "It resets at midnight US time (about 3-4 pm in Malaysia). Finished lines are kept.",
+      "quota",
+    );
+  }
   let lastError: unknown = null;
   let timeouts = 0;
   let networkRetries = 0;
 
   for (const route of routes) {
+    if (exhaustedModels().has(route.model)) continue;
     for (let attempt = 0; attempt < 4; attempt++) {
       const { url, body } = buildTtsRequest(
         route.api,
@@ -86,6 +126,9 @@ async function speakLine(
         voice,
         text,
       );
+      // Steady pace: wait for this request's turn (no burst, no blocking).
+      const turn = pacer.reserve(Date.now());
+      if (turn > 0) await sleep(turn, signal);
       // This try gets its own time limit (a request with no answer would
       // otherwise wait forever and the voice would stop at e.g. 31 / 32).
       const attemptAbort = new AbortController();
@@ -138,8 +181,22 @@ async function speakLine(
         signal.removeEventListener("abort", forwardCancel);
       }
 
-      if (response.status === 429 && !isDailyLimit(answer) && attempt < 3) {
-        // Too many requests per minute: wait and retry.
+      if (response.status === 429 && isDailyLimit(answer)) {
+        // Today's limit for THIS model: continue with the next model.
+        exhaustedModels().add(route.model);
+        if (workingRoute?.model === route.model) workingRoute = null;
+        lastError = new GeminiError(
+          "Today's Burmese voice limit at Google is reached. It resets at " +
+            "midnight US time (about 3-4 pm in Malaysia). Finished lines are kept.",
+          "quota",
+          429,
+        );
+        onWait?.("Today's limit reached on one voice model, using the other…");
+        break;
+      }
+      if (response.status === 429 && attempt < 3) {
+        // Too many requests per minute: go slower from now on, wait, retry.
+        pacer.slowDown();
         const seconds = retryDelaySeconds(answer);
         onWait?.(`Waiting for Gemini's limit… about ${Math.ceil(seconds)} s`);
         await sleep(seconds * 1000, signal);
@@ -174,6 +231,32 @@ async function speakLine(
   throw (
     lastError ?? new GeminiError("Gemini could not make the voice.", "other")
   );
+}
+
+/**
+ * Several lines (same voice) in ONE request, cut back into one piece per
+ * line at the pauses. Null when the audio can't be cut cleanly: then the
+ * lines are spoken one by one.
+ */
+async function speakGroup(
+  texts: string[],
+  voice: string,
+  apiKey: string,
+  signal: AbortSignal,
+  onWait?: (status: string | null) => void,
+): Promise<Pcm[] | null> {
+  const pcm = await speakLine(groupText(texts), voice, apiKey, signal, onWait);
+  const ranges = splitAtPauses(
+    pcm.samples,
+    pcm.sampleRate,
+    texts.length,
+    texts.map((t) => t.length),
+  );
+  if (!ranges) return null;
+  return ranges.map(([a, b]) => ({
+    sampleRate: pcm.sampleRate,
+    samples: trimSilence(pcm.samples.subarray(a, b), pcm.sampleRate),
+  }));
 }
 
 /** All pieces are placed at this rate (Gemini speaks 24 kHz). */
@@ -355,49 +438,101 @@ export function makeBurmeseVoice(
       let firstError: unknown = null;
       onProgress(finished, needed.length);
 
-      // 1. Speak only the lines that need it (two at a time).
+      // 1. Speak only the lines that need it: several lines per request
+      //    (same voice), two requests at a time, at a steady pace.
+      const groups = groupLines(
+        toSpeak.map((segment) => ({
+          segment,
+          text: segment.text,
+          voice: voiceForLine(voice, segment),
+        })),
+      );
+      const savePiece = async (
+        segment: DubSegment,
+        lineVoice: string,
+        pcm: Pcm,
+      ) => {
+        const file = new File(piecesDir, `${segment.id}-${Date.now()}.wav`);
+        await file.write(wavBytes(pcm.samples, pcm.sampleRate));
+        pieces[segment.id] = {
+          uri: file.uri,
+          text: segment.text,
+          voice: lineVoice,
+          start: segment.start,
+          end: segment.end,
+        };
+        // Saved at once: kept even if the rest stops.
+        progress[segment.id] = pieces[segment.id];
+        void saveProgress();
+        finished++;
+        onProgress(finished, needed.length);
+      };
+      const lineFailed = (error: unknown) => {
+        if (abort.signal.aborted) throw new VoiceCancelledError();
+        const kind = error instanceof GeminiError ? error.kind : "other";
+        // Stop everything for problems every line would have.
+        if (
+          kind === "key" ||
+          kind === "quota" ||
+          kind === "network" ||
+          kind === "model"
+        )
+          throw error;
+        failed++;
+        firstError ??= error;
+        onStatus?.(null);
+        finished++;
+        onProgress(finished, needed.length);
+      };
+      // One line on its own (also the fallback when a group can't be cut).
+      const speakOne = async (item: (typeof groups)[number][number]) => {
+        try {
+          const pcm = await speakLine(
+            item.text,
+            item.voice,
+            apiKey,
+            abort.signal,
+            onStatus,
+          );
+          await savePiece(item.segment, item.voice, pcm);
+        } catch (error) {
+          lineFailed(error);
+        }
+      };
+
       let next = 0;
       const worker = async () => {
-        while (next < toSpeak.length) {
-          const segment = toSpeak[next++];
+        while (next < groups.length) {
+          const group = groups[next++];
+          if (group.length === 1) {
+            await speakOne(group[0]);
+            continue;
+          }
+          let cut: Pcm[] | null = null;
           try {
-            const lineVoice = voiceForLine(voice, segment);
-            const pcm = await speakLine(
-              segment.text,
-              lineVoice,
+            cut = await speakGroup(
+              group.map((g) => g.text),
+              group[0].voice,
               apiKey,
               abort.signal,
               onStatus,
             );
-            const file = new File(piecesDir, `${segment.id}-${Date.now()}.wav`);
-            await file.write(wavBytes(pcm.samples, pcm.sampleRate));
-            pieces[segment.id] = {
-              uri: file.uri,
-              text: segment.text,
-              voice: lineVoice,
-              start: segment.start,
-              end: segment.end,
-            };
-            // Saved at once: kept even if the rest stops.
-            progress[segment.id] = pieces[segment.id];
-            void saveProgress();
           } catch (error) {
             if (abort.signal.aborted) throw new VoiceCancelledError();
             const kind = error instanceof GeminiError ? error.kind : "other";
-            // Stop everything for problems every line would have.
-            if (
-              kind === "key" ||
-              kind === "quota" ||
-              kind === "network" ||
-              kind === "model"
-            )
+            if (kind === "key" || kind === "quota" || kind === "model")
               throw error;
-            failed++;
-            firstError ??= error;
-            onStatus?.(null);
+            cut = null; // e.g. no answer: try the lines one by one
           }
-          finished++;
-          onProgress(finished, needed.length);
+          console.log(
+            `Voice group of ${group.length} lines: ${cut ? "cut OK" : "fallback, one by one"}`,
+          );
+          if (cut) {
+            for (let i = 0; i < group.length; i++)
+              await savePiece(group[i].segment, group[i].voice, cut[i]);
+          } else {
+            for (const item of group) await speakOne(item);
+          }
         }
       };
       await Promise.all([worker(), worker()]);

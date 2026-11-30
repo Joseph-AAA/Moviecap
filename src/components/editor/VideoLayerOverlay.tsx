@@ -37,6 +37,7 @@ export default function VideoLayerOverlay({
   rect,
   selectedId,
   isPlaying,
+  speed = 1,
   onSelect,
   onCommit,
   onDelete,
@@ -47,6 +48,8 @@ export default function VideoLayerOverlay({
   rect: VideoContentRect;
   selectedId: string | null;
   isPlaying: boolean;
+  /** Whole-video speed (1 = normal). */
+  speed?: number;
   onSelect: (id: string | null) => void;
   onCommit: (id: string, patch: Patch) => void;
   onDelete: (id: string) => void;
@@ -75,6 +78,7 @@ export default function VideoLayerOverlay({
           rect={rect}
           currentTime={currentTime}
           isPlaying={isPlaying}
+          speed={speed}
           isActive={active.includes(i)}
           isEditing={i.id === selectedId && !isPlaying}
           canSelect={!isPlaying}
@@ -93,6 +97,7 @@ function ImageItem({
   rect,
   currentTime,
   isPlaying,
+  speed,
   isActive,
   isEditing,
   canSelect,
@@ -105,6 +110,7 @@ function ImageItem({
   rect: VideoContentRect;
   currentTime: number;
   isPlaying: boolean;
+  speed: number;
   isActive: boolean;
   isEditing: boolean;
   canSelect: boolean;
@@ -128,6 +134,10 @@ function ImageItem({
     player.volume = layer.hasAudio ? Math.max(0, Math.min(1, layer.volume)) : 0;
     player.muted = !layer.hasAudio || layer.volume <= 0;
   }, [player, layer.volume, layer.hasAudio]);
+  useEffect(() => {
+    player.preservesPitch = true;
+    player.playbackRate = speed;
+  }, [player, speed]);
   const shouldPlay = isPlaying && isActive;
   useEffect(() => {
     player.currentTime = fileTime;

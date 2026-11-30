@@ -30,6 +30,7 @@ export default function VideoLayerPanel({
   onChange,
   onDelete,
   onDone,
+  onSetDefault,
   onDraggingChange,
 }: {
   videos: VideoLayer[];
@@ -41,6 +42,8 @@ export default function VideoLayerPanel({
   onChange: (id: string, patch: Partial<VideoLayer>, final: boolean) => void;
   onDelete: (id: string) => void;
   onDone: () => void;
+  /** Save the picked item as a default for every NEW video. */
+  onSetDefault?: (id: string) => void;
   onDraggingChange?: (dragging: boolean) => void;
 }) {
   const selected = videos.find((v) => v.id === selectedId) ?? null;
@@ -128,6 +131,17 @@ export default function VideoLayerPanel({
             On the video: drag to move · corner = size. On LAYERS: drag the
             purple bar to change when it plays.
           </Text>
+          {onSetDefault && (
+            <Pressable
+              onPress={() => onSetDefault(selected.id)}
+              style={styles.starButton}
+              accessibilityLabel="Set as default for new videos"
+            >
+              <Text style={styles.starText}>
+                ⭐ Set as default (new videos)
+              </Text>
+            </Pressable>
+          )}
           <View style={styles.footer}>
             <Pressable onPress={() => onDelete(selected.id)} hitSlop={6}>
               <Text style={styles.delete}>Delete</Text>
@@ -143,6 +157,16 @@ export default function VideoLayerPanel({
 }
 
 const styles = StyleSheet.create({
+  starButton: {
+    alignSelf: "flex-start",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#FACC15",
+    backgroundColor: "rgba(250,204,21,0.12)",
+  },
+  starText: { color: "#FDE68A", fontSize: 13, fontWeight: "700" },
   card: {
     backgroundColor: C.card,
     borderRadius: 14,

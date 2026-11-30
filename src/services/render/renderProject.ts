@@ -315,6 +315,7 @@ function startRender(job: RenderJob): RenderHandle {
             }),
           originalVolume: config.audio.originalVolume,
           frame: config.frame ?? null,
+          speed: config.speed ?? 1,
           // Videos on top inside the exported range (cut to fit it).
           videos: (config.custom.videos ?? [])
             .filter((v) => v.end > range.start && v.start < range.end)

@@ -21,10 +21,13 @@ export default function FramePanel({
   frame,
   disabled,
   onChange,
+  onSetDefault,
 }: {
   frame: FrameSettings | null | undefined;
   disabled?: boolean;
   onChange: (frame: FrameSettings | null) => void;
+  /** Save this frame as the default for every NEW video. */
+  onSetDefault?: () => void;
 }) {
   const [custom, setCustom] = useState(false);
   const set = (patch: Partial<FrameSettings>) =>
@@ -123,6 +126,16 @@ export default function FramePanel({
         </View>
       )}
 
+      {frame && onSetDefault && (
+        <Pressable
+          onPress={onSetDefault}
+          style={styles.starButton}
+          accessibilityLabel="Set this frame as default for new videos"
+        >
+          <Text style={styles.starText}>⭐ Set as default (new videos)</Text>
+        </Pressable>
+      )}
+
       <Text style={styles.hint}>
         {frame
           ? "Shown around the whole video (also in the export). Burmese subtitles stay on top."
@@ -172,6 +185,16 @@ function Stepper({
 }
 
 const styles = StyleSheet.create({
+  starButton: {
+    alignSelf: "flex-start",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#FACC15",
+    backgroundColor: "rgba(250,204,21,0.12)",
+  },
+  starText: { color: "#FDE68A", fontSize: 13, fontWeight: "700" },
   card: {
     backgroundColor: C.card,
     borderRadius: 14,
