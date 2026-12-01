@@ -14,6 +14,7 @@ import {
 } from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
+import type { RecapOptions } from "@/services/dub/gemini";
 import { SPEAKER_LABELS } from "@/services/dub/geminiTts";
 import type { SubtitleLook } from "@/components/editor/subtitleText";
 import type { TranscribeStage } from "@/services/dub/transcribe";
@@ -39,7 +40,8 @@ interface DubPanelProps {
   disabled?: boolean;
   /** Line under the playhead (highlighted). */
   currentTime: number;
-  onStart: () => void;
+  /** Start: translate the dialogue, or (recap) write a story narration. */
+  onStart: (recap?: RecapOptions) => void;
   onCancel: () => void;
   onSaveKey: (key: string | null) => void;
   onSeek: (time: number) => void;
@@ -170,6 +172,21 @@ export default function DubPanel({
   const busy = stage !== null;
   const hasKey = Boolean(apiKey);
 
+  // What to write: the actors' lines translated, or a recap narration.
+  const [style, setStyle] = useState<"dialogue" | "recap">(
+    dub?.mode === "recap" ? "recap" : "dialogue",
+  );
+  const [recapLength, setRecapLength] = useState<"short" | "detailed">(
+    "detailed",
+  );
+  const [tone, setTone] = useState("");
+  const begin = () =>
+    onStart(
+      style === "recap"
+        ? { length: recapLength, tone: tone.trim() }
+        : undefined,
+    );
+
   const start = () => {
     if (!hasKey) {
       setKeyOpen(true);
@@ -181,18 +198,21 @@ export default function DubPanel({
         "The current Burmese lines (and any changes you made) will be replaced.",
         [
           { text: "Cancel", style: "cancel" },
-          { text: "Translate again", style: "destructive", onPress: onStart },
+          { text: "Make new lines", style: "destructive", onPress: begin },
         ],
       );
       return;
     }
     Alert.alert(
-      "Send the sound to Gemini?",
-      "The video's sound is sent to Google Gemini to be understood and translated. " +
-        "On the free plan Google may use it to improve its products.",
+      style === "recap"
+        ? "Send the video to Gemini?"
+        : "Send the sound to Gemini?",
+      style === "recap"
+        ? "A small copy of the video (pictures and sound) is sent to Google Gemini, which writes a Burmese recap narration."
+        : "The video's sound is sent to Google Gemini to be understood and translated.",
       [
         { text: "Cancel", style: "cancel" },
-        { text: "Send", onPress: onStart },
+        { text: "Send", onPress: begin },
       ],
     );
   };
@@ -224,8 +244,78 @@ export default function DubPanel({
         </Text>
       ) : (
         <>
+          {/* What AI Dub writes. */}
+          {!busy && (
+            <View style={{ gap: 8 }}>
+              <View style={styles.styleRow}>
+                {(
+                  [
+                    { id: "dialogue", label: "🗣 Translate dialogue" },
+                    { id: "recap", label: "🎙 Recap narration" },
+                  ] as const
+                ).map((o) => (
+                  <Pressable
+                    key={o.id}
+                    onPress={() => setStyle(o.id)}
+                    style={[
+                      styles.styleChip,
+                      style === o.id && styles.styleChipOn,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.styleChipText,
+                        style === o.id && styles.styleChipTextOn,
+                      ]}
+                    >
+                      {o.label}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              {style === "recap" && (
+                <>
+                  <View style={styles.styleRow}>
+                    {(
+                      [
+                        { id: "short", label: "Short summary" },
+                        { id: "detailed", label: "Detailed (follows scenes)" },
+                      ] as const
+                    ).map((o) => (
+                      <Pressable
+                        key={o.id}
+                        onPress={() => setRecapLength(o.id)}
+                        style={[
+                          styles.styleChip,
+                          recapLength === o.id && styles.styleChipOn,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.styleChipText,
+                            recapLength === o.id && styles.styleChipTextOn,
+                          ]}
+                        >
+                          {o.label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <TextInput
+                    value={tone}
+                    onChangeText={setTone}
+                    placeholder="Tone (optional, English): e.g. dramatic suspense, funny"
+                    placeholderTextColor={C.secondaryText}
+                    style={styles.toneInput}
+                  />
+                </>
+              )}
+            </View>
+          )}
           <Text style={styles.hint}>
-            Step 1: Gemini listens to the video and writes each line in Burmese.
+            {style === "recap"
+              ? "Gemini watches and listens to the video and writes a story-style Burmese narration, each line timed to its scene."
+              : "Step 1: Gemini listens to the video and writes each line in Burmese."}
           </Text>
 
           {busy ? (
@@ -248,9 +338,13 @@ export default function DubPanel({
               <Text style={styles.mainButtonText}>
                 {!hasKey
                   ? "🔑 Add your free Gemini key"
-                  : dub
-                    ? "🎙 Listen & translate again"
-                    : "🎙 Listen & translate"}
+                  : style === "recap"
+                    ? dub
+                      ? "🎙 Write recap again"
+                      : "🎙 Write recap narration"
+                    : dub
+                      ? "🎙 Listen & translate again"
+                      : "🎙 Listen & translate"}
               </Text>
             </Pressable>
           )}
@@ -512,6 +606,15 @@ const styles = StyleSheet.create({
   },
   badgeText: { color: C.secondaryText, fontSize: 11, fontWeight: "700" },
   switchRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  toneInput: {
+    color: C.text,
+    fontSize: 14,
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
   hint: { color: C.secondaryText, fontSize: 12 },
   meta: { color: C.secondaryText, fontSize: 12 },
   mainButton: {

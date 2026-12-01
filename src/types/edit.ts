@@ -242,6 +242,8 @@ export interface DubSegment {
 export interface DubTrack {
   /** Language heard in the video, e.g. "English". */
   sourceLanguage: string;
+  /** "recap": a story narration written by AI (missing = translated dialogue). */
+  mode?: "dialogue" | "recap";
   segments: DubSegment[];
   /** Which AI made it (e.g. "gemini-3.5-flash-lite"). */
   model: string;

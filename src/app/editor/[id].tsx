@@ -103,6 +103,7 @@ import {
   type TranscribeHandle,
   type TranscribeStage,
 } from "@/services/dub/transcribe";
+import type { RecapOptions } from "@/services/dub/gemini";
 import {
   makeBurmeseVoice,
   tryVoice,
@@ -592,7 +593,9 @@ export default function EditorScreen() {
   const makeVoiceRef = useRef<
     ((voice: string, lines?: DubSegment[]) => void) | null
   >(null);
-  const handleStartDub = (options: { thenVoice?: boolean } = {}) => {
+  const handleStartDub = (
+    options: { thenVoice?: boolean; recap?: RecapOptions } = {},
+  ) => {
     if (!project || !videoDuration || !geminiKey) return;
     setDubError(null);
     setDubStage("audio");
@@ -601,6 +604,7 @@ export default function EditorScreen() {
       videoDuration,
       geminiKey,
       setDubStage,
+      options.recap,
     );
     dubHandleRef.current = handle;
     handle.done
@@ -715,11 +719,13 @@ export default function EditorScreen() {
           return {
             ...base,
             dub: { ...base.dub, voice },
-            // First voice: Burmese at 40%, the original sound muted (defaults).
+            // First voice: Burmese at 40%, the original sound muted (defaults);
+            // a recap narration keeps the movie's sound quietly underneath.
             audio: first
               ? {
                   ...base.audio,
-                  originalVolume: DEFAULT_ORIGINAL_VOLUME,
+                  originalVolume:
+                    base.dub.mode === "recap" ? 0.15 : DEFAULT_ORIGINAL_VOLUME,
                   dubVolume: DEFAULT_VOICE_VOLUME,
                 }
               : base.audio,
@@ -1520,7 +1526,7 @@ export default function EditorScreen() {
                 error={dubError}
                 disabled={!videoDuration}
                 currentTime={dubLineStart}
-                onStart={handleStartDub}
+                onStart={(recap) => handleStartDub({ recap })}
                 onCancel={handleCancelDub}
                 onSaveKey={handleSaveKey}
                 onSeek={(time) => setSeekRequest({ time, key: Date.now() })}

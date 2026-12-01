@@ -9,7 +9,9 @@ import {
   GeminiError,
   MAX_AUDIO_BYTES,
   parseTranscribeResponse,
+  recapPrompt,
   SCHEMA_STYLES,
+  type RecapOptions,
   type SchemaStyle,
 } from "@/services/dub/gemini";
 import type { DubTrack } from "@/types/edit";
@@ -43,6 +45,8 @@ export function transcribeToBurmese(
   duration: number,
   apiKey: string,
   onStage: (stage: TranscribeStage) => void,
+  /** Recap narration (Gemini watches and listens) instead of translating. */
+  recap?: RecapOptions,
 ): TranscribeHandle {
   const abort = new AbortController();
   let cancelled = false;
@@ -57,28 +61,45 @@ export function transcribeToBurmese(
 
     const workDir = new Directory(Paths.cache, `dub-${Date.now()}`);
     try {
-      // 1. Sound only: mono, 16 kHz, 32 kbps AAC (Gemini hears 16 kHz anyway).
+      // 1. Translate: sound only (mono, 16 kHz, 32 kbps AAC). Recap: also
+      //    small pictures (240 px high, 1 frame a second: what Gemini looks
+      //    at anyway), so the narration matches what is on screen.
       onStage("audio");
       workDir.create({ intermediates: true, idempotent: true });
-      const audio = new File(workDir, "audio.m4a");
+      const audio = new File(workDir, recap ? "small.mp4" : "audio.m4a");
+      const sound = ["-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "32k"];
       try {
-        await native.execute(`dub-${Date.now()}`, [
-          "-y",
-          "-i",
-          toFsPath(videoUri),
-          "-map",
-          "0:a:0",
-          "-vn",
-          "-ac",
-          "1",
-          "-ar",
-          "16000",
-          "-c:a",
-          "aac",
-          "-b:a",
-          "32k",
-          toFsPath(audio.uri),
-        ]);
+        await native.execute(
+          `dub-${Date.now()}`,
+          recap
+            ? [
+                "-y",
+                "-i",
+                toFsPath(videoUri),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-vf",
+                "fps=1,scale=-2:240",
+                "-c:v",
+                "mpeg4",
+                "-q:v",
+                "8",
+                ...sound,
+                toFsPath(audio.uri),
+              ]
+            : [
+                "-y",
+                "-i",
+                toFsPath(videoUri),
+                "-map",
+                "0:a:0",
+                "-vn",
+                ...sound,
+                toFsPath(audio.uri),
+              ],
+        );
       } catch {
         throw new Error(
           "Could not take the sound from this video. Does it have sound? (AI Dub needs the phone app, not the emulator.)",
@@ -89,7 +110,9 @@ export function transcribeToBurmese(
         throw new Error("This video has no sound to translate.");
       if (audio.size > MAX_AUDIO_BYTES) {
         throw new GeminiError(
-          "This video is too long to translate in one go (about 55 minutes is the limit for now).",
+          recap
+            ? "This video is too long for a recap in one go (about 20 minutes is the limit for now)."
+            : "This video is too long to translate in one go (about 55 minutes is the limit for now).",
           "tooLong",
         );
       }
@@ -110,6 +133,12 @@ export function transcribeToBurmese(
               audioBase64,
               abort.signal,
               () => onStage("listening"),
+              recap
+                ? {
+                    prompt: recapPrompt(recap, duration),
+                    mimeType: "video/mp4",
+                  }
+                : undefined,
             );
             const { language, segments } = parseTranscribeResponse(
               result,
@@ -118,6 +147,7 @@ export function transcribeToBurmese(
             );
             return {
               sourceLanguage: language,
+              mode: recap ? ("recap" as const) : ("dialogue" as const),
               segments,
               model,
               generatedAt: new Date().toISOString(),
@@ -158,6 +188,7 @@ async function callGemini(
   audioBase64: string,
   signal: AbortSignal,
   onSent: () => void,
+  recap?: { prompt: string; mimeType: string },
 ): Promise<unknown> {
   let response: Response;
   try {
@@ -165,7 +196,12 @@ async function callGemini(
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify(
-        buildTranscribeRequest(audioBase64, "audio/m4a", style),
+        buildTranscribeRequest(
+          audioBase64,
+          recap?.mimeType ?? "audio/m4a",
+          style,
+          recap ? { prompt: recap.prompt } : undefined,
+        ),
       ),
       signal,
     });

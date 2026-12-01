@@ -127,6 +127,89 @@ const RESULT_SCHEMA = {
   required: ["language", "segments"],
 };
 
+/** What AI Dub writes: the actors' lines translated, or a recap narration. */
+export type DubStyle = "dialogue" | "recap";
+
+export interface RecapOptions {
+  /** "short": a summary with fewer lines; "detailed": follows the scenes closely. */
+  length: "short" | "detailed";
+  /** Extra wishes for the tone, e.g. "funny", "dramatic suspense". */
+  tone?: string;
+}
+
+const RECAP_SCHEMA = {
+  type: "object",
+  properties: {
+    language: {
+      type: "string",
+      description: "Language spoken in the video, in English (e.g. Chinese).",
+    },
+    segments: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          start: {
+            type: "number",
+            description:
+              "Start (seconds) of the scene this narration line talks about.",
+          },
+          end: {
+            type: "number",
+            description: "End (seconds) of that scene.",
+          },
+          scene: {
+            type: "string",
+            description: "In English, a few words: what is on screen then.",
+          },
+          burmese: {
+            type: "string",
+            description:
+              "The narration line in natural spoken Burmese (Myanmar Unicode).",
+          },
+        },
+        required: ["start", "end", "scene", "burmese"],
+      },
+    },
+  },
+  required: ["language", "segments"],
+};
+
+/**
+ * The words for a recap narration: Gemini watches AND listens to the video
+ * and writes a story-style Burmese narration, timed to the scenes.
+ */
+export function recapPrompt(options: RecapOptions, duration: number): string {
+  const minutes = Math.max(0.2, duration / 60);
+  const lines =
+    options.length === "short"
+      ? Math.max(3, Math.round(minutes * 6))
+      : Math.max(5, Math.round(minutes * 12));
+  return [
+    "You are the narrator of a popular Burmese movie-recap channel.",
+    "Watch AND listen to this whole video and write a recap narration in natural,",
+    "everyday spoken Burmese (Myanmar Unicode, never Zawgyi), told like a story in",
+    "the third person: who the characters are, what happens, why it matters, with",
+    "short explanations and a little commentary that keep viewers curious.",
+    "Do NOT translate the dialogue line by line; tell the story in your own words.",
+    "Each narration line belongs to the scene it talks about: give the start and end",
+    "time (seconds) of that scene, so the narration matches what is on screen.",
+    `Write about ${lines} lines in time order, from the beginning to the end of the video,`,
+    "without overlapping times. Each line must be short enough to say within its",
+    "time (at most about 40 Myanmar letters); split longer thoughts into more lines.",
+    "End with one closing line (e.g. what happens next or a question to the viewer).",
+    "Keep names of people and places.",
+    options.tone?.trim()
+      ? `Tone wished by the creator: ${options.tone.trim()}.`
+      : "",
+    "For each line also give, in English, a few words about what is on screen.",
+    "Answer only with JSON in this shape:",
+    '{"language": "Chinese", "segments": [{"start": 0.0, "end": 4.0, "scene": "...", "burmese": "..."}]}',
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 export const TRANSCRIBE_PROMPT = [
   "You are a professional subtitle translator for Burmese movie-recap videos.",
   "Listen to the whole audio and write subtitles for everything that is spoken.",
@@ -156,14 +239,20 @@ export function buildTranscribeRequest(
   audioBase64: string,
   mimeType: string,
   style: SchemaStyle,
+  /** Recap narration instead of translating the dialogue. */
+  recap?: { prompt: string },
 ): Record<string, unknown> {
-  const generationConfig: Record<string, unknown> = { temperature: 0.2 };
+  const schema = recap ? RECAP_SCHEMA : RESULT_SCHEMA;
+  const prompt = recap ? recap.prompt : TRANSCRIBE_PROMPT;
+  const generationConfig: Record<string, unknown> = {
+    temperature: recap ? 0.6 : 0.2,
+  };
   if (style === "responseJsonSchema") {
     generationConfig.responseMimeType = "application/json";
-    generationConfig.responseJsonSchema = RESULT_SCHEMA;
+    generationConfig.responseJsonSchema = schema;
   } else if (style === "responseFormat") {
     generationConfig.responseFormat = {
-      text: { mimeType: "APPLICATION_JSON", schema: RESULT_SCHEMA },
+      text: { mimeType: "APPLICATION_JSON", schema },
     };
   } else {
     generationConfig.responseMimeType = "application/json";
@@ -174,7 +263,7 @@ export function buildTranscribeRequest(
         role: "user",
         parts: [
           { inlineData: { mimeType, data: audioBase64 } },
-          { text: TRANSCRIBE_PROMPT },
+          { text: prompt },
         ],
       },
     ],
@@ -362,7 +451,13 @@ export function parseTranscribeResponse(
       return {
         start: parseTime(s.start),
         end: parseTime(s.end),
-        original: typeof s.original === "string" ? s.original.trim() : "",
+        // Recap narration: "scene" (what is on screen) in place of the words heard.
+        original:
+          typeof s.original === "string"
+            ? s.original.trim()
+            : typeof s.scene === "string"
+              ? s.scene.trim()
+              : "",
         burmese: typeof s.burmese === "string" ? s.burmese.trim() : "",
         speaker: parseSpeaker(s.speaker),
         speakerId:
