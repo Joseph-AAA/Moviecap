@@ -10,6 +10,7 @@ import {
   lineAt,
   removeSegment,
   restoreLine,
+  subtitlesAsText,
   updateSegment,
   voiceChanges,
 } from "./lines.ts";
@@ -176,10 +177,19 @@ describe("deleted lines can be restored", () => {
       segments: lines,
     };
     const after = deleteLine(track, "b");
-    assert.deepEqual(after.segments.map((s) => s.id), ["a", "c"]);
-    assert.deepEqual(after.deleted?.map((s) => s.id), ["b"]);
+    assert.deepEqual(
+      after.segments.map((s) => s.id),
+      ["a", "c"],
+    );
+    assert.deepEqual(
+      after.deleted?.map((s) => s.id),
+      ["b"],
+    );
     const back = restoreLine(after, "b");
-    assert.deepEqual(back.segments.map((s) => s.id), ["a", "b", "c"]);
+    assert.deepEqual(
+      back.segments.map((s) => s.id),
+      ["a", "b", "c"],
+    );
     assert.deepEqual(back.deleted, []);
   });
 
@@ -194,5 +204,47 @@ describe("deleted lines can be restored", () => {
     );
     assert.deepEqual(changes.respeak, []);
     assert.deepEqual(changes.moved, ["b"]);
+  });
+});
+
+describe("adding a commentary", () => {
+  it("freezes at the moment; a line playing over it now ends there", async () => {
+    const { addCommentary } = await import("./lines.ts");
+    const segs = addCommentary(lines, 5, " ပြီးတော့… ", 4, "c1");
+    const c = segs.find((s) => s.id === "c1")!;
+    assert.equal(c.freeze, 4);
+    assert.equal(c.text, "ပြီးတော့…");
+    assert.ok(Math.abs(c.end - c.start - 0.04) < 1e-9);
+    assert.equal(
+      segs.find((s) => s.id === "b")!.end,
+      5,
+      "line b (4-6) cut at 5",
+    );
+    assert.deepEqual(
+      segs.map((s) => s.id),
+      ["a", "b", "c1", "c"],
+    );
+  });
+});
+
+describe("subtitles as text", () => {
+  it("one line each, in time order, inside the exported part", () => {
+    const seg = (id: string, start: number, end: number, text: string) => ({
+      id,
+      start,
+      end,
+      original: "",
+      text,
+    });
+    const text = subtitlesAsText(
+      [
+        seg("b", 5, 8, "ဒုတိယ"),
+        seg("a", 0, 4, "ပထမ\n  စာကြောင်း "),
+        seg("c", 20, 22, "နောက်ဆုံး"),
+        seg("e", 9, 10, "   "),
+      ],
+      { start: 0, end: 12 },
+    );
+    assert.equal(text, "ပထမ စာကြောင်း\nဒုတိယ");
   });
 });

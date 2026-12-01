@@ -127,6 +127,105 @@ const RESULT_SCHEMA = {
   required: ["language", "segments"],
 };
 
+/** What AI Dub writes: the actors' lines translated, or a recap narration. */
+export type DubStyle = "dialogue" | "recap";
+
+export interface RecapOptions {
+  /** "short": a summary with fewer lines; "detailed": follows the scenes closely. */
+  length: "short" | "detailed";
+  /** Extra wishes for the tone, e.g. "funny", "dramatic suspense". */
+  tone?: string;
+}
+
+const RECAP_SCHEMA = {
+  type: "object",
+  properties: {
+    language: {
+      type: "string",
+      description: "Language spoken in the video, in English (e.g. Chinese).",
+    },
+    segments: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          start: {
+            type: "number",
+            description:
+              "Start (seconds) of the scene this narration line talks about.",
+          },
+          end: {
+            type: "number",
+            description: "End (seconds) of that scene.",
+          },
+          scene: {
+            type: "string",
+            description: "In English, a few words: what is on screen then.",
+          },
+          burmese: {
+            type: "string",
+            description:
+              "The narration line in natural spoken Burmese (Myanmar Unicode).",
+          },
+          freeze: {
+            type: "number",
+            description:
+              "0 for a normal line. For a commentary moment: how many seconds (3-6) the video freezes while this line is said; start = the exact moment.",
+          },
+        },
+        required: ["start", "end", "scene", "burmese"],
+      },
+    },
+  },
+  required: ["language", "segments"],
+};
+
+/**
+ * The words for a recap narration: Gemini watches AND listens to the video
+ * and writes a story-style Burmese narration, timed to the scenes.
+ */
+export function recapPrompt(options: RecapOptions, duration: number): string {
+  const minutes = Math.max(0.2, duration / 60);
+  // Burmese is spoken at about 12-13 letters a second. Detailed: the
+  // narrator talks almost all the time (~90%), like recap channels; short:
+  // a calmer summary with pauses.
+  const lines =
+    options.length === "short"
+      ? Math.max(3, Math.round(minutes * 10))
+      : Math.max(5, Math.round(minutes * 18));
+  return [
+    "You are the narrator of a popular Burmese movie-recap channel.",
+    "Watch AND listen to this whole video and write a recap narration in natural,",
+    "everyday spoken Burmese (Myanmar Unicode, never Zawgyi), told like a story in",
+    "the third person: who the characters are, what happens, why it matters, with",
+    "short explanations and a little commentary that keep viewers curious.",
+    "Do NOT translate the dialogue line by line; tell the story in your own words.",
+    "Each narration line belongs to the scene it talks about: give the start and end",
+    "time (seconds) of that scene, so the narration matches what is on screen.",
+    `Write about ${lines} lines in time order, from the beginning to the end of the video,`,
+    "without overlapping times and without gaps: each line's time runs until the next",
+    "line starts, so the narration covers the whole video.",
+    options.length === "short"
+      ? "Keep a calm pace: each line fills about two thirds of its time (Burmese is spoken at about 12 letters a second)."
+      : "Talk almost continuously like a recap narrator: each line fills nearly all of its time (Burmese is spoken at about 12 letters a second, so a 4-second scene gets about 45 letters).",
+    "Never more than about 55 Myanmar letters in one line; split longer thoughts into more lines.",
+    "End with one closing line (e.g. what happens next or a question to the viewer).",
+    `Also add about ${Math.max(1, Math.round(minutes * 1.5))} COMMENTARY moments at the most important`,
+    "points (a reveal, a key look or object): the video freezes there while the narrator",
+    "adds a short comment, explanation or question to the viewer. For those lines set",
+    '"freeze" to 3-6 (seconds) and "start" to the exact moment; for all other lines "freeze" is 0.',
+    "Keep names of people and places.",
+    options.tone?.trim()
+      ? `Tone wished by the creator: ${options.tone.trim()}.`
+      : "",
+    "For each line also give, in English, a few words about what is on screen.",
+    "Answer only with JSON in this shape:",
+    '{"language": "Chinese", "segments": [{"start": 0.0, "end": 4.0, "scene": "...", "burmese": "..."}]}',
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 export const TRANSCRIBE_PROMPT = [
   "You are a professional subtitle translator for Burmese movie-recap videos.",
   "Listen to the whole audio and write subtitles for everything that is spoken.",
@@ -156,14 +255,20 @@ export function buildTranscribeRequest(
   audioBase64: string,
   mimeType: string,
   style: SchemaStyle,
+  /** Recap narration instead of translating the dialogue. */
+  recap?: { prompt: string },
 ): Record<string, unknown> {
-  const generationConfig: Record<string, unknown> = { temperature: 0.2 };
+  const schema = recap ? RECAP_SCHEMA : RESULT_SCHEMA;
+  const prompt = recap ? recap.prompt : TRANSCRIBE_PROMPT;
+  const generationConfig: Record<string, unknown> = {
+    temperature: recap ? 0.6 : 0.2,
+  };
   if (style === "responseJsonSchema") {
     generationConfig.responseMimeType = "application/json";
-    generationConfig.responseJsonSchema = RESULT_SCHEMA;
+    generationConfig.responseJsonSchema = schema;
   } else if (style === "responseFormat") {
     generationConfig.responseFormat = {
-      text: { mimeType: "APPLICATION_JSON", schema: RESULT_SCHEMA },
+      text: { mimeType: "APPLICATION_JSON", schema },
     };
   } else {
     generationConfig.responseMimeType = "application/json";
@@ -174,7 +279,7 @@ export function buildTranscribeRequest(
         role: "user",
         parts: [
           { inlineData: { mimeType, data: audioBase64 } },
-          { text: TRANSCRIBE_PROMPT },
+          { text: prompt },
         ],
       },
     ],
@@ -362,9 +467,19 @@ export function parseTranscribeResponse(
       return {
         start: parseTime(s.start),
         end: parseTime(s.end),
-        original: typeof s.original === "string" ? s.original.trim() : "",
+        // Recap narration: "scene" (what is on screen) in place of the words heard.
+        original:
+          typeof s.original === "string"
+            ? s.original.trim()
+            : typeof s.scene === "string"
+              ? s.scene.trim()
+              : "",
         burmese: typeof s.burmese === "string" ? s.burmese.trim() : "",
         speaker: parseSpeaker(s.speaker),
+        freeze:
+          typeof s.freeze === "number" && s.freeze > 0
+            ? Math.min(8, Math.max(2, s.freeze))
+            : 0,
         speakerId:
           typeof s.speakerId === "string" && s.speakerId.trim()
             ? s.speakerId.trim()
@@ -382,6 +497,18 @@ export function parseTranscribeResponse(
     let end = Number.isFinite(s.end) && s.end > start ? s.end : start + 2;
     if (next) end = Math.min(end, Math.max(start + 0.3, next.start));
     end = Math.min(end, duration);
+    if (s.freeze > 0) {
+      // A commentary: the video freezes at `start` while it is said.
+      segments.push({
+        id: makeId(segments.length),
+        start: round(start),
+        end: round(start + 0.04),
+        original: s.original,
+        text: s.burmese,
+        freeze: round(s.freeze),
+      });
+      return;
+    }
     if (end - start < 0.3) return; // nothing left (e.g. past the end of the audio)
     segments.push({
       id: makeId(segments.length),

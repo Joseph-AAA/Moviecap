@@ -117,14 +117,16 @@ export default function VideoPreview({
   const player = useVideoPlayer(videoUri);
 
   const blurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
-  const { isPlaying } = useEvent(player, "playingChange", {
+  const { isPlaying: playerPlaying } = useEvent(player, "playingChange", {
     isPlaying: player.playing,
   });
 
   const [currentTime, setCurrentTime] = useState(0);
-  useDubPlayback(player, {
+  // "Playing" also covers a commentary freeze (the video holds on a frame
+  // while the narrator comments).
+  const playback = useDubPlayback(player, {
     trackUri: dubAudio?.trackUri,
-    isPlaying,
+    isPlaying: playerPlaying,
     currentTime,
     originalVolume: dubAudio?.originalVolume ?? 1,
     voiceVolume: dubAudio?.voiceVolume ?? 1,
@@ -132,6 +134,7 @@ export default function VideoPreview({
     mixing: dubAudio != null,
     speed: playbackSpeed,
   });
+  const isPlaying = playback.isPlaying;
   const [duration, setDuration] = useState(0);
   const [barWidth, setBarWidth] = useState(0);
 
@@ -257,6 +260,7 @@ export default function VideoPreview({
   };
 
   useEventListener(player, "timeUpdate", ({ currentTime: time }) => {
+    playback.onVideoTime(time);
     if (isDragging) return;
 
     if (time < trimStartRef.current) {
@@ -513,6 +517,10 @@ export default function VideoPreview({
   );
 
   const handlePlayPause = () => {
+    if (playback.holding) {
+      playback.stopHold();
+      return;
+    }
     if (isPlaying) {
       player.pause();
       return;

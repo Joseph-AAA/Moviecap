@@ -7,6 +7,7 @@ import {
   outputDuration,
   outputToSource,
   partsInRange,
+  pausePart,
   planVoice,
   setptsExpression,
   sourceToOutput,
@@ -99,5 +100,41 @@ describe("planning the voice", () => {
     // Still too long: the next line waits instead of overlapping.
     const firstEnd = plan.placements[0].at + 10 / 1.15;
     assert.ok(plan.placements[1].at >= firstEnd);
+  });
+});
+
+describe("commentary freezes", () => {
+  it("a freeze adds its length at that moment (one frame held)", async () => {
+    const { pausePart } = await import("./stretch.ts");
+    const parts = [pausePart(4, 3)];
+    close(sourceToOutput(3, parts), 3);
+    close(sourceToOutput(4, parts), 4);
+    close(sourceToOutput(4.04, parts), 7);
+    close(outputDuration(12, parts), 14.96); // the held frame is part of the 3 s
+  });
+  it("the comment is spoken during its freeze; other lines move after it", () => {
+    const plan = planVoice(
+      [
+        { start: 1, seconds: 2 },
+        { start: 4, seconds: 3, freeze: 4 },
+        { start: 4.1, seconds: 1 },
+      ],
+      12,
+    );
+    const pause = plan.slowParts.find((p) => p.pause)!;
+    assert.ok(pause, "a pause part");
+    assert.equal(plan.placements[1].at, 4, "comment starts when the video freezes");
+    assert.equal(plan.placements[1].speed, 1, "3 s fits in a 4 s freeze");
+    assert.ok(plan.placements[2].at >= 7, "next line after the freeze (ends at 7 s)");
+    assert.ok(Math.abs(plan.outputDuration - 15.96) < 0.01);
+  });
+});
+
+describe("commentary freezes inside an export range", () => {
+  it("keep their pause mark (so their sound is silence)", () => {
+    const parts = [pausePart(13.5, 4), { start: 17, end: 20, speed: 0.6 }];
+    const inRange = partsInRange(parts, 0, 24.87);
+    assert.equal(inRange[0].pause, true);
+    assert.equal(inRange[1].pause, undefined);
   });
 });

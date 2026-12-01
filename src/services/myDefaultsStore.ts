@@ -9,6 +9,7 @@ import { createProjectDirectory } from "@/services/videoStorage";
 import {
   applyMyDefaults,
   EMPTY_DEFAULTS,
+  onePerKind,
   timingOf,
   type MyDefaults,
 } from "@/services/timeline/myDefaults";
@@ -33,16 +34,32 @@ const folder = () => {
 };
 
 export async function loadMyDefaults(): Promise<MyDefaults> {
+  let saved: MyDefaults;
   try {
     const raw = await getAppSetting(MY_DEFAULTS_SETTING);
-    return raw ? { ...EMPTY_DEFAULTS, ...JSON.parse(raw) } : EMPTY_DEFAULTS;
+    saved = raw ? { ...EMPTY_DEFAULTS, ...JSON.parse(raw) } : EMPTY_DEFAULTS;
   } catch {
     return EMPTY_DEFAULTS;
   }
+  // Older saves could hold several of a kind: keep only the newest each.
+  const { defaults, dropped } = onePerKind(saved);
+  const changed =
+    defaults.texts.length !== saved.texts.length ||
+    defaults.images.length !== saved.images.length ||
+    defaults.videos.length !== saved.videos.length ||
+    defaults.audios.length !== saved.audios.length;
+  if (changed) {
+    await store(defaults).catch(() => {});
+    dropped.forEach(deleteFile);
+  }
+  return defaults;
 }
 
+/** Saves, keeping one item of each kind (the newest); old files deleted. */
 async function store(defaults: MyDefaults): Promise<void> {
-  await saveAppSetting(MY_DEFAULTS_SETTING, JSON.stringify(defaults));
+  const { defaults: one, dropped } = onePerKind(defaults);
+  await saveAppSetting(MY_DEFAULTS_SETTING, JSON.stringify(one));
+  dropped.forEach(deleteFile);
 }
 
 const newKey = (kind: string) => `${kind}-${Date.now().toString(36)}`;

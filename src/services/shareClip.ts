@@ -1,3 +1,5 @@
+import { Directory, File } from "expo-file-system";
+
 /**
  * Get an exported video out of MovieCap: save it to the phone's Gallery or
  * open the share menu (TikTok, Facebook, Telegram...). Uses the video
@@ -29,4 +31,24 @@ export async function saveClipToGallery(uri: string): Promise<boolean> {
 export async function shareClip(uri: string): Promise<boolean> {
   const result = await videoTrim().share(toPath(uri));
   return result.success;
+}
+
+/**
+ * Save a file (e.g. an exported .m4a) into a folder the user picks
+ * (Downloads, Music, Drive...). False when no folder was picked.
+ */
+export async function saveFileToFolder(
+  uri: string,
+  name: string,
+  mimeType: string,
+): Promise<boolean> {
+  let folder: Directory;
+  try {
+    folder = await Directory.pickDirectoryAsync();
+  } catch {
+    return false; // picker closed
+  }
+  const target = folder.createFile(name, mimeType);
+  await target.write(await new File(uri).bytes());
+  return true;
 }

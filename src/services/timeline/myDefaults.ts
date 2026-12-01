@@ -84,6 +84,35 @@ export function timingOf(
   return { anchor: "start", start: round(start), length };
 }
 
+/**
+ * Only ONE saved item of each kind (text, image, video logo, music): the
+ * newest one wins, like the frame. Older saves (from before this rule)
+ * are dropped; `dropped` lists their files so they can be deleted.
+ */
+export function onePerKind(defaults: MyDefaults): {
+  defaults: MyDefaults;
+  dropped: string[];
+} {
+  const dropped: string[] = [];
+  const last = <T extends object>(list: T[]): T[] => {
+    for (const item of list.slice(0, -1)) {
+      const uri = (item as { uri?: string }).uri;
+      if (uri) dropped.push(uri);
+    }
+    return list.slice(-1);
+  };
+  return {
+    defaults: {
+      ...defaults,
+      texts: last(defaults.texts),
+      images: last(defaults.images),
+      videos: last(defaults.videos),
+      audios: last(defaults.audios),
+    },
+    dropped,
+  };
+}
+
 /** Its times on a video of `duration` seconds. */
 export function placeTiming(
   timing: DefaultTiming,

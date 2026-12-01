@@ -9,6 +9,7 @@ import {
   applyMyDefaults,
   EMPTY_DEFAULTS,
   placeTiming,
+  onePerKind,
   timingOf,
 } from "./myDefaults.ts";
 
@@ -100,5 +101,58 @@ describe("my defaults: added to a new video", () => {
       [0, 120],
     );
     assert.equal(config.frame?.thickness, 20);
+  });
+});
+
+describe("my defaults: one of each kind", () => {
+  it("keeps only the newest image and music; old files are dropped", () => {
+    const image = (uri: string) => ({
+      key: uri,
+      uri,
+      timing: { anchor: "whole" as const },
+      x: 0,
+      y: 0,
+      width: 0.2,
+      aspect: 1,
+      opacity: 1,
+    });
+    const music = (uri: string, volume: number) =>
+      ({ key: uri, uri, volume, timing: { anchor: "whole" } }) as never;
+    const { defaults, dropped } = onePerKind({
+      ...EMPTY_DEFAULTS,
+      images: [image("logo1"), image("logo2")],
+      audios: [
+        music("m1", 1),
+        music("m2", 0.5),
+        music("m3", 0.3),
+        music("m4", 0.2),
+        music("m5", 0.25),
+      ],
+    });
+    assert.deepEqual(
+      defaults.images.map((i) => i.uri),
+      ["logo2"],
+    );
+    assert.deepEqual(
+      defaults.audios.map((a: { uri: string }) => a.uri),
+      ["m5"],
+    );
+    assert.deepEqual(dropped, ["logo1", "m1", "m2", "m3", "m4"]);
+  });
+  it("a new video gets one of each", () => {
+    const { defaults } = onePerKind({
+      ...EMPTY_DEFAULTS,
+      audios: [
+        { key: "a", uri: "a", volume: 0.2, timing: { anchor: "whole" } },
+        { key: "b", uri: "b", volume: 0.25, timing: { anchor: "whole" } },
+      ] as never,
+    });
+    const config = applyMyDefaults(
+      createEmptyEditConfig("file:///new.mp4", 30),
+      defaults,
+      (key) => `file:///${key}.mp3`,
+    );
+    assert.equal(config.custom.audios?.length, 1);
+    assert.equal(config.custom.audios?.[0].volume, 0.25);
   });
 });

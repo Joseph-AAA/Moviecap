@@ -115,6 +115,8 @@ export interface LayerImageInput extends SubtitleImageInput {
 }
 
 interface RenderJob {
+  /** Only the sound (.m4a): no pieces, no picture work. */
+  audioOnly?: boolean;
   /** Burmese subtitles to burn in (drawn on top of everything). */
   subtitles?: SubtitleImageInput[];
   /** Text / image layers (above the blur, below the subtitles). */
@@ -176,6 +178,8 @@ function startRender(job: RenderJob): RenderHandle {
 
   const run = async (args: string[]) => {
     if (cancelled) throw new RenderCancelledError();
+    // A new FFmpeg run: its session id arrives with its first progress.
+    sessionId = null;
     await native.execute(jobId, args);
     if (cancelled) throw new RenderCancelledError();
   };
@@ -215,6 +219,7 @@ function startRender(job: RenderJob): RenderHandle {
         );
 
       const renderAll = async (encoder: VideoEncoder) => {
+        if (job.audioOnly) return; // no picture needed
         let framesDone = 0;
         for (const piece of pieces) {
           progressBase = (framesDone / totalFrames) * PIECES_SHARE;
@@ -237,6 +242,11 @@ function startRender(job: RenderJob): RenderHandle {
         }
       };
 
+      if (job.audioOnly) {
+        // The whole bar is the sound mix.
+        progressBase = 0;
+        progressSpan = 1;
+      }
       let encoder: VideoEncoder = "h264_mediacodec";
       try {
         await renderAll(encoder);
@@ -260,8 +270,8 @@ function startRender(job: RenderJob): RenderHandle {
         buildConcatList(pieces.map((p) => piecePath(p.index))),
       );
 
-      progressBase = PIECES_SHARE;
-      progressSpan = 1 - PIECES_SHARE;
+      progressBase = job.audioOnly ? 0 : PIECES_SHARE;
+      progressSpan = job.audioOnly ? 1 : 1 - PIECES_SHARE;
       runFrames = totalFrames;
       // Slowed parts (from the Burmese voice) inside this range: the output
       // is longer; subtitles and the voice follow the OUTPUT timeline.
@@ -277,9 +287,17 @@ function startRender(job: RenderJob): RenderHandle {
       );
       const finalDuration =
         toOutput(range.start + timeline.outputDuration) - outputStart;
+      // Progress of the final step counts to the REAL output length (slowed
+      // parts and commentary freezes make it longer; speed shorter), so the
+      // bar doesn't sit at 100% while the rest is still being made.
+      runFrames = Math.max(
+        1,
+        Math.round((finalDuration / (config.speed ?? 1)) * fps),
+      );
 
       const finalArgs = (finalEncoder: VideoEncoder) =>
         buildFinalArgs({
+          audioOnly: job.audioOnly,
           listPath: toFsPath(listFile.uri),
           inputPath,
           outputPath: toFsPath(output.uri),
@@ -360,9 +378,18 @@ function startRender(job: RenderJob): RenderHandle {
             })),
         });
       try {
-        await run(finalArgs(encoder));
+        if (job.audioOnly) {
+          await run(finalArgs("mpeg4"));
+        } else {
+          await run(finalArgs(encoder));
+        }
       } catch (error) {
-        if (cancelled || isCancelError(error) || encoder === "mpeg4")
+        if (
+          cancelled ||
+          isCancelError(error) ||
+          encoder === "mpeg4" ||
+          job.audioOnly
+        )
           throw error;
         console.warn(
           "Hardware encoder failed on the final step, using software:",
@@ -402,7 +429,10 @@ function startRender(job: RenderJob): RenderHandle {
     done,
     cancel: () => {
       cancelled = true;
-      native.cancel(sessionId);
+      // Only OUR run. Never cancel(null): that stops ALL FFmpeg work on the
+      // phone (an export, the voice, the recap). Without an id yet, the
+      // run stops at the next step (checked after every run).
+      if (sessionId !== null) native.cancel(sessionId);
     },
   };
 }
@@ -443,6 +473,39 @@ export function renderProjectEdit(
       ),
   });
   // Keep going when the app is left or the screen turns off (new app builds).
+  keepExportAlive(true);
+  handle.done.then(
+    () => keepExportAlive(false),
+    () => keepExportAlive(false),
+  );
+  return handle;
+}
+
+/**
+ * Export only the SOUND of the edit for `range` (Burmese voice, music,
+ * movie sound, same timing as the video export) as an .m4a in the
+ * project's "audio" folder. Not added to the clips list (it has no
+ * picture); share it or save it to Files.
+ */
+export function renderProjectAudio(
+  projectId: string,
+  config: EditConfig,
+  onProgress: (fraction: number) => void,
+  range: { start: number; end: number } = {
+    start: 0,
+    end: config.sourceDuration,
+  },
+): RenderHandle {
+  const folder = new Directory(createProjectDirectory(projectId), "audio");
+  folder.create({ intermediates: true, idempotent: true });
+  const output = new File(folder, `audio-${Date.now()}.m4a`);
+  const handle = startRender({
+    audioOnly: true,
+    config,
+    range,
+    output,
+    onProgress,
+  });
   keepExportAlive(true);
   handle.done.then(
     () => keepExportAlive(false),

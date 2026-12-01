@@ -8,6 +8,9 @@ import LayersTimeline, {
 } from "@/components/editor/LayersTimeline";
 import AudioLayersPlayback from "@/components/editor/AudioLayersPlayback";
 import AudioPanel from "@/components/editor/AudioPanel";
+import CommentaryModal from "@/components/editor/CommentaryModal";
+import { reuseSameVideoDub } from "@/services/dub/sameVideoStore";
+
 import FrameOverlay from "@/components/editor/FrameOverlay";
 import FramePanel from "@/components/editor/FramePanel";
 import ImageOverlay from "@/components/editor/ImageOverlay";
@@ -33,6 +36,7 @@ import {
 } from "@/components/editor/subtitleText";
 import { groupIntoParts, timeParts } from "@/services/dub/subtitleStyle";
 import {
+  addCommentary,
   deleteLine,
   restoreLine,
   updateSegment,
@@ -62,7 +66,10 @@ import {
 } from "@/services/render/renderProject";
 import VideoPreview from "@/components/editor/VideoPreview";
 import { MovieCapColors as C } from "@/constants/theme";
-import { AUTO_DUB_NEW_SETTING } from "@/constants/settings";
+import {
+  AUTO_DUB_NEW_SETTING,
+  AUTO_DUB_STYLE_SETTING,
+} from "@/constants/settings";
 import {
   getAppSetting,
   getGeminiKey,
@@ -103,6 +110,7 @@ import {
   type TranscribeHandle,
   type TranscribeStage,
 } from "@/services/dub/transcribe";
+import type { RecapOptions } from "@/services/dub/gemini";
 import {
   makeBurmeseVoice,
   tryVoice,
@@ -166,6 +174,12 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+
+/** 62.3 -> "1:02.3" */
+const formatClock = (t: number) => {
+  const m = Math.floor(t / 60);
+  return `${m}:${(t - m * 60).toFixed(1).padStart(4, "0")}`;
+};
 
 export default function EditorScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -592,7 +606,9 @@ export default function EditorScreen() {
   const makeVoiceRef = useRef<
     ((voice: string, lines?: DubSegment[]) => void) | null
   >(null);
-  const handleStartDub = (options: { thenVoice?: boolean } = {}) => {
+  const handleStartDub = (
+    options: { thenVoice?: boolean; recap?: RecapOptions } = {},
+  ) => {
     if (!project || !videoDuration || !geminiKey) return;
     setDubError(null);
     setDubStage("audio");
@@ -601,6 +617,7 @@ export default function EditorScreen() {
       videoDuration,
       geminiKey,
       setDubStage,
+      options.recap,
     );
     dubHandleRef.current = handle;
     handle.done
@@ -650,7 +667,34 @@ export default function EditorScreen() {
             if (auto === "off") {
               editNow((base) => ({ ...base, aiDubEnabled: false }));
             } else if (geminiKey && !editConfig?.dub) {
-              handleStartDub({ thenVoice: true });
+              // Listen & translate exactly, unless the user chose
+              // "📖 Suggest story" for new videos in ⚙ Settings.
+              void getAppSetting(AUTO_DUB_STYLE_SETTING)
+                .catch(() => null)
+                .then(async (style) => {
+                  // The same video was translated before: reuse its lines
+                  // (and voice pieces) instead of asking Gemini again.
+                  const reused = await reuseSameVideoDub(
+                    project,
+                    style === "recap" ? "recap" : "dialogue",
+                  ).catch((err) => {
+                    console.warn("Same-video check failed:", err);
+                    return null;
+                  });
+                  if (reused) {
+                    editNow((base) => ({ ...base, dub: reused.dub }));
+                    makeVoiceRef.current?.(
+                      reused.voiceName ?? DEFAULT_VOICE,
+                      reused.dub.segments,
+                    );
+                    return;
+                  }
+                  handleStartDub({
+                    thenVoice: true,
+                    recap:
+                      style === "recap" ? { length: "detailed" } : undefined,
+                  });
+                });
             }
           })
           .catch(() => {});
@@ -715,11 +759,13 @@ export default function EditorScreen() {
           return {
             ...base,
             dub: { ...base.dub, voice },
-            // First voice: Burmese at 40%, the original sound muted (defaults).
+            // First voice: Burmese at 40%, the original sound muted (defaults);
+            // a recap narration keeps the movie's sound quietly underneath.
             audio: first
               ? {
                   ...base.audio,
-                  originalVolume: DEFAULT_ORIGINAL_VOLUME,
+                  originalVolume:
+                    base.dub.mode === "recap" ? 0.15 : DEFAULT_ORIGINAL_VOLUME,
                   dubVolume: DEFAULT_VOICE_VOLUME,
                 }
               : base.audio,
@@ -871,6 +917,31 @@ export default function EditorScreen() {
       base.dub ? { ...base, dub: deleteLine(base.dub, id) } : base,
     );
     setUndoLineId(id);
+  };
+  // "⏸ Add commentary here": the video freezes at the playhead while the
+  // narrator comments (then "Apply changes" makes its voice).
+  const [commentAt, setCommentAt] = useState<number | null>(null);
+  const handleAddCommentary = (text: string, seconds: number) => {
+    const at = commentAt;
+    setCommentAt(null);
+    if (at === null) return;
+    editNow((base) =>
+      base.dub
+        ? {
+            ...base,
+            dub: {
+              ...base.dub,
+              segments: addCommentary(
+                base.dub.segments,
+                at,
+                text,
+                seconds,
+                `comment-${Date.now().toString(36)}`,
+              ),
+            },
+          }
+        : base,
+    );
   };
   const handleRestoreLine = (id: string) => {
     setUndoLineId(null);
@@ -1520,7 +1591,7 @@ export default function EditorScreen() {
                 error={dubError}
                 disabled={!videoDuration}
                 currentTime={dubLineStart}
-                onStart={handleStartDub}
+                onStart={(recap) => handleStartDub({ recap })}
                 onCancel={handleCancelDub}
                 onSaveKey={handleSaveKey}
                 onSeek={(time) => setSeekRequest({ time, key: Date.now() })}
@@ -1528,6 +1599,7 @@ export default function EditorScreen() {
                 editedIds={editedIds}
                 undoLineId={undoLineId}
                 onRestoreLine={handleRestoreLine}
+                onAddCommentary={() => setCommentAt(playheadRef.current)}
                 burnIn={burnIn}
                 onBurnInChange={setBurnIn}
                 look={look}
@@ -1577,6 +1649,12 @@ export default function EditorScreen() {
       ) : null}
       <SubtitleImageMaker ref={subtitleMakerRef} />
       <LayerImageMaker ref={layerMakerRef} />
+      <CommentaryModal
+        visible={commentAt !== null}
+        atLabel={formatClock(commentAt ?? 0)}
+        onClose={() => setCommentAt(null)}
+        onAdd={handleAddCommentary}
+      />
       {liveDub && (
         <SubtitleSplitMeasurer
           segments={liveDub.segments}

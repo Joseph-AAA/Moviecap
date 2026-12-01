@@ -19,13 +19,31 @@ export function updateSegment(
   segments: DubSegment[],
   id: string,
   patch: Partial<
-    Pick<DubSegment, "text" | "start" | "end" | "speaker" | "speakerFixed">
+    Pick<
+      DubSegment,
+      "text" | "start" | "end" | "speaker" | "speakerFixed" | "freeze"
+    >
   >,
   duration: number,
 ): DubSegment[] {
   return segments
     .map((s) => {
       if (s.id !== id) return s;
+      if ((patch.freeze ?? s.freeze ?? 0) > 0) {
+        // A commentary: one frame long; only where and how long it freezes.
+        const start = round(
+          Math.max(0, Math.min(patch.start ?? s.start, duration - 0.05)),
+        );
+        return {
+          ...s,
+          text: patch.text !== undefined ? patch.text.trim() : s.text,
+          start,
+          end: round(start + 0.04),
+          freeze: round(
+            Math.min(8, Math.max(2, patch.freeze ?? s.freeze ?? 4)),
+          ),
+        };
+      }
       let start = Math.max(
         0,
         Math.min(patch.start ?? s.start, duration - MIN_LINE_SECONDS),
@@ -53,6 +71,36 @@ export function removeSegment(
   id: string,
 ): DubSegment[] {
   return segments.filter((s) => s.id !== id);
+}
+
+/**
+ * A new commentary at `at`: the video freezes there for `length` s while
+ * the narrator says `text`. A line playing over that moment now ends there.
+ */
+export function addCommentary(
+  segments: DubSegment[],
+  at: number,
+  text: string,
+  length: number,
+  id: string,
+): DubSegment[] {
+  const start = round(at);
+  const cut = segments.map((s) =>
+    !s.freeze && s.start < start && s.end > start
+      ? { ...s, end: Math.max(round(s.start + MIN_LINE_SECONDS), start) }
+      : s,
+  );
+  return [
+    ...cut,
+    {
+      id,
+      start,
+      end: round(start + 0.04),
+      original: "commentary",
+      text: text.trim(),
+      freeze: round(Math.min(8, Math.max(2, length))),
+    },
+  ].sort((a, b) => a.start - b.start);
 }
 
 /** Delete a line but keep it in the track's "deleted" list (restorable). */
@@ -125,7 +173,12 @@ export function voiceChanges(
       !!line &&
       (line.voice ?? voice.madeWith) !== voiceForLine(voice.setting, s);
     if (!line || line.text !== s.text || wrongVoice) respeak.push(s.id);
-    else if (line.start !== s.start || line.end !== s.end) moved.push(s.id);
+    else if (
+      line.start !== s.start ||
+      line.end !== s.end ||
+      (line.freeze ?? 0) !== (s.freeze ?? 0)
+    )
+      moved.push(s.id);
   }
   const ids = new Set(segments.map((s) => s.id));
   const removed = Object.keys(lines ?? {}).filter((id) => !ids.has(id));
@@ -144,4 +197,20 @@ export function lineAt(
   time: number,
 ): DubSegment | null {
   return segments.find((s) => time >= s.start && time < s.end) ?? null;
+}
+
+/**
+ * The Burmese lines as plain text (for CapCut, captions...): in time order,
+ * one line each, only those inside `range` (the exported part).
+ */
+export function subtitlesAsText(
+  segments: DubSegment[],
+  range?: { start: number; end: number },
+): string {
+  return [...segments]
+    .filter((s) => !range || (s.end > range.start && s.start < range.end))
+    .sort((a, b) => a.start - b.start)
+    .map((s) => s.text.replace(/\s+/g, " ").trim())
+    .filter((t) => t.length > 0)
+    .join("\n");
 }
