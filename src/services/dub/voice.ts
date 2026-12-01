@@ -460,6 +460,7 @@ export function makeBurmeseVoice(
           voice: lineVoice,
           start: segment.start,
           end: segment.end,
+          freeze: segment.freeze,
         };
         // Saved at once: kept even if the rest stops.
         progress[segment.id] = pieces[segment.id];
@@ -554,6 +555,7 @@ export function makeBurmeseVoice(
             voice: old.voice ?? reuse?.name,
             start: segment.start,
             end: segment.end,
+            freeze: segment.freeze,
           };
           continue;
         }
@@ -575,6 +577,7 @@ export function makeBurmeseVoice(
               voice: old.voice ?? reuse.name,
               start: segment.start,
               end: segment.end,
+              freeze: segment.freeze,
             };
           }
         }
@@ -598,6 +601,7 @@ export function makeBurmeseVoice(
         ordered.map(({ segment, pcm }) => ({
           start: segment.start,
           seconds: pcm.samples.length / pcm.sampleRate,
+          freeze: segment.freeze,
         })),
         duration,
       );

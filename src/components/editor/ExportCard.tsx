@@ -1,21 +1,35 @@
 import { useRef, useState } from "react";
+import { File, Paths } from "expo-file-system";
 import { deleteTemporaryFile } from "@/services/storage";
-import { ActivityIndicator, Alert, Pressable, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  Share,
+  Text,
+  View,
+} from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
 import { keepExportAlive } from "../../../modules/moviecap-ffmpeg";
 import { exportTrimmedRange } from "@/services/render/exportTrim";
-import { saveClipToGallery, shareClip } from "@/services/shareClip";
+import {
+  saveClipToGallery,
+  saveFileToFolder,
+  shareClip,
+} from "@/services/shareClip";
 
 import {
   isRenderingAvailable,
   RenderCancelledError,
+  renderProjectAudio,
   renderProjectEdit,
   type RenderHandle,
   type LayerImageInput,
   type SubtitleImageInput,
 } from "@/services/render/renderProject";
 import { hasEditEffects } from "@/services/timeline/editTimeline";
+import { subtitlesAsText } from "@/services/dub/lines";
 import type { EditConfig } from "@/types/edit";
 import { formatClipDuration } from "@/utils/exportFormat";
 
@@ -75,6 +89,8 @@ export default function ExportCard({
 }: ExportCardProps) {
   const [progress, setProgress] = useState<number | null>(null);
   const [isTrimming, setIsTrimming] = useState(false);
+  // What to export: the video (picture + sound) or only its sound (.m4a).
+  const [kind, setKind] = useState<"video" | "audio" | "text">("video");
   const renderRef = useRef<RenderHandle | null>(null);
 
   const speed = config?.speed ?? 1;
@@ -85,15 +101,25 @@ export default function ExportCard({
     range.end >= videoDuration - WHOLE_VIDEO_TOLERANCE;
   const length = range.end - range.start;
   const isBusy = progress !== null || isTrimming;
+  // Audio only needs the edit (voice, music...) and the app's FFmpeg.
+  const canAudio = config !== null && canRender;
+  const audioOnly = kind === "audio" && canAudio;
+  // Subtitles as plain text (only when there are Burmese lines).
+  const lineCount = config?.dub?.segments.length ?? 0;
+  const textOnly = kind === "text" && lineCount > 0;
 
   const rangeText = isWhole
     ? "whole video"
     : `${formatClipDuration(range.start)}–${formatClipDuration(range.end)}`;
-  const summary = withEffects
-    ? canRender
-      ? `Export ${rangeText} · with effects`
-      : `Export ${rangeText} · effects need the latest app build`
-    : `Export ${rangeText} · no effects`;
+  const summary = textOnly
+    ? `Export ${rangeText} · subtitles as text (.txt)`
+    : audioOnly
+      ? `Export ${rangeText} · audio only (.m4a)`
+      : withEffects
+        ? canRender
+          ? `Export ${rangeText} · with effects`
+          : `Export ${rangeText} · effects need the latest app build`
+        : `Export ${rangeText} · no effects`;
 
   const done = (uri: string) => {
     onExported?.();
@@ -122,6 +148,99 @@ export default function ExportCard({
         },
       ],
     );
+  };
+
+  // Audio only: share it, or save it to Files (not the Gallery: it has no
+  // picture).
+  const audioDone = (uri: string) => {
+    const name = `M-Recap-audio-${new Date()
+      .toISOString()
+      .slice(0, 16)
+      .replace(/[-:T]/g, "")}.m4a`;
+    Alert.alert(
+      "Audio ready",
+      "Share it, or save it to a folder on your phone (Files, Downloads, Music…).",
+      [
+        { text: "Later", style: "cancel" },
+        {
+          text: "📤 Share",
+          onPress: () => void shareClip(uri).catch(showShareError),
+        },
+        {
+          text: "📁 Save to Files",
+          onPress: () =>
+            void saveFileToFolder(uri, name, "audio/mp4")
+              .then((ok) => {
+                if (ok)
+                  Alert.alert("Saved", `${name} is in the folder you picked.`);
+              })
+              .catch(showShareError),
+        },
+      ],
+    );
+  };
+
+  // Subtitles (.txt): the Burmese lines, one each, to copy into CapCut etc.
+  const exportText = () => {
+    const text = subtitlesAsText(config?.dub?.segments ?? [], range);
+    if (!text) {
+      Alert.alert("No subtitles", "There are no Burmese lines in this part.");
+      return;
+    }
+    const name = `M-Recap-subtitles-${new Date()
+      .toISOString()
+      .slice(0, 16)
+      .replace(/[-:T]/g, "")}.txt`;
+    const lines = text.split("\n").length;
+    Alert.alert(
+      "Subtitles ready",
+      `${lines} lines. Share them (the menu has Copy), or save a .txt file.`,
+      [
+        { text: "Later", style: "cancel" },
+        {
+          text: "📤 Share / Copy",
+          onPress: () =>
+            void Share.share({ message: text }).catch(showShareError),
+        },
+        {
+          text: "📁 Save to Files",
+          onPress: () => {
+            void (async () => {
+              const file = new File(Paths.cache, name);
+              file.create({ overwrite: true });
+              await file.write(text);
+              const ok = await saveFileToFolder(file.uri, name, "text/plain");
+              deleteTemporaryFile(file.uri);
+              if (ok)
+                Alert.alert("Saved", `${name} is in the folder you picked.`);
+            })().catch(showShareError);
+          },
+        },
+      ],
+    );
+  };
+
+  const exportAudio = async () => {
+    if (!config) return;
+    setProgress(0);
+    try {
+      const handle = renderProjectAudio(projectId, config, setProgress, range);
+      renderRef.current = handle;
+      audioDone(await handle.done);
+    } catch (error) {
+      if (!(error instanceof RenderCancelledError)) {
+        console.error("Audio export failed:", error);
+        Alert.alert(
+          "Export failed",
+          error instanceof Error
+            ? error.message.slice(0, 300)
+            : "Could not export the audio.",
+        );
+      }
+    } finally {
+      renderRef.current = null;
+      setProgress(null);
+    }
   };
 
   const exportQuick = async () => {
@@ -206,6 +325,15 @@ export default function ExportCard({
       Alert.alert("Selection too short", "Please select at least 0.5 seconds.");
       return;
     }
+    if (textOnly) {
+      exportText();
+      return;
+    }
+    if (audioOnly) {
+      onExportStart?.();
+      void exportAudio().finally(() => onExportEnd?.());
+      return;
+    }
     if (withEffects && !canRender) {
       Alert.alert(
         "Effects can't be exported yet",
@@ -238,6 +366,48 @@ export default function ExportCard({
         {summary} · {formatClipDuration(length)}
         {speed !== 1 ? ` → ${formatClipDuration(length / speed)}` : ""}
       </Text>
+
+      {/* What to export: the video, or only its sound. */}
+      {(canAudio || lineCount > 0) && (
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          {(
+            [
+              ["video", "🎬 Video"],
+              ...(canAudio ? [["audio", "🎵 Audio"]] : []),
+              ...(lineCount > 0 ? [["text", "📝 Subtitles"]] : []),
+            ] as ["video" | "audio" | "text", string][]
+          ).map(([value, label]) => {
+            const on = kind === value;
+            return (
+              <Pressable
+                key={value}
+                onPress={() => setKind(value)}
+                disabled={isBusy}
+                accessibilityState={{ selected: on }}
+                style={{
+                  flex: 1,
+                  alignItems: "center",
+                  paddingVertical: 8,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: on ? C.primaryLight : C.border,
+                  backgroundColor: on ? "rgba(139,92,246,0.18)" : "transparent",
+                }}
+              >
+                <Text
+                  style={{
+                    color: on ? C.text : C.secondaryText,
+                    fontSize: 13,
+                    fontWeight: on ? "700" : "500",
+                  }}
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
 
       {/* Speed of the whole finished video (picture and all sound). */}
       {onSpeedChange && (
@@ -349,7 +519,13 @@ export default function ExportCard({
               textAlign: "center",
             }}
           >
-            {isTrimming ? "Exporting…" : "Export"}
+            {isTrimming
+              ? "Exporting…"
+              : textOnly
+                ? "Export subtitles (.txt)"
+                : audioOnly
+                  ? "Export audio"
+                  : "Export"}
           </Text>
         </Pressable>
       )}

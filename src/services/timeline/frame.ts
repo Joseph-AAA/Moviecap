@@ -68,6 +68,9 @@ export function frameRect(frame: FrameSettings, width: number, height: number) {
   return { x, y, w: even(width - 2 * x), h: even(height - 2 * y), t };
 }
 
+/** The neon rainbow is drawn at 1/NEON_SCALE size (fast), then enlarged. */
+const NEON_SCALE = 2;
+
 const hex = (color: string) => `0x${color.replace("#", "")}`;
 
 /**
@@ -96,14 +99,47 @@ export function buildFrameFilter(
   }
   const glow = Math.max(2, Math.round(t * 1.2));
   const colors = NEON_COLORS.map((c, i) => `c${i}=${hex(c)}`).join(":");
-  const size = `${width}x${height}`;
+  // Fast version (a phone renders this on every frame): the rainbow and its
+  // glow mask are made at HALF size (a soft gradient, so it looks the same
+  // enlarged), and only the 4 border strips are laid over the picture
+  // instead of the whole frame.
+  const S = NEON_SCALE;
+  const sw = Math.max(2, Math.round(width / S));
+  const sh = Math.max(2, Math.round(height / S));
+  const ss = (v: number) => Math.round(v / S);
+  // Strip depth: from the edge to the inner edge of the glow (pixels).
+  const bandX = Math.min(Math.floor(width / 2), x + t + glow);
+  const bandY = Math.min(Math.floor(height / 2), y + t + glow);
+  const sbx = Math.max(1, Math.ceil(bandX / S));
+  const sby = Math.max(1, Math.ceil(bandY / S));
+  const fullX = Math.min(width, sbx * S);
+  const fullY = Math.min(height, sby * S);
+  const sideH = Math.max(2, height - 2 * fullY);
+  const sSideH = Math.max(1, sh - 2 * sby);
+  const strip = (
+    name: string,
+    cx: number,
+    cy: number,
+    cw: number,
+    ch: number,
+    fw: number,
+    fh: number,
+  ) =>
+    `[${name}]crop=${cw}:${ch}:${cx}:${cy},scale=${fw}:${fh}:flags=bilinear[${name}s]`;
   return [
-    `gradients=s=${size}:r=${fps}:d=${duration}:${colors}:c7=${hex(NEON_COLORS[0])}:` +
+    `gradients=s=${sw}x${sh}:r=${fps}:d=${duration}:${colors}:c7=${hex(NEON_COLORS[0])}:` +
       `nb_colors=8:speed=0.03[nfg]`,
-    `color=c=black:s=${size}:r=${fps}:d=${duration},format=gray,` +
-      `drawbox=x=${x - glow}:y=${y - glow}:w=${w + 2 * glow}:h=${h + 2 * glow}:color=0x404040:t=${t + 2 * glow},` +
-      `drawbox=x=${x}:y=${y}:w=${w}:h=${h}:color=white:t=${t}[nfm]`,
-    `[nfg][nfm]alphamerge[nfr]`,
-    `[${input}][nfr]overlay=0:0:shortest=1[${output}]`,
+    `color=c=black:s=${sw}x${sh}:r=${fps}:d=${duration},format=gray,` +
+      `drawbox=x=${ss(x - glow)}:y=${ss(y - glow)}:w=${ss(w + 2 * glow)}:h=${ss(h + 2 * glow)}:color=0x404040:t=${Math.max(1, ss(t + 2 * glow))},` +
+      `drawbox=x=${ss(x)}:y=${ss(y)}:w=${ss(w)}:h=${ss(h)}:color=white:t=${Math.max(1, ss(t))}[nfm]`,
+    `[nfg][nfm]alphamerge,split=4[nt][nb][nl][nr]`,
+    strip("nt", 0, 0, sw, sby, width, fullY),
+    strip("nb", 0, sh - sby, sw, sby, width, fullY),
+    strip("nl", 0, sby, sbx, sSideH, fullX, sideH),
+    strip("nr", sw - sbx, sby, sbx, sSideH, fullX, sideH),
+    `[${input}][nts]overlay=0:0:shortest=1[nf1]`,
+    `[nf1][nbs]overlay=0:${height - fullY}:shortest=1[nf2]`,
+    `[nf2][nls]overlay=0:${fullY}:shortest=1[nf3]`,
+    `[nf3][nrs]overlay=${width - fullX}:${fullY}:shortest=1[${output}]`,
   ].join(";");
 }

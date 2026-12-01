@@ -23,6 +23,8 @@ type SavePatch = {
   text: string;
   start: number;
   end: number;
+  /** Commentary lines: freeze length (seconds). */
+  freeze?: number;
   /** Only when the user picked Male / Female / Kids. */
   speaker?: Speaker;
   speakerFixed?: boolean;
@@ -96,6 +98,8 @@ function EditorBody({
     : (line.speaker ?? "man");
   const [speaker, setSpeaker] = useState<Speaker | null>(initialSpeaker);
   const picked = speaker !== null && speaker !== initialSpeaker;
+  const isComment = (line.freeze ?? 0) > 0;
+  const [freeze, setFreeze] = useState(line.freeze ?? 4);
   const nudge = (which: "start" | "end", delta: number) => {
     const round = (v: number) => Math.round(v * 10) / 10;
     if (which === "start")
@@ -146,30 +150,56 @@ function EditorBody({
           placeholderTextColor={C.secondaryText}
         />
 
-        {(["start", "end"] as const).map((which) => (
-          <View key={which} style={styles.timeRow}>
-            <Text style={styles.timeLabel}>
-              {which === "start" ? "Starts" : "Ends"}
-            </Text>
-            <Pressable
-              onPress={() => nudge(which, -0.1)}
-              style={styles.step}
-              hitSlop={4}
-            >
-              <Text style={styles.stepText}>−</Text>
-            </Pressable>
-            <Text style={styles.timeValue}>
-              {formatTime(which === "start" ? start : end)}
-            </Text>
-            <Pressable
-              onPress={() => nudge(which, 0.1)}
-              style={styles.step}
-              hitSlop={4}
-            >
-              <Text style={styles.stepText}>+</Text>
-            </Pressable>
+        {isComment && (
+          <View style={styles.timeRow}>
+            <Text style={styles.timeLabel}>Freeze</Text>
+            {[3, 4, 5, 6].map((sec) => (
+              <Pressable
+                key={sec}
+                onPress={() => setFreeze(sec)}
+                style={[
+                  styles.speakerChip,
+                  freeze === sec && styles.speakerChipOn,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.speakerText,
+                    freeze === sec && styles.speakerTextOn,
+                  ]}
+                >
+                  {sec} s
+                </Text>
+              </Pressable>
+            ))}
           </View>
-        ))}
+        )}
+        {(isComment ? (["start"] as const) : (["start", "end"] as const)).map(
+          (which) => (
+            <View key={which} style={styles.timeRow}>
+              <Text style={styles.timeLabel}>
+                {which === "start" ? (isComment ? "At" : "Starts") : "Ends"}
+              </Text>
+              <Pressable
+                onPress={() => nudge(which, -0.1)}
+                style={styles.step}
+                hitSlop={4}
+              >
+                <Text style={styles.stepText}>−</Text>
+              </Pressable>
+              <Text style={styles.timeValue}>
+                {formatTime(which === "start" ? start : end)}
+              </Text>
+              <Pressable
+                onPress={() => nudge(which, 0.1)}
+                style={styles.step}
+                hitSlop={4}
+              >
+                <Text style={styles.stepText}>+</Text>
+              </Pressable>
+            </View>
+          ),
+        )}
 
         <Text style={styles.hint}>
           Saving changes only this line. Then tap “Apply changes”: only edited
@@ -204,6 +234,7 @@ function EditorBody({
                   text,
                   start,
                   end,
+                  ...(isComment ? { freeze } : {}),
                   ...(picked ? { speaker: speaker!, speakerFixed: true } : {}),
                 })
               }

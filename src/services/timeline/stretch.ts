@@ -14,6 +14,24 @@ export interface SlowPart {
   end: number;
   /** Playback speed in this part, 0 < speed < 1. */
   speed: number;
+  /**
+   * A commentary freeze: ONE frame (PAUSE_SOURCE s) held for the freeze
+   * length while the narrator comments; the movie's sound is silent then.
+   */
+  pause?: boolean;
+}
+
+/** Source length a freeze holds (one frame): its speed = this / length. */
+export const PAUSE_SOURCE = 0.04;
+
+/** A commentary freeze of `length` s at source time `at`, as a part. */
+export function pausePart(at: number, length: number): SlowPart {
+  return {
+    start: round(at),
+    end: round(at + PAUSE_SOURCE),
+    speed: PAUSE_SOURCE / Math.max(PAUSE_SOURCE * 2, length),
+    pause: true,
+  };
 }
 
 /** Never slower than this (so it doesn't look like slow-motion). */
@@ -71,9 +89,10 @@ export function partsInRange(
 ): SlowPart[] {
   return parts
     .map((p) => ({
+      // Keep every mark (e.g. `pause`: a commentary freeze is silent).
+      ...p,
       start: Math.max(p.start, start) - start,
       end: Math.min(p.end, end) - start,
-      speed: p.speed,
     }))
     .filter((p) => p.end - p.start > 0.001);
 }
@@ -117,7 +136,7 @@ export function timeRanges(parts: SlowPart[], duration: number): SlowPart[] {
  * Voices never overlap (gap between lines).
  */
 export function planVoice(
-  lines: { start: number; seconds: number }[],
+  lines: { start: number; seconds: number; freeze?: number }[],
   duration: number,
   gap = 0.15,
 ): {
@@ -125,10 +144,31 @@ export function planVoice(
   placements: { at: number; speed: number }[];
   outputDuration: number;
 } {
-  const slowParts: SlowPart[] = [];
+  // Commentary freezes first: the video holds still there for the comment.
+  const slowParts: SlowPart[] = lines
+    .filter((l) => (l.freeze ?? 0) > 0)
+    .map((l) => pausePart(l.start, l.freeze!));
+  const pauses = [...slowParts];
   const voiceSpeeds: number[] = [];
   lines.forEach((line, i) => {
+    if ((line.freeze ?? 0) > 0) {
+      // A commentary: spoken during its freeze (a little faster if needed).
+      const room = line.freeze! - gap;
+      voiceSpeeds.push(
+        line.seconds > room
+          ? Math.round(Math.min(MAX_VOICE_SPEEDUP, line.seconds / room) * 100) /
+              100
+          : 1,
+      );
+      return;
+    }
     const slotEnd = Math.min(duration, lines[i + 1]?.start ?? duration);
+    // A freeze inside this line's slot: never slow over it (the next line
+    // simply waits if the voice is too long).
+    if (pauses.some((p) => p.start >= line.start && p.start < slotEnd)) {
+      voiceSpeeds.push(1);
+      return;
+    }
     const slot = slotEnd - line.start - gap;
     if (slot <= 0 || line.seconds <= slot) {
       voiceSpeeds.push(1);

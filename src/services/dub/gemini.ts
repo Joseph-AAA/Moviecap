@@ -167,6 +167,11 @@ const RECAP_SCHEMA = {
             description:
               "The narration line in natural spoken Burmese (Myanmar Unicode).",
           },
+          freeze: {
+            type: "number",
+            description:
+              "0 for a normal line. For a commentary moment: how many seconds (3-6) the video freezes while this line is said; start = the exact moment.",
+          },
         },
         required: ["start", "end", "scene", "burmese"],
       },
@@ -181,10 +186,13 @@ const RECAP_SCHEMA = {
  */
 export function recapPrompt(options: RecapOptions, duration: number): string {
   const minutes = Math.max(0.2, duration / 60);
+  // Burmese is spoken at about 12-13 letters a second. Detailed: the
+  // narrator talks almost all the time (~90%), like recap channels; short:
+  // a calmer summary with pauses.
   const lines =
     options.length === "short"
-      ? Math.max(3, Math.round(minutes * 6))
-      : Math.max(5, Math.round(minutes * 12));
+      ? Math.max(3, Math.round(minutes * 10))
+      : Math.max(5, Math.round(minutes * 18));
   return [
     "You are the narrator of a popular Burmese movie-recap channel.",
     "Watch AND listen to this whole video and write a recap narration in natural,",
@@ -195,9 +203,17 @@ export function recapPrompt(options: RecapOptions, duration: number): string {
     "Each narration line belongs to the scene it talks about: give the start and end",
     "time (seconds) of that scene, so the narration matches what is on screen.",
     `Write about ${lines} lines in time order, from the beginning to the end of the video,`,
-    "without overlapping times. Each line must be short enough to say within its",
-    "time (at most about 40 Myanmar letters); split longer thoughts into more lines.",
+    "without overlapping times and without gaps: each line's time runs until the next",
+    "line starts, so the narration covers the whole video.",
+    options.length === "short"
+      ? "Keep a calm pace: each line fills about two thirds of its time (Burmese is spoken at about 12 letters a second)."
+      : "Talk almost continuously like a recap narrator: each line fills nearly all of its time (Burmese is spoken at about 12 letters a second, so a 4-second scene gets about 45 letters).",
+    "Never more than about 55 Myanmar letters in one line; split longer thoughts into more lines.",
     "End with one closing line (e.g. what happens next or a question to the viewer).",
+    `Also add about ${Math.max(1, Math.round(minutes * 1.5))} COMMENTARY moments at the most important`,
+    "points (a reveal, a key look or object): the video freezes there while the narrator",
+    "adds a short comment, explanation or question to the viewer. For those lines set",
+    '"freeze" to 3-6 (seconds) and "start" to the exact moment; for all other lines "freeze" is 0.',
     "Keep names of people and places.",
     options.tone?.trim()
       ? `Tone wished by the creator: ${options.tone.trim()}.`
@@ -460,6 +476,10 @@ export function parseTranscribeResponse(
               : "",
         burmese: typeof s.burmese === "string" ? s.burmese.trim() : "",
         speaker: parseSpeaker(s.speaker),
+        freeze:
+          typeof s.freeze === "number" && s.freeze > 0
+            ? Math.min(8, Math.max(2, s.freeze))
+            : 0,
         speakerId:
           typeof s.speakerId === "string" && s.speakerId.trim()
             ? s.speakerId.trim()
@@ -477,6 +497,18 @@ export function parseTranscribeResponse(
     let end = Number.isFinite(s.end) && s.end > start ? s.end : start + 2;
     if (next) end = Math.min(end, Math.max(start + 0.3, next.start));
     end = Math.min(end, duration);
+    if (s.freeze > 0) {
+      // A commentary: the video freezes at `start` while it is said.
+      segments.push({
+        id: makeId(segments.length),
+        start: round(start),
+        end: round(start + 0.04),
+        original: s.original,
+        text: s.burmese,
+        freeze: round(s.freeze),
+      });
+      return;
+    }
     if (end - start < 0.3) return; // nothing left (e.g. past the end of the audio)
     segments.push({
       id: makeId(segments.length),

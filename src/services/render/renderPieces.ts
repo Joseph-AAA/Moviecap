@@ -41,6 +41,7 @@ import { buildFrameFilter } from "../timeline/frame.ts";
 import {
   outputDuration,
   setptsExpression,
+  sourceToOutput,
   timeRanges,
   type SlowPart,
 } from "../timeline/stretch.ts";
@@ -305,7 +306,13 @@ export function buildPieceArgs(input: PieceArgsInput): string[] {
   const own = piece.transitionIn ? "o" : "v";
 
   if (piece.content.type === "clip") {
-    filters.push(`[0:v]${normalise}[${own}]`);
+    // At the very end of the video the clip can be a few frames short of
+    // what the plan expects: repeat its last frame. Without this, a
+    // transition into a short last clip waits for frames that never come
+    // and the phone's FFmpeg (6.0) hangs for ever (stuck at 64%).
+    filters.push(
+      `[0:v]${normalise},tpad=stop_mode=clone:stop_duration=${num(1 + 1 / fps)},trim=end_frame=${piece.frames}[${own}]`,
+    );
   } else {
     filters.push(
       zoomStill(
@@ -424,6 +431,11 @@ export function buildConcatList(piecePaths: string[]): string {
 }
 
 export interface FinalArgsInput {
+  /**
+   * Only the sound (an .m4a): the same mix and timing as the video export,
+   * without any picture work (no pieces are needed; `listPath` is unused).
+   */
+  audioOnly?: boolean;
   listPath: string;
   inputPath: string;
   outputPath: string;
@@ -577,9 +589,15 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   const videoIndexes = videos.map((v) =>
     addInput(["-ss", num(v.offset), "-t", num(v.length), "-i", v.path]),
   );
-  const layers = (input.layers ?? []).filter((l) => l.end > l.start);
+  const audioOnly = input.audioOnly === true;
+  // Audio only: no pictures (layers, subtitles) are read at all.
+  const layers = audioOnly
+    ? []
+    : (input.layers ?? []).filter((l) => l.end > l.start);
   const layerIndexes = layers.map((l) => addInput(["-i", l.path]));
-  const subtitles = (input.subtitles ?? []).filter((s) => s.end > s.start);
+  const subtitles = audioOnly
+    ? []
+    : (input.subtitles ?? []).filter((s) => s.end > s.start);
   const subtitleIndexes = subtitles.map((s) => addInput(["-i", s.path]));
 
   // ---- Video: blur (source timing) -> slow parts -> layers -> subtitles
@@ -594,123 +612,150 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   const hasVideos = videos.length > 0;
   const hasFrame = Boolean(input.frame);
 
-  const blurFilter = buildBlurFilter(
-    input.blurs ?? [],
-    even(source.width),
-    even(source.height),
-    rangeStart,
-    rangeStart + duration,
-    "0:v",
-    "vout",
-  );
-  if (blurFilter) {
-    const label = nextVideo(
-      "vblur",
-      !hasStretch && !hasVideos && !hasLayers && !hasFrame && !hasSubtitles,
+  // ---- The picture (skipped for an audio-only export).
+  if (!audioOnly) {
+    const blurFilter = buildBlurFilter(
+      input.blurs ?? [],
+      even(source.width),
+      even(source.height),
+      rangeStart,
+      rangeStart + duration,
+      "0:v",
+      "vout",
     );
-    graphParts.push(
-      label === "vout"
-        ? blurFilter
-        : blurFilter.replace(/\[vout\]$/, `[${label}]`),
-    );
-    videoLabel = label;
-  }
-  if (hasStretch) {
-    // Re-time frames so each slowed part lasts longer; fps re-fills the
-    // frames at a steady rate (frames repeat in the slowed parts).
-    const label = nextVideo(
-      "vslow",
-      !hasVideos && !hasLayers && !hasFrame && !hasSubtitles,
-    );
-    graphParts.push(
-      `[${videoLabel}]setpts='${setptsExpression(slowParts)}',fps=${num(outputFps(source))}[${label}]`,
-    );
-    videoLabel = label;
-  }
-  if (hasVideos) {
-    // Each clip at its place and width, its own clock starting at `at`;
-    // shown only during its time (below images, text and subtitles).
-    videos.forEach((v, i) => {
+    if (blurFilter) {
       const label = nextVideo(
-        `vv${i}`,
-        i === videos.length - 1 && !hasLayers && !hasFrame && !hasSubtitles,
+        "vblur",
+        !hasStretch && !hasVideos && !hasLayers && !hasFrame && !hasSubtitles,
       );
       graphParts.push(
-        `[${videoIndexes[i]}:v]scale=${even(source.width * v.width)}:-2,` +
-          `setpts=PTS-STARTPTS+${num(v.at)}/TB[pip${i}]`,
-        `[${videoLabel}][pip${i}]overlay=x=main_w*${num(v.x)}:y=main_h*${num(v.y)}:` +
-          `eof_action=pass:enable='between(t,${num(v.at)},${num(v.at + v.length)})'[${label}]`,
+        label === "vout"
+          ? blurFilter
+          : blurFilter.replace(/\[vout\]$/, `[${label}]`),
       );
       videoLabel = label;
-    });
-  }
-  if (hasLayers) {
-    // Each layer at its place and width, only during its time.
-    layers.forEach((l, i) => {
+    }
+    if (hasStretch) {
+      // Re-time frames so each slowed part lasts longer; fps re-fills the
+      // frames at a steady rate (frames repeat in the slowed parts).
       const label = nextVideo(
-        `vl${i}`,
-        i === layers.length - 1 && !hasFrame && !hasSubtitles,
+        "vslow",
+        !hasVideos && !hasLayers && !hasFrame && !hasSubtitles,
       );
+      // Commentary freezes: the held frame slowly zooms in (only those few
+      // seconds are scaled, so exports stay fast).
+      const pauses = slowParts.filter((p) => p.pause);
+      const retimed = pauses.length ? "vretime" : label;
       graphParts.push(
-        `[${layerIndexes[i]}:v]scale=${even(source.width * l.width)}:-1` +
-          (l.opacity !== undefined && l.opacity < 1
-            ? `,format=rgba,colorchannelmixer=aa=${num(l.opacity)}`
-            : "") +
-          `[lay${i}]`,
-        `[${videoLabel}][lay${i}]overlay=x=main_w*${num(l.x)}:y=main_h*${num(l.y)}:` +
-          `enable='between(t,${num(l.start)},${num(l.end)})'[${label}]`,
+        `[${videoLabel}]setpts='${setptsExpression(slowParts)}',fps=${num(outputFps(source))}[${retimed}]`,
+      );
+      let current = retimed;
+      pauses.forEach((p, i) => {
+        const at = sourceToOutput(p.start, slowParts);
+        const length = (p.end - p.start) / p.speed;
+        const out = i === pauses.length - 1 ? label : `vz${i}`;
+        graphParts.push(
+          `[${current}]split[zm${i}][zs${i}]`,
+          `[zs${i}]trim=start=${num(at)}:duration=${num(length)},setpts=PTS-STARTPTS,` +
+            `scale=w='trunc(iw*(1+0.12*t/${num(length)})/2)*2':h=-2:eval=frame,` +
+            `crop=${even(source.width)}:${even(source.height)},setpts=PTS+${num(at)}/TB[zz${i}]`,
+          `[zm${i}][zz${i}]overlay=eof_action=pass:enable='between(t,${num(at)},${num(at + length)})'[${out}]`,
+        );
+        current = out;
+      });
+      videoLabel = label;
+    }
+    if (hasVideos) {
+      // Each clip at its place and width, its own clock starting at `at`;
+      // shown only during its time (below images, text and subtitles).
+      videos.forEach((v, i) => {
+        const label = nextVideo(
+          `vv${i}`,
+          i === videos.length - 1 && !hasLayers && !hasFrame && !hasSubtitles,
+        );
+        graphParts.push(
+          `[${videoIndexes[i]}:v]scale=${even(source.width * v.width)}:-2,` +
+            `setpts=PTS-STARTPTS+${num(v.at)}/TB[pip${i}]`,
+          `[${videoLabel}][pip${i}]overlay=x=main_w*${num(v.x)}:y=main_h*${num(v.y)}:` +
+            `eof_action=pass:enable='between(t,${num(v.at)},${num(v.at + v.length)})'[${label}]`,
+        );
+        videoLabel = label;
+      });
+    }
+    if (hasLayers) {
+      // Each layer at its place and width, only during its time.
+      layers.forEach((l, i) => {
+        const label = nextVideo(
+          `vl${i}`,
+          i === layers.length - 1 && !hasFrame && !hasSubtitles,
+        );
+        graphParts.push(
+          `[${layerIndexes[i]}:v]scale=${even(source.width * l.width)}:-1` +
+            (l.opacity !== undefined && l.opacity < 1
+              ? `,format=rgba,colorchannelmixer=aa=${num(l.opacity)}`
+              : "") +
+            `[lay${i}]`,
+          `[${videoLabel}][lay${i}]overlay=x=main_w*${num(l.x)}:y=main_h*${num(l.y)}:` +
+            `enable='between(t,${num(l.start)},${num(l.end)})'[${label}]`,
+        );
+        videoLabel = label;
+      });
+    }
+    if (input.frame) {
+      // Border around the picture (above images/text, below the subtitles).
+      const label = nextVideo("vframe", !hasSubtitles);
+      graphParts.push(
+        buildFrameFilter(
+          input.frame,
+          even(source.width),
+          even(source.height),
+          outputFps(source),
+          outDuration,
+          videoLabel,
+          label,
+        ),
       );
       videoLabel = label;
-    });
-  }
-  if (input.frame) {
-    // Border around the picture (above images/text, below the subtitles).
-    const label = nextVideo("vframe", !hasSubtitles);
-    graphParts.push(
-      buildFrameFilter(
-        input.frame,
-        even(source.width),
-        even(source.height),
-        outputFps(source),
-        outDuration,
-        videoLabel,
-        label,
-      ),
-    );
-    videoLabel = label;
-  }
-  if (hasSubtitles) {
-    // Overlaid at the chosen height, centred, 94% of the width, during their line.
-    const subWidth = even(source.width * 0.94);
-    const subtitleY = clampSubtitleY(
-      input.subtitleBottomY ?? DEFAULT_SUBTITLE_Y,
-    );
-    subtitles.forEach((s, i) => {
-      const label = nextVideo(`vs${i}`, i === subtitles.length - 1);
-      graphParts.push(
-        `[${subtitleIndexes[i]}:v]scale=${subWidth}:-1[sub${i}]`,
-        `[${videoLabel}][sub${i}]overlay=x=(main_w-overlay_w)/2:y=main_h*${num(subtitleY)}-overlay_h:` +
-          `enable='between(t,${num(s.start)},${num(s.end)})'[${label}]`,
+    }
+    if (hasSubtitles) {
+      // Overlaid at the chosen height, centred, 94% of the width, during their line.
+      const subWidth = even(source.width * 0.94);
+      const subtitleY = clampSubtitleY(
+        input.subtitleBottomY ?? DEFAULT_SUBTITLE_Y,
       );
-      videoLabel = label;
-    });
+      subtitles.forEach((s, i) => {
+        const label = nextVideo(`vs${i}`, i === subtitles.length - 1);
+        graphParts.push(
+          `[${subtitleIndexes[i]}:v]scale=${subWidth}:-1[sub${i}]`,
+          `[${videoLabel}][sub${i}]overlay=x=(main_w-overlay_w)/2:y=main_h*${num(subtitleY)}-overlay_h:` +
+            `enable='between(t,${num(s.start)},${num(s.end)})'[${label}]`,
+        );
+        videoLabel = label;
+      });
+    }
+    if (
+      blurFilter ||
+      hasStretch ||
+      hasVideos ||
+      hasLayers ||
+      hasFrame ||
+      hasSubtitles
+    )
+      finalVideo = "[vout]";
   }
-  if (
-    blurFilter ||
-    hasStretch ||
-    hasVideos ||
-    hasLayers ||
-    hasFrame ||
-    hasSubtitles
-  )
-    finalVideo = "[vout]";
 
   // ---- Audio: original (slowed parts stretched, pitch kept) + Burmese voice.
   let originalLabel: string | null = null;
   if (hasAudio && hasStretch) {
     audioRanges.forEach((r, k) => {
+      // A commentary freeze: the movie's sound is silent while it holds.
+      const fit = `aresample=${AUDIO_RATE},aformat=channel_layouts=stereo`;
       graphParts.push(
-        `[${audioIndexes[k]}:a]${r.speed < 1 ? `atempo=${num(r.speed)}` : "anull"}[ar${k}]`,
+        // A freeze (or anything slower than atempo's 0.5 limit, which would
+        // crash the phone's FFmpeg) is silent.
+        r.pause || r.speed < 0.5
+          ? `aevalsrc=0|0:s=${AUDIO_RATE}:d=${num((r.end - r.start) / r.speed)},aformat=channel_layouts=stereo[ar${k}]`
+          : `[${audioIndexes[k]}:a]${fit},${r.speed < 1 ? `atempo=${num(r.speed)}` : "anull"}[ar${k}]`,
       );
     });
     graphParts.push(
@@ -780,7 +825,16 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   // ---- Speed: the finished picture and sound, faster or slower together.
   const speed = Math.min(2, Math.max(0.5, input.speed ?? 1));
   let finalLength = outDuration;
-  if (Math.abs(speed - 1) > 0.001) {
+  if (Math.abs(speed - 1) > 0.001 && audioOnly) {
+    if (audioMap) {
+      const audioIn = audioMap.startsWith("[")
+        ? audioMap
+        : `[${audioMap.replace(/:0$/, "")}]`;
+      graphParts.push(`${audioIn}atempo=${num(speed)}[aspeed]`);
+      audioMap = "[aspeed]";
+    }
+    finalLength = outDuration / speed;
+  } else if (Math.abs(speed - 1) > 0.001) {
     const videoIn = (finalVideo ?? "[0:v]").replace(/:0\]$/, "]");
     graphParts.push(
       `${videoIn.startsWith("[") ? videoIn : `[${videoIn}]`}setpts=PTS/${num(speed)},fps=${num(outputFps(source))}[vspeed]`,
@@ -797,6 +851,31 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   }
 
   const audioCodec = ["-c:a", "aac", "-b:a", "160k", "-ar", String(AUDIO_RATE)];
+  if (audioOnly) {
+    if (!audioMap) throw new Error("This video has no sound to export.");
+    return [
+      "-y",
+      // Input 0 is normally the joined picture; a tiny silent stand-in keeps
+      // the other inputs' numbers the same (never used).
+      "-f",
+      "lavfi",
+      "-t",
+      "0.1",
+      "-i",
+      `anullsrc=r=${AUDIO_RATE}:cl=stereo`,
+      ...inputs,
+      ...(graphParts.length ? ["-filter_complex", graphParts.join(";")] : []),
+      "-map",
+      audioMap,
+      ...audioCodec,
+      "-vn",
+      "-t",
+      num(finalLength),
+      "-movflags",
+      "+faststart",
+      outputPath,
+    ];
+  }
   return [
     "-y",
     "-f",

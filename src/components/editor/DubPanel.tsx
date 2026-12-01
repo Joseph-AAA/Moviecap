@@ -53,6 +53,8 @@ interface DubPanelProps {
   undoLineId: string | null;
   /** Put a deleted line back. */
   onRestoreLine: (id: string) => void;
+  /** Open "Add commentary here" (video freezes while the narrator comments). */
+  onAddCommentary?: () => void;
   /** Burn the Burmese subtitles into the exported video. */
   burnIn: boolean;
   onBurnInChange: (value: boolean) => void;
@@ -157,6 +159,7 @@ export default function DubPanel({
   onEditLine,
   undoLineId,
   onRestoreLine,
+  onAddCommentary,
   editedIds,
   burnIn,
   onBurnInChange,
@@ -208,7 +211,7 @@ export default function DubPanel({
         ? "Send the video to Gemini?"
         : "Send the sound to Gemini?",
       style === "recap"
-        ? "A small copy of the video (pictures and sound) is sent to Google Gemini, which writes a Burmese recap narration."
+        ? "A small copy of the video (pictures and sound) is sent to Google Gemini, which suggests a Burmese story narration."
         : "The video's sound is sent to Google Gemini to be understood and translated.",
       [
         { text: "Cancel", style: "cancel" },
@@ -251,7 +254,7 @@ export default function DubPanel({
                 {(
                   [
                     { id: "dialogue", label: "🗣 Translate dialogue" },
-                    { id: "recap", label: "🎙 Recap narration" },
+                    { id: "recap", label: "📖 Suggest story" },
                   ] as const
                 ).map((o) => (
                   <Pressable
@@ -314,7 +317,7 @@ export default function DubPanel({
           )}
           <Text style={styles.hint}>
             {style === "recap"
-              ? "Gemini watches and listens to the video and writes a story-style Burmese narration, each line timed to its scene."
+              ? "Gemini watches and listens to the video and suggests a story-style Burmese narration, each line timed to its scene."
               : "Step 1: Gemini listens to the video and writes each line in Burmese."}
           </Text>
 
@@ -340,8 +343,8 @@ export default function DubPanel({
                   ? "🔑 Add your free Gemini key"
                   : style === "recap"
                     ? dub
-                      ? "🎙 Write recap again"
-                      : "🎙 Write recap narration"
+                      ? "📖 Suggest story again"
+                      : "📖 Suggest story"
                     : dub
                       ? "🎙 Listen & translate again"
                       : "🎙 Listen & translate"}
@@ -373,9 +376,9 @@ export default function DubPanel({
                       >
                         <View style={styles.lineHeader}>
                           <Text style={styles.lineTime}>
-                            {SPEAKER_LABELS[s.speaker ?? "man"].icon}
-                            {"  "}
-                            {formatTime(s.start)} – {formatTime(s.end)}
+                            {s.freeze
+                              ? `⏸ ${formatTime(s.start)} · freeze ${s.freeze} s · comment`
+                              : `${SPEAKER_LABELS[s.speaker ?? "man"].icon}  ${formatTime(s.start)} – ${formatTime(s.end)}`}
                             {editedIds.has(s.id)
                               ? "  ·  ✎ edited, voice not updated"
                               : ""}
@@ -397,6 +400,17 @@ export default function DubPanel({
                     );
                   })}
                 </ScrollView>
+              )}
+              {onAddCommentary && dub.segments.length > 0 && (
+                <Pressable
+                  onPress={onAddCommentary}
+                  style={styles.commentButton}
+                  accessibilityLabel="Add commentary at the playhead"
+                >
+                  <Text style={styles.commentText}>
+                    ⏸ Add commentary here (video freezes)
+                  </Text>
+                </Pressable>
               )}
               {undoLineId && deleted.some((s) => s.id === undoLineId) && (
                 <View style={styles.undoBar}>
@@ -606,6 +620,15 @@ const styles = StyleSheet.create({
   },
   badgeText: { color: C.secondaryText, fontSize: 11, fontWeight: "700" },
   switchRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  commentButton: {
+    alignItems: "center",
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#FACC15",
+    backgroundColor: "rgba(250,204,21,0.10)",
+  },
+  commentText: { color: "#FDE68A", fontSize: 13, fontWeight: "700" },
   toneInput: {
     color: C.text,
     fontSize: 14,

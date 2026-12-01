@@ -1,6 +1,6 @@
 /* eslint-disable react-hooks/immutability -- expo-video players are controlled by setting their properties. */
 import { useVideoPlayer, type VideoPlayer } from "expo-video";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   sourceToOutput,
@@ -37,9 +37,52 @@ export function useDubPlayback(
     speed?: number;
   },
 ) {
-  const { trackUri, isPlaying, currentTime, originalVolume, voiceVolume } =
-    options;
+  const { trackUri, currentTime, originalVolume, voiceVolume } = options;
   const parts = trackUri ? (options.slowParts ?? []) : [];
+  const speed = options.speed ?? 1;
+
+  // Commentary freezes: while playing, the video HOLDS on that frame for
+  // the freeze length (the narrator comments), then continues. During a
+  // hold it still counts as "playing" (the voice and music go on).
+  const [hold, setHold] = useState<SlowPart | null>(null);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTimeRef = useRef(0);
+  const isPlaying = options.isPlaying || hold !== null;
+  const stopHold = () => {
+    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = null;
+    setHold(null);
+  };
+  /** Call on every time update of the video (from its event). */
+  const onVideoTime = (time: number) => {
+    const last = lastTimeRef.current;
+    lastTimeRef.current = time;
+    if (hold || !options.isPlaying) return;
+    const part = parts.find(
+      (p) =>
+        p.pause &&
+        last <= p.start + 0.001 &&
+        time >= p.start &&
+        time - last < 1,
+    );
+    if (!part) return;
+    setHold(part);
+    player.pause();
+    player.currentTime = part.start;
+    const seconds = (part.end - part.start) / part.speed / speed;
+    holdTimerRef.current = setTimeout(() => {
+      holdTimerRef.current = null;
+      setHold(null);
+      player.currentTime = part.end;
+      player.play();
+    }, seconds * 1000);
+  };
+  useEffect(
+    () => () => {
+      if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    },
+    [],
+  );
   const partsKey = JSON.stringify(parts);
   // Where the voice track should be for a given video (source) time.
   const voiceTimeFor = (t: number) => sourceToOutput(t, parts);
@@ -69,20 +112,25 @@ export function useDubPlayback(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice, player, trackUri, isPlaying, partsKey]);
 
-  // Stay in step (seeks, scrubbing, small drift while playing).
+  // Stay in step (seeks, scrubbing, small drift while playing). Not
+  // during a hold: the voice goes on while the picture stands still.
   useEffect(() => {
-    if (!trackUri) return;
+    if (!trackUri || hold) return;
     const expected = voiceTimeFor(currentTime);
     if (Math.abs(voice.currentTime - expected) > MAX_DRIFT) {
       voice.currentTime = expected;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voice, trackUri, currentTime, partsKey]);
+  }, [voice, trackUri, currentTime, partsKey, hold]);
 
   // Slowed parts: the video plays slower there (sound keeps its pitch);
-  // the whole-video speed applies on top, to the voice too.
-  const speed = options.speed ?? 1;
-  const rate = speedAt(currentTime, parts) * speed;
+  // the whole-video speed applies on top, to the voice too. (Freezes are
+  // holds, not a slower rate.)
+  const rate =
+    speedAt(
+      currentTime,
+      parts.filter((p) => !p.pause),
+    ) * speed;
   const appliedRateRef = useRef<number | null>(null);
   useEffect(() => {
     if (
@@ -110,4 +158,5 @@ export function useDubPlayback(
   useEffect(() => {
     if (!trackUri) voice.pause();
   }, [voice, trackUri]);
+  return { isPlaying, holding: hold !== null, stopHold, onVideoTime };
 }

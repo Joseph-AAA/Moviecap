@@ -232,6 +232,12 @@ export interface DubSegment {
   /** Who speaks it (from Gemini; the user can change it). Missing = man. */
   speaker?: Speaker;
   /**
+   * A commentary: the video FREEZES at `start` for this many seconds while
+   * the narrator says this line (end = start + one frame). Missing = a
+   * normal line.
+   */
+  freeze?: number;
+  /**
    * The user picked Male / Female / Kids for this line in Edit: it gets that
    * voice (Charon / Aoede / Leda) even when one voice is chosen for all.
    */
@@ -295,6 +301,8 @@ export interface DubVoiceLine {
   /** The line's times when the voice track was last built. */
   start: number;
   end: number;
+  /** Its freeze length then (commentary lines only). */
+  freeze?: number;
 }
 
 export interface AudioSettings {

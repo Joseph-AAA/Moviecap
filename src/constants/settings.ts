@@ -8,3 +8,10 @@ export const MY_DEFAULTS_SETTING = "myDefaults";
 
 /** "off" = new videos do NOT get my defaults added. */
 export const APPLY_MY_DEFAULTS_SETTING = "myDefaultsNew";
+
+/**
+ * AI Dub style for NEW videos: "dialogue" (listen & translate exactly,
+ * default) or "recap" (📖 Suggest story). A new key, so an older saved
+ * "recap" choice starts again from Translate.
+ */
+export const AUTO_DUB_STYLE_SETTING = "autoDubStyle2";
