@@ -20,6 +20,7 @@ import {
 import {
   loadMyDefaults,
   removeMyDefault,
+  saveBackgroundDefault,
   saveFrameDefault,
 } from "@/services/myDefaultsStore";
 import type { MyDefaults } from "@/services/timeline/myDefaults";
@@ -198,7 +199,7 @@ export default function StorageScreen() {
                 </Text>
                 <Text style={styles.rowHint}>
                   Saved with “⭐ Set as default” in the Edit page (text, image,
-                  video, music, frame).
+                  video, music, frame, background).
                 </Text>
               </View>
               <Switch
@@ -218,7 +219,8 @@ export default function StorageScreen() {
               myDefaults.videos.length +
               myDefaults.audios.length ===
               0 &&
-            !myDefaults.frame ? (
+            !myDefaults.frame &&
+            !myDefaults.background ? (
               <Text style={styles.rowHint}>Nothing saved yet.</Text>
             ) : null}
             {myDefaults &&
@@ -287,6 +289,34 @@ export default function StorageScreen() {
               </View>
             )}
           </View>
+
+          {myDefaults?.background && (
+            <View style={[styles.card, { marginTop: -8 }]}>
+              <View style={styles.row}>
+                <Text style={[styles.rowLabel, { flex: 1 }]} numberOfLines={1}>
+                  {!myDefaults.background.enabled
+                    ? "🖼  Background: off"
+                    : !myDefaults.background.source
+                      ? "🖼  Background: black"
+                      : myDefaults.background.source.kind === "default"
+                        ? "🌿  Background: default video"
+                        : `🖼  Background: ${myDefaults.background.source.name || "yours"}`}
+                </Text>
+                <Pressable
+                  hitSlop={8}
+                  onPress={() =>
+                    saveBackgroundDefault(null)
+                      .then(loadMyDefaults)
+                      .then(setMyDefaults)
+                      .catch(() => {})
+                  }
+                  accessibilityLabel="Remove the saved background"
+                >
+                  <Text style={styles.remove}>✕ Remove</Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
 
           <Text style={styles.section}>STORAGE</Text>
           <View style={styles.card}>

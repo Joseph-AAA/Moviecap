@@ -4,11 +4,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { createEmptyEditConfig } from "./editTimeline.ts";
+import { defaultBackground } from "./background.ts";
 import { addText, textsOf } from "./layers.ts";
 import {
   applyMyDefaults,
   EMPTY_DEFAULTS,
   placeTiming,
+  saveableBackground,
   onePerKind,
   timingOf,
 } from "./myDefaults.ts";
@@ -154,5 +156,93 @@ describe("my defaults: one of each kind", () => {
     );
     assert.equal(config.custom.audios?.length, 1);
     assert.equal(config.custom.audios?.[0].volume, 0.25);
+  });
+});
+
+describe("my defaults: background", () => {
+  const base = createEmptyEditConfig("file:///v.mp4", 30, new Date(0));
+
+  it("your own background video: its copy is used, shown for the whole new video", () => {
+    const bg = {
+      ...defaultBackground(12),
+      videoBox: { x: 0, y: 0.2, width: 1, height: 0.6 },
+      source: {
+        kind: "video" as const,
+        uri: "file:///project/bg.mp4",
+        name: "rain",
+        fileDuration: 60,
+        offset: 5,
+        offsetEnd: 20,
+        start: 2,
+        end: 10,
+      },
+    };
+    const saved = saveableBackground(
+      bg,
+      "background-1",
+      "file:///defaults/bg.mp4",
+    );
+    assert.equal(saved.source?.uri, "file:///defaults/bg.mp4");
+    const out = applyMyDefaults(
+      base,
+      { ...EMPTY_DEFAULTS, background: saved },
+      (key) => (key === "background-1" ? "file:///new/bg.mp4" : null),
+    );
+    assert.deepEqual(out.background?.videoBox, bg.videoBox);
+    assert.equal(out.background?.source?.uri, "file:///new/bg.mp4");
+    assert.equal(out.background?.source?.offset, 5);
+    assert.equal(out.background?.source?.offsetEnd, 20);
+    assert.equal(out.background?.source?.start, 0);
+    assert.equal(out.background?.source?.end, 30);
+  });
+
+  it("a missing file keeps the built-in background; 'off' and black carry over", () => {
+    const own = saveableBackground(
+      {
+        ...defaultBackground(12),
+        source: {
+          kind: "image",
+          uri: "file:///a.png",
+          name: "a",
+          fileDuration: 0,
+          offset: 0,
+          start: 0,
+          end: 12,
+        },
+      },
+      "bg-key",
+    );
+    const withDefault = { ...base, background: defaultBackground(30) };
+    const kept = applyMyDefaults(
+      withDefault,
+      { ...EMPTY_DEFAULTS, background: own },
+      () => null,
+    );
+    assert.equal(kept.background?.source?.kind, "default");
+
+    const off = saveableBackground({
+      ...defaultBackground(12),
+      enabled: false,
+    });
+    assert.equal(
+      applyMyDefaults(
+        withDefault,
+        { ...EMPTY_DEFAULTS, background: off },
+        () => null,
+      ).background?.enabled,
+      false,
+    );
+    const black = saveableBackground({
+      ...defaultBackground(12),
+      source: null,
+    });
+    assert.equal(
+      applyMyDefaults(
+        withDefault,
+        { ...EMPTY_DEFAULTS, background: black },
+        () => null,
+      ).background?.source,
+      null,
+    );
   });
 });

@@ -10,11 +10,13 @@ import {
   applyMyDefaults,
   EMPTY_DEFAULTS,
   onePerKind,
+  saveableBackground,
   timingOf,
   type MyDefaults,
 } from "@/services/timeline/myDefaults";
 import type {
   AudioLayer,
+  BackgroundSettings,
   EditConfig,
   FrameSettings,
   ImageLayer,
@@ -141,6 +143,24 @@ export async function saveFrameDefault(frame: FrameSettings | null) {
   await store({ ...d, frame });
 }
 
+/** Save the background for new videos (null: none saved); old file deleted. */
+export async function saveBackgroundDefault(bg: BackgroundSettings | null) {
+  const d = await loadMyDefaults();
+  const oldUri = d.background?.source?.uri;
+  let background = null;
+  if (bg) {
+    const source = bg.source;
+    if (source && source.kind !== "default") {
+      const key = newKey("background");
+      background = saveableBackground(bg, key, await keepCopy(source.uri, key));
+    } else {
+      background = saveableBackground(bg);
+    }
+  }
+  await store({ ...d, background });
+  if (oldUri && oldUri !== background?.source?.uri) deleteFile(oldUri);
+}
+
 /** Remove one saved item (and its file). */
 export async function removeMyDefault(
   kind: "texts" | "images" | "videos" | "audios",
@@ -172,13 +192,19 @@ export async function prepareMyDefaults(
   const d = await loadMyDefaults();
   const hasAny =
     d.texts.length + d.images.length + d.videos.length + d.audios.length > 0 ||
-    d.frame !== null;
+    d.frame !== null ||
+    Boolean(d.background);
   if (!hasAny) return null;
 
   const layers = new Directory(createProjectDirectory(projectId), "layers");
   layers.create({ intermediates: true, idempotent: true });
   const copies: Record<string, string> = {};
-  for (const item of [...d.images, ...d.videos, ...d.audios]) {
+  const bgSource = d.background?.source;
+  const bgFile =
+    bgSource?.key && bgSource.uri
+      ? [{ key: bgSource.key, uri: bgSource.uri }]
+      : [];
+  for (const item of [...d.images, ...d.videos, ...d.audios, ...bgFile]) {
     try {
       const source = new File(item.uri);
       if (!source.exists) continue;
