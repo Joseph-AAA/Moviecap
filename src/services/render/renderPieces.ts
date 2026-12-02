@@ -30,6 +30,7 @@
 
 import type {
   BlurRegion,
+  Box,
   FrameSettings,
   FreezeEffect,
   Timeline,
@@ -37,6 +38,7 @@ import type {
   ZoomDirection,
 } from "@/types/edit";
 import { buildBlurFilter } from "../timeline/blur.ts";
+import { buildBackgroundFilter } from "../timeline/background.ts";
 import { buildFrameFilter } from "../timeline/frame.ts";
 import {
   outputDuration,
@@ -491,6 +493,23 @@ export interface FinalArgsInput {
   speed?: number;
   /** Border around the picture for the whole video (null: none). */
   frame?: FrameSettings | null;
+  /**
+   * Background: the main picture is cut by `cut` px (at the picture's size)
+   * on every side, resized into `videoBox` and placed over the background.
+   * A video background is a concat list (`list: true`, already looped); an
+   * image is read as a still picture. Times are OUTPUT times.
+   */
+  background?: {
+    cut: number;
+    videoBox: Box;
+    backgroundBox: Box;
+    source: {
+      path: string;
+      list: boolean;
+      at: number;
+      length: number;
+    } | null;
+  } | null;
   /** Original sound volume when your own audio is mixed in (no voice). */
   originalVolume?: number;
   /**
@@ -595,6 +614,27 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     ? []
     : (input.layers ?? []).filter((l) => l.end > l.start);
   const layerIndexes = layers.map((l) => addInput(["-i", l.path]));
+  const background = audioOnly ? null : (input.background ?? null);
+  const backgroundSource =
+    background?.source && background.source.length > 0.05
+      ? background.source
+      : null;
+  const backgroundIndex = backgroundSource
+    ? addInput(
+        backgroundSource.list
+          ? ["-f", "concat", "-safe", "0", "-i", backgroundSource.path]
+          : [
+              "-loop",
+              "1",
+              "-framerate",
+              num(outputFps(source)),
+              "-t",
+              num(backgroundSource.length + 1),
+              "-i",
+              backgroundSource.path,
+            ],
+      )
+    : -1;
   const subtitles = audioOnly
     ? []
     : (input.subtitles ?? []).filter((s) => s.end > s.start);
@@ -611,6 +651,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   const hasLayers = layers.length > 0;
   const hasVideos = videos.length > 0;
   const hasFrame = Boolean(input.frame);
+  const hasBackground = Boolean(background);
 
   // ---- The picture (skipped for an audio-only export).
   if (!audioOnly) {
@@ -626,7 +667,12 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     if (blurFilter) {
       const label = nextVideo(
         "vblur",
-        !hasStretch && !hasVideos && !hasLayers && !hasFrame && !hasSubtitles,
+        !hasStretch &&
+          !hasBackground &&
+          !hasVideos &&
+          !hasLayers &&
+          !hasFrame &&
+          !hasSubtitles,
       );
       graphParts.push(
         label === "vout"
@@ -640,7 +686,11 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
       // frames at a steady rate (frames repeat in the slowed parts).
       const label = nextVideo(
         "vslow",
-        !hasVideos && !hasLayers && !hasFrame && !hasSubtitles,
+        !hasBackground &&
+          !hasVideos &&
+          !hasLayers &&
+          !hasFrame &&
+          !hasSubtitles,
       );
       // Commentary freezes: the held frame slowly zooms in (only those few
       // seconds are scaled, so exports stay fast).
@@ -663,6 +713,35 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
         );
         current = out;
       });
+      videoLabel = label;
+    }
+    if (background) {
+      // The main picture, cut and smaller, over the background (below
+      // videos, images, the frame and subtitles, which use the whole picture).
+      const label = nextVideo(
+        "vbg",
+        !hasVideos && !hasLayers && !hasFrame && !hasSubtitles,
+      );
+      graphParts.push(
+        buildBackgroundFilter({
+          input: videoLabel,
+          output: label,
+          width: even(source.width),
+          height: even(source.height),
+          fps: outputFps(source),
+          duration: outDuration,
+          cut: background.cut,
+          videoBox: background.videoBox,
+          backgroundBox: background.backgroundBox,
+          background: backgroundSource
+            ? {
+                index: backgroundIndex,
+                at: backgroundSource.at,
+                length: backgroundSource.length,
+              }
+            : null,
+        }),
+      );
       videoLabel = label;
     }
     if (hasVideos) {
@@ -736,6 +815,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     if (
       blurFilter ||
       hasStretch ||
+      hasBackground ||
       hasVideos ||
       hasLayers ||
       hasFrame ||

@@ -92,6 +92,7 @@ import {
   resolveFreezes,
   unapplyDefaultEdit,
 } from "@/services/timeline/editTimeline";
+import { defaultBackground } from "@/services/timeline/background";
 import type {
   AudioLayer,
   DubSegment,
@@ -653,6 +654,12 @@ export default function EditorScreen() {
         saveAppSetting(key, "done").catch(() => {});
         // 1. Default Edit (transitions + zoom-in freezes), like Apply Default.
         editNow((base) => (base.defaultEdit ? base : applyDefaultEdit(base)));
+        // 1a. Background: cut 10 px, 80% centred, the default background video.
+        editNow((base) =>
+          base.background !== undefined
+            ? base
+            : { ...base, background: defaultBackground(base.sourceDuration) },
+        );
         // 1b. My defaults (title text, logo, video logo, music, frame).
         void isApplyMyDefaultsOn()
           .then((on) => (on ? prepareMyDefaults(project.id) : null))
@@ -1337,9 +1344,11 @@ export default function EditorScreen() {
                 }
                 // The edited preview already contains the real effects.
                 effectsPreview={showingEdited ? null : effectsPreview}
+                background={editConfig?.background ?? null}
                 videoOverlay={({
                   currentTime,
                   rect,
+                  mainRect,
                   isPlaying,
                   blurTarget,
                 }) => (
@@ -1347,7 +1356,8 @@ export default function EditorScreen() {
                     <BlurOverlay
                       blurs={blurs}
                       currentTime={currentTime}
-                      rect={rect}
+                      // Blur belongs to the main video (smaller over a background).
+                      rect={mainRect}
                       isPlaying={isPlaying}
                       blurTarget={blurTarget}
                       selectedId={selectedLayerId}

@@ -165,12 +165,6 @@ export default function DefaultEditPanel({
         </View>
       </View>
 
-      <Text style={{ color: C.secondaryText, fontSize: 12 }}>
-        Default: an effect every 6 s (under 1 min) or every 15 s (1 min+), each
-        randomly a transition of any type or a zoom-in freeze · audio keeps
-        playing
-      </Text>
-
       <View style={{ flexDirection: "row", gap: 10 }}>
         <Pressable
           onPress={handleApplyPress}
