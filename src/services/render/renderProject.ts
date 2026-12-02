@@ -11,6 +11,7 @@ import {
   buildPieceArgs,
   outputFps,
   planPieces,
+  type FinalArgsInput,
   type SourceInfo,
   type VideoEncoder,
 } from "@/services/render/renderPieces";
@@ -19,6 +20,8 @@ import {
   buildTimeline,
   cropTimeline,
 } from "@/services/timeline/editTimeline";
+import { backgroundUri } from "@/services/backgroundAsset";
+import { buildBackgroundLoopList } from "@/services/timeline/background";
 import { partsInRange, sourceToOutput } from "@/services/timeline/stretch";
 import { createProjectDirectory } from "@/services/videoStorage";
 import type { EditConfig } from "@/types/edit";
@@ -127,6 +130,11 @@ interface RenderJob {
   onProgress: (fraction: number) => void;
   /** Render smaller than the source (for quick previews). */
   maxWidth?: number;
+  /**
+   * Draw the background (cut, smaller main video over it). Only the real
+   * export: the editor shows the background live.
+   */
+  withBackground?: boolean;
   beforeStart?: () => Promise<void>;
   /** Called after the file is written; failures delete the output. */
   afterSuccess?: (outputDuration: number) => Promise<void>;
@@ -295,6 +303,41 @@ function startRender(job: RenderJob): RenderHandle {
         Math.round((finalDuration / (config.speed ?? 1)) * fps),
       );
 
+      // Background inside the exported range (its video looped as needed).
+      const bgSettings =
+        job.withBackground && config.background?.enabled
+          ? config.background
+          : null;
+      let background: FinalArgsInput["background"] = null;
+      if (bgSettings) {
+        const bg = bgSettings.source;
+        let bgSource: NonNullable<FinalArgsInput["background"]>["source"] =
+          null;
+        const from = bg ? Math.max(bg.start, range.start) : 0;
+        const to = bg ? Math.min(bg.end, range.end) : 0;
+        if (bg && to - from > 0.05) {
+          const at = toOutput(from) - outputStart;
+          const length = toOutput(to) - toOutput(from);
+          const path = toFsPath(await backgroundUri(bg));
+          if (bg.kind === "image") {
+            bgSource = { path, list: false, at, length };
+          } else {
+            const list = new File(workDir, "background.txt");
+            list.create({ overwrite: true });
+            await list.write(
+              buildBackgroundLoopList(path, bg, length, from - bg.start),
+            );
+            bgSource = { path: toFsPath(list.uri), list: true, at, length };
+          }
+        }
+        background = {
+          cut: bgSettings.cut * scale,
+          videoBox: bgSettings.videoBox,
+          backgroundBox: bgSettings.backgroundBox,
+          source: bgSource,
+        };
+      }
+
       const finalArgs = (finalEncoder: VideoEncoder) =>
         buildFinalArgs({
           audioOnly: job.audioOnly,
@@ -333,6 +376,7 @@ function startRender(job: RenderJob): RenderHandle {
             }),
           originalVolume: config.audio.originalVolume,
           frame: config.frame ?? null,
+          background,
           speed: config.speed ?? 1,
           // Videos on top inside the exported range (cut to fit it).
           videos: (config.custom.videos ?? [])
@@ -463,6 +507,7 @@ export function renderProjectEdit(
     layers,
     output,
     onProgress,
+    withBackground: true,
     beforeStart: () => cleanUpRenderLeftovers(projectId),
     afterSuccess: (duration) =>
       addProjectExport(

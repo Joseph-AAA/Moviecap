@@ -7,6 +7,8 @@
 
 import type {
   AudioLayer,
+  BackgroundSettings,
+  BackgroundSource,
   EditConfig,
   FrameSettings,
   ImageLayer,
@@ -53,6 +55,30 @@ export interface MyDefaults {
     timing: DefaultTiming;
   })[];
   frame: FrameSettings | null;
+  /**
+   * Background for new videos (missing on older saves). Its own file (video
+   * or image) is kept under `key`; on a new video it shows the whole time.
+   */
+  background?: SavedBackground | null;
+}
+
+export type SavedBackground = Omit<BackgroundSettings, "source"> & {
+  source: (Omit<BackgroundSource, "start" | "end"> & { key?: string }) | null;
+};
+
+/** A background as saved for new videos (times dropped). */
+export function saveableBackground(
+  bg: BackgroundSettings,
+  key?: string,
+  uri?: string,
+): SavedBackground {
+  const { source, ...rest } = bg;
+  if (!source) return { ...rest, source: null };
+  const { start: _s, end: _e, ...src } = source;
+  return {
+    ...rest,
+    source: src.kind === "default" ? src : { ...src, key, uri: uri ?? src.uri },
+  };
 }
 
 export const EMPTY_DEFAULTS: MyDefaults = {
@@ -61,6 +87,7 @@ export const EMPTY_DEFAULTS: MyDefaults = {
   videos: [],
   audios: [],
   frame: null,
+  background: null,
 };
 
 const EDGE = 0.5;
@@ -210,10 +237,28 @@ export function applyMyDefaults(
       ),
     );
   }
+  // The saved background replaces the built-in one (its file must exist).
+  let background = config.background;
+  const saved = defaults.background;
+  if (saved) {
+    const { source, ...rest } = saved;
+    const uri =
+      source && source.kind !== "default"
+        ? source.key
+          ? fileFor(source.key)
+          : null
+        : "";
+    if (!source) background = { ...rest, source: null };
+    else if (uri !== null) {
+      const { key: _key, ...src } = source;
+      background = { ...rest, source: { ...src, uri, start: 0, end: d } };
+    }
+  }
   return {
     ...config,
     custom: { ...config.custom, texts, images, videos, audios },
     frame: defaults.frame ?? config.frame ?? null,
+    background,
     updatedAt: now.toISOString(),
   };
 }

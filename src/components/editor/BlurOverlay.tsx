@@ -226,7 +226,9 @@ function BlurBox({
             {liveBlur && blurTarget ? (
               <liveBlur.BlurView
                 blurTarget={blurTarget}
-                blurMethod="dimezisBlurViewSdk31Plus"
+                // Blurs on every Android version (the "Sdk31Plus" method
+                // shows only a dark box on Android 11 and older).
+                blurMethod="dimezisBlurView"
                 intensity={live.intensity}
                 blurReductionFactor={live.reductionFactor}
                 tint="dark"

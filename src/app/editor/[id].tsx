@@ -12,6 +12,13 @@ import CommentaryModal from "@/components/editor/CommentaryModal";
 import { reuseSameVideoDub } from "@/services/dub/sameVideoStore";
 
 import FrameOverlay from "@/components/editor/FrameOverlay";
+import BackgroundBoxOverlay from "@/components/editor/BackgroundBoxOverlay";
+import BackgroundPanel, {
+  BG_BACK_COLOR,
+  BG_BACK_ID,
+  BG_MAIN_COLOR,
+  BG_MAIN_ID,
+} from "@/components/editor/BackgroundPanel";
 import FramePanel from "@/components/editor/FramePanel";
 import ImageOverlay from "@/components/editor/ImageOverlay";
 import VideoLayerOverlay from "@/components/editor/VideoLayerOverlay";
@@ -92,8 +99,11 @@ import {
   resolveFreezes,
   unapplyDefaultEdit,
 } from "@/services/timeline/editTimeline";
+import { defaultBackground } from "@/services/timeline/background";
 import type {
   AudioLayer,
+  BackgroundSettings,
+  Box,
   DubSegment,
   DubVoice,
   EditConfig,
@@ -148,6 +158,7 @@ import {
   isApplyMyDefaultsOn,
   prepareMyDefaults,
   saveAudioDefault,
+  saveBackgroundDefault,
   saveFrameDefault,
   saveImageDefault,
   saveTextDefault,
@@ -511,6 +522,98 @@ export default function EditorScreen() {
     if (old) deleteLayerFile(old.uri);
   };
 
+  // ---- Background behind a cut, smaller video.
+  // While a box is dragged on the preview it follows the finger here; it
+  // is saved on release.
+  const [bgDraft, setBgDraft] = useState<BackgroundSettings | null>(null);
+  const [bgBusy, setBgBusy] = useState(false);
+  const setBackground = (next: BackgroundSettings) => {
+    const old = latestEditRef.current?.background?.source;
+    editNow((base) => ({ ...base, background: next }));
+    // A replaced own image/video file is no longer needed.
+    if (old && old.kind !== "default" && old.uri !== next.source?.uri)
+      deleteLayerFile(old.uri);
+  };
+  const currentBackground = (): BackgroundSettings =>
+    latestEditRef.current?.background ?? defaultBackground(videoDuration);
+  const handlePickBackground = async (kind: "image" | "video") => {
+    if (!project) return;
+    setBgBusy(true);
+    try {
+      const bg = currentBackground();
+      if (kind === "image") {
+        const file = await pickLayerImage(project.id);
+        if (!file) return;
+        setBackground({
+          ...bg,
+          enabled: true,
+          source: {
+            kind: "image",
+            uri: file.uri,
+            name: "Image",
+            fileDuration: 0,
+            offset: 0,
+            start: 0,
+            end: videoDuration,
+          },
+        });
+      } else {
+        const file = await pickLayerVideo(project.id);
+        if (!file) return;
+        setBackground({
+          ...bg,
+          enabled: true,
+          source: {
+            kind: "video",
+            uri: file.uri,
+            name: file.name,
+            fileDuration: file.duration,
+            offset: 0,
+            start: 0,
+            end: videoDuration,
+          },
+        });
+      }
+    } catch (err) {
+      Alert.alert(
+        "Could not add the background",
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      setBgBusy(false);
+    }
+  };
+  const handleBackgroundBox = (which: string, box: Box, final: boolean) => {
+    const bg = currentBackground();
+    const next =
+      which === BG_MAIN_ID
+        ? { ...bg, videoBox: box }
+        : { ...bg, backgroundBox: box };
+    if (final) {
+      setBgDraft(null);
+      editNow((base) => ({ ...base, background: next }));
+    } else {
+      setBgDraft(next);
+    }
+  };
+  const handleBackgroundDefault = () => {
+    const bg = latestEditRef.current?.background;
+    if (!bg) return;
+    saveBackgroundDefault(bg)
+      .then(() =>
+        Alert.alert(
+          "⭐ Saved as default",
+          "New videos will get this background and sizes. See ⚙ Settings → My defaults.",
+        ),
+      )
+      .catch((err) =>
+        Alert.alert(
+          "Could not save",
+          err instanceof Error ? err.message : String(err),
+        ),
+      );
+  };
+
   // "⭐ Set as default": this item is added to every NEW video.
   const handleSetDefault = (
     kind: "text" | "image" | "video" | "audio" | "frame",
@@ -562,15 +665,25 @@ export default function EditorScreen() {
   // LAYERS timeline: move/resize a bar of any kind.
   const handleLayerTimes = (layerId: string, start: number, end: number) =>
     editNow((base) =>
-      layerId.startsWith("text-")
-        ? updateText(base, layerId, { start, end })
-        : layerId.startsWith("image-")
-          ? updateImage(base, layerId, { start, end })
-          : layerId.startsWith("audio-")
-            ? updateAudio(base, layerId, { start, end })
-            : layerId.startsWith("video-")
-              ? updateVideo(base, layerId, { start, end })
-              : updateBlur(base, layerId, { start, end }),
+      layerId === BG_BACK_ID
+        ? base.background?.source
+          ? {
+              ...base,
+              background: {
+                ...base.background,
+                source: { ...base.background.source, start, end },
+              },
+            }
+          : base
+        : layerId.startsWith("text-")
+          ? updateText(base, layerId, { start, end })
+          : layerId.startsWith("image-")
+            ? updateImage(base, layerId, { start, end })
+            : layerId.startsWith("audio-")
+              ? updateAudio(base, layerId, { start, end })
+              : layerId.startsWith("video-")
+                ? updateVideo(base, layerId, { start, end })
+                : updateBlur(base, layerId, { start, end }),
     );
   // ---- AI Dub step 1: listen & translate with the user's Gemini key.
   const [geminiKey, setGeminiKey] = useState<string | null | undefined>(
@@ -653,6 +766,12 @@ export default function EditorScreen() {
         saveAppSetting(key, "done").catch(() => {});
         // 1. Default Edit (transitions + zoom-in freezes), like Apply Default.
         editNow((base) => (base.defaultEdit ? base : applyDefaultEdit(base)));
+        // 1a. Background: cut 10 px, 80% centred, the default background video.
+        editNow((base) =>
+          base.background !== undefined
+            ? base
+            : { ...base, background: defaultBackground(base.sourceDuration) },
+        );
         // 1b. My defaults (title text, logo, video logo, music, frame).
         void isApplyMyDefaultsOn()
           .then((on) => (on ? prepareMyDefaults(project.id) : null))
@@ -1027,7 +1146,22 @@ export default function EditorScreen() {
   const images = editConfig?.custom.images ?? [];
   const audios = editConfig?.custom.audios ?? [];
   const videos = editConfig?.custom.videos ?? [];
+  const background = editConfig?.background;
   const layerBars: TimelineBar[] = [
+    ...(background?.enabled && background.source
+      ? [
+          {
+            id: BG_BACK_ID,
+            label:
+              background.source.kind === "default"
+                ? "🌿 Background"
+                : `🌿 ${background.source.name || "Background"}`,
+            color: BG_BACK_COLOR,
+            start: background.source.start,
+            end: Math.min(background.source.end, videoDuration),
+          },
+        ]
+      : []),
     ...blurs.map((b) => ({
       id: b.id,
       label: `▦ ${blurName(b)}`,
@@ -1337,9 +1471,11 @@ export default function EditorScreen() {
                 }
                 // The edited preview already contains the real effects.
                 effectsPreview={showingEdited ? null : effectsPreview}
+                background={bgDraft ?? editConfig?.background ?? null}
                 videoOverlay={({
                   currentTime,
                   rect,
+                  mainRect,
                   isPlaying,
                   blurTarget,
                 }) => (
@@ -1347,7 +1483,8 @@ export default function EditorScreen() {
                     <BlurOverlay
                       blurs={blurs}
                       currentTime={currentTime}
-                      rect={rect}
+                      // Blur belongs to the main video (smaller over a background).
+                      rect={mainRect}
                       isPlaying={isPlaying}
                       blurTarget={blurTarget}
                       selectedId={selectedLayerId}
@@ -1401,6 +1538,35 @@ export default function EditorScreen() {
                       onDraggingChange={handleDraggingChange}
                     />
                     <FrameOverlay frame={editConfig?.frame} rect={rect} />
+                    {background?.enabled &&
+                      (selectedLayerId === BG_MAIN_ID ||
+                        (selectedLayerId === BG_BACK_ID &&
+                          background.source)) && (
+                        <BackgroundBoxOverlay
+                          key={selectedLayerId}
+                          box={
+                            selectedLayerId === BG_MAIN_ID
+                              ? (bgDraft ?? background).videoBox
+                              : (bgDraft ?? background).backgroundBox
+                          }
+                          rect={rect}
+                          label={
+                            selectedLayerId === BG_MAIN_ID
+                              ? "🎬 Main video"
+                              : "🌿 Background"
+                          }
+                          color={
+                            selectedLayerId === BG_MAIN_ID
+                              ? BG_MAIN_COLOR
+                              : BG_BACK_COLOR
+                          }
+                          onChange={(box, final) =>
+                            handleBackgroundBox(selectedLayerId, box, final)
+                          }
+                          onDone={() => setSelectedLayerId(null)}
+                          onDraggingChange={handleDraggingChange}
+                        />
+                      )}
                     {liveDub && liveDub.segments.length > 0 && (
                       <SubtitleOverlay
                         cues={subtitleCues}
@@ -1548,6 +1714,19 @@ export default function EditorScreen() {
                 frame={editConfig?.frame}
                 disabled={!videoDuration}
                 onChange={(frame) => editNow((base) => ({ ...base, frame }))}
+              />
+
+              <BackgroundPanel
+                background={editConfig?.background}
+                videoDuration={videoDuration}
+                disabled={!videoDuration}
+                busy={bgBusy}
+                selectedId={selectedLayerId}
+                onSelect={setSelectedLayerId}
+                onChange={setBackground}
+                onPick={(kind) => void handlePickBackground(kind)}
+                onSetDefault={handleBackgroundDefault}
+                onDraggingChange={handleDraggingChange}
               />
 
               <AudioPanel

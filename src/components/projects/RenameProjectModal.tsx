@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Modal, Pressable, Text, TextInput, View } from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
+import ScrollableBackdrop from "@/components/ScrollableBackdrop";
 
 interface RenameProjectModalProps {
   visible: boolean;
@@ -49,12 +50,13 @@ export default function RenameProjectModal({
       animationType="fade"
       onRequestClose={onClose}
     >
-      <View
+      <ScrollableBackdrop
         style={{
           flex: 1,
           backgroundColor: "rgba(0,0,0,0.65)",
           justifyContent: "center",
           paddingHorizontal: 24,
+          paddingVertical: 16,
         }}
       >
         <View
@@ -148,7 +150,7 @@ export default function RenameProjectModal({
             </Pressable>
           </View>
         </View>
-      </View>
+      </ScrollableBackdrop>
     </Modal>
   );
 }

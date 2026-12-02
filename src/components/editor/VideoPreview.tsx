@@ -19,13 +19,14 @@ import {
   View,
 } from "react-native";
 
+import BackgroundLayer from "@/components/editor/BackgroundLayer";
 import { liveBlur } from "@/components/editor/liveBlur";
 import { useDubPlayback } from "@/components/editor/useDubPlayback";
 import EffectsPreviewOverlay, {
   type PreviewTransition,
 } from "@/components/editor/EffectsPreviewOverlay";
 import { MovieCapColors as C } from "@/constants/theme";
-import type { FreezeEffect } from "@/types/edit";
+import type { BackgroundSettings, FreezeEffect } from "@/types/edit";
 import { playableUri } from "@/utils/playableUri";
 
 interface VideoPreviewProps {
@@ -58,6 +59,11 @@ interface VideoPreviewProps {
    * otherwise take the drag).
    */
   onZoomChange?: (zoomed: boolean) => void;
+  /**
+   * Background: the main video is shown cut and smaller over it (live; the
+   * export draws the same). null/off: the video fills the picture.
+   */
+  background?: BackgroundSettings | null;
   /** Fixed picture height (landscape: smaller, so the timelines fit). */
   videoHeight?: number;
   /** Whole-video speed for the preview (1 = normal). */
@@ -79,7 +85,13 @@ const MAX_ZOOM = 4;
 
 export interface VideoOverlayInfo {
   currentTime: number;
+  /** The whole picture (text, images, frame, subtitles use it). */
   rect: VideoContentRect;
+  /**
+   * Where the main video's own (uncut) picture is: smaller with a
+   * background (blur boxes follow it); otherwise the same as `rect`.
+   */
+  mainRect: VideoContentRect;
   isPlaying: boolean;
   /** The video's view, for live blur boxes (null in builds without expo-blur). */
   blurTarget: RefObject<ComponentRef<typeof View> | null> | null;
@@ -112,6 +124,7 @@ export default function VideoPreview({
   playbackSpeed = 1,
   onZoomChange,
   dubAudio,
+  background,
 }: VideoPreviewProps) {
   const videoUri = useMemo(() => playableUri(uri), [uri]);
   const player = useVideoPlayer(videoUri);
@@ -181,6 +194,11 @@ export default function VideoPreview({
     }),
   );
   const [trackSize, setTrackSize] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
+  // The original video's pixel size (the background's cut is in its pixels).
+  const [originalSize, setOriginalSize] = useState<{
     width: number;
     height: number;
   } | null>(null);
@@ -297,7 +315,15 @@ export default function VideoPreview({
     "sourceLoad",
     ({ duration: videoDuration, availableVideoTracks }) => {
       const size = availableVideoTracks?.[0]?.size;
-      if (size && size.width > 0 && size.height > 0) setTrackSize(size);
+      if (size && size.width > 0 && size.height > 0) {
+        setTrackSize(size);
+        // The original is the biggest (the edited preview is smaller).
+        setOriginalSize((old) =>
+          old && old.width * old.height >= size.width * size.height
+            ? old
+            : size,
+        );
+      }
 
       // Switching between the original and the edited preview: same length
       // (effects never change timing), so keep the trim and the playhead.
@@ -604,6 +630,113 @@ export default function VideoPreview({
     zoomLatest.current = { zoom, pan, clampPan, onDraggingChange };
   });
 
+  // ---- Background: the main video cut by a few px on every side and
+  // placed in its box (inside the zoom layer, so it zooms with the rest).
+  const bg = background?.enabled ? background : null;
+  // The video's real pixel size, upright (the track may be stored turned).
+  const pixels =
+    originalSize && picture
+      ? picture.width < picture.height ===
+        originalSize.width < originalSize.height
+        ? originalSize
+        : { width: originalSize.height, height: originalSize.width }
+      : picture;
+  const mainBox = (() => {
+    if (!bg || contentRect.width === 0) return null;
+    const cutX = pixels ? Math.min(0.24, bg.cut / pixels.width) : 0;
+    const cutY = pixels ? Math.min(0.24, bg.cut / pixels.height) : 0;
+    const box = {
+      x: contentRect.x + bg.videoBox.x * contentRect.width,
+      y: contentRect.y + bg.videoBox.y * contentRect.height,
+      width: bg.videoBox.width * contentRect.width,
+      height: bg.videoBox.height * contentRect.height,
+    };
+    // The whole (uncut) picture, so its cut edges fall outside the box.
+    const innerWidth = box.width / (1 - 2 * cutX);
+    const innerHeight = box.height / (1 - 2 * cutY);
+    return {
+      box,
+      inner: {
+        x: -cutX * innerWidth,
+        y: -cutY * innerHeight,
+        width: innerWidth,
+        height: innerHeight,
+      },
+    };
+  })();
+  const toZoomed = (r: VideoContentRect): VideoContentRect => ({
+    x: areaSize.width / 2 + zoom * (r.x - areaSize.width / 2) + pan.x,
+    y: areaSize.height / 2 + zoom * (r.y - areaSize.height / 2) + pan.y,
+    width: r.width * zoom,
+    height: r.height * zoom,
+  });
+  const zoomedMainRect = mainBox
+    ? toZoomed({
+        x: mainBox.box.x + mainBox.inner.x,
+        y: mainBox.box.y + mainBox.inner.y,
+        width: mainBox.inner.width,
+        height: mainBox.inner.height,
+      })
+    : zoomedRect;
+
+  const mainPicture = (textureView: boolean) => {
+    const video = (
+      <>
+        <VideoView
+          player={player}
+          style={styles.video}
+          contentFit={mainBox ? "fill" : "contain"}
+          nativeControls={false}
+          allowsPictureInPicture={false}
+          // Over a background video both must be TextureViews (two
+          // SurfaceViews don't stack reliably).
+          surfaceType={textureView || mainBox ? "textureView" : undefined}
+        />
+        {effectsPreview && (
+          <EffectsPreviewOverlay
+            player={player}
+            freezes={effectsPreview.freezes}
+            transitions={effectsPreview.transitions}
+          />
+        )}
+      </>
+    );
+    if (!bg || !mainBox) return video;
+    return (
+      <>
+        <BackgroundLayer
+          settings={bg}
+          rect={contentRect}
+          currentTime={currentTime}
+          isPlaying={isPlaying}
+          speed={playbackSpeed}
+        />
+        <View
+          style={{
+            position: "absolute",
+            left: mainBox.box.x,
+            top: mainBox.box.y,
+            width: mainBox.box.width,
+            height: mainBox.box.height,
+            overflow: "hidden",
+          }}
+        >
+          <View
+            style={{
+              position: "absolute",
+              left: mainBox.inner.x,
+              top: mainBox.inner.y,
+              width: mainBox.inner.width,
+              height: mainBox.inner.height,
+            }}
+          >
+            {video}
+          </View>
+        </View>
+      </>
+    );
+  };
+
   return (
     <View style={styles.container}>
       {/* Video Preview */}
@@ -629,39 +762,12 @@ export default function VideoPreview({
               style={[styles.zoomLayer, zoomTransform]}
               pointerEvents="none"
             >
-              <VideoView
-                player={player}
-                style={styles.video}
-                contentFit="contain"
-                nativeControls={false}
-                allowsPictureInPicture={false}
-                surfaceType="textureView"
-              />
-              {effectsPreview && (
-                <EffectsPreviewOverlay
-                  player={player}
-                  freezes={effectsPreview.freezes}
-                  transitions={effectsPreview.transitions}
-                />
-              )}
+              {mainPicture(true)}
             </View>
           </liveBlur.BlurTargetView>
         ) : (
           <View style={[styles.zoomLayer, zoomTransform]} pointerEvents="none">
-            <VideoView
-              player={player}
-              style={styles.video}
-              contentFit="contain"
-              nativeControls={false}
-              allowsPictureInPicture={false}
-            />
-            {effectsPreview && (
-              <EffectsPreviewOverlay
-                player={player}
-                freezes={effectsPreview.freezes}
-                transitions={effectsPreview.transitions}
-              />
-            )}
+            {mainPicture(false)}
           </View>
         )}
 
@@ -671,6 +777,7 @@ export default function VideoPreview({
         {videoOverlay?.({
           currentTime,
           rect: zoomedRect,
+          mainRect: zoomedMainRect,
           isPlaying,
           blurTarget: liveBlur ? blurTargetRef : null,
         })}

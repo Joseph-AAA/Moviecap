@@ -9,6 +9,7 @@ import {
 } from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
+import ScrollableBackdrop from "@/components/ScrollableBackdrop";
 
 export const FREEZE_LENGTHS = [3, 4, 5, 6];
 
@@ -53,7 +54,7 @@ function Body({
   const [seconds, setSeconds] = useState(4);
   const ok = text.trim().length > 0;
   return (
-    <Pressable style={styles.backdrop} onPress={onClose}>
+    <ScrollableBackdrop style={styles.backdrop} onClose={onClose}>
       <Pressable style={styles.sheet} onPress={() => {}}>
         <Text style={styles.title}>⏸ Add commentary at {atLabel}</Text>
         <Text style={styles.hint}>
@@ -100,7 +101,7 @@ function Body({
           </Pressable>
         </View>
       </Pressable>
-    </Pressable>
+    </ScrollableBackdrop>
   );
 }
 

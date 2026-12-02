@@ -103,22 +103,23 @@ export const ALL_TRANSITION_KINDS: TransitionKind[] = [
 export const LONG_VIDEO_SECONDS = 60;
 
 /**
- * Apply Default rules (decided with the user):
- * - under 1 min: an effect every 6 s; 3 s freezes; 3/4/5 s transitions
- * - 1 min+:      an effect every 15 s; 5 s freezes; 5/7/8 s transitions
- * Each effect is, at random, a transition (random type of all 10) or a
- * zoom-in freeze.
+ * Apply Default pattern (decided with the user, Dec 2026), the same for
+ * every video length:
+ *   ❄ zoom-in freeze 3 s at 0:03, then wait 2 s, 🌊 wave 3 s, wait 2 s,
+ *   freeze 3 s, ... (freeze 0:03, wave 0:08, freeze 0:13, wave 0:18, ...).
+ * As many as fit the video; one that doesn't fit before the end is left out.
  */
-export const DEFAULT_RULES = {
-  short: { step: 6, freezeSeconds: 3, transitionSeconds: [3, 4, 5] },
-  long: { step: 15, freezeSeconds: 5, transitionSeconds: [5, 7, 8] },
-} as const;
-
-export function defaultRuleFor(duration: number) {
-  return duration >= LONG_VIDEO_SECONDS
-    ? DEFAULT_RULES.long
-    : DEFAULT_RULES.short;
-}
+export const DEFAULT_PATTERN = {
+  /** Before the first effect. */
+  firstWait: 3,
+  /** Between effects. */
+  wait: 2,
+  transitionKind: "wave" as TransitionKind,
+  transitionSeconds: 3,
+  freezeSeconds: 3,
+  /** Effects in one round, in order. */
+  round: ["freeze", "transition"] as const,
+};
 
 /**
  * Build the complete Default Edit for a video from a seed. Deterministic:
@@ -134,30 +135,23 @@ export function generateDefaultEdit(
   seed: number,
   now: Date = new Date(),
 ): DefaultEdit {
-  const random = createRandom(seed);
-  const rule = defaultRuleFor(duration);
-  const pick = <T>(list: readonly T[]): T =>
-    list[Math.floor(random() * list.length)];
-
+  const p = DEFAULT_PATTERN;
   const transitions: TransitionEffect[] = [];
   const freezes: FreezeEffect[] = [];
+  const last = duration - MIN_CUT_EDGE_DISTANCE;
 
-  for (
-    let index = 1;
-    index * rule.step <= duration - MIN_CUT_EDGE_DISTANCE;
-    index++
-  ) {
-    const at = roundTime(index * rule.step);
-    const wantsFreeze = random() < 0.5;
-    const freezeFits =
-      at + rule.freezeSeconds <= duration - MIN_CUT_EDGE_DISTANCE;
-
-    if (wantsFreeze && freezeFits) {
+  let at = p.firstWait;
+  for (let index = 1; ; index++) {
+    const kind = p.round[(index - 1) % p.round.length];
+    const length = kind === "freeze" ? p.freezeSeconds : p.transitionSeconds;
+    // Stop when the effect wouldn't fit (whole) before the end.
+    if (at + length > last) break;
+    if (kind === "freeze") {
       freezes.push({
         id: makeId("frz", index, seed),
         origin: "default",
-        sourceTime: at,
-        duration: rule.freezeSeconds,
+        sourceTime: roundTime(at),
+        duration: p.freezeSeconds,
         zoomFrom: 1,
         zoomTo: DEFAULT_FREEZE_ZOOM_TO,
         zoomDirection: "center",
@@ -166,11 +160,12 @@ export function generateDefaultEdit(
       transitions.push({
         id: makeId("trn", index, seed),
         origin: "default",
-        at,
-        kind: pick(ALL_TRANSITION_KINDS),
-        duration: pick(rule.transitionSeconds),
+        at: roundTime(at),
+        kind: p.transitionKind,
+        duration: p.transitionSeconds,
       });
     }
+    at += length + p.wait;
   }
 
   // Segments are the parts between transitions (freezes split them later).
