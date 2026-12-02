@@ -16,6 +16,7 @@ import {
   speakerOfVoice,
 } from "@/services/dub/geminiTts";
 import type { DubSegment, Speaker } from "@/types/edit";
+import ScrollableBackdrop from "@/components/ScrollableBackdrop";
 
 const SPEAKERS: Speaker[] = ["man", "woman", "child"];
 
@@ -109,7 +110,7 @@ function EditorBody({
   const canSave = text.trim().length > 0;
 
   return (
-    <Pressable style={styles.backdrop} onPress={onClose}>
+    <ScrollableBackdrop style={styles.backdrop} onClose={onClose}>
       <Pressable style={styles.sheet} onPress={() => {}}>
         <Text style={styles.title}>Edit Burmese line</Text>
         {/* Voice for this line: the current one is selected. */}
@@ -247,7 +248,7 @@ function EditorBody({
           </View>
         </View>
       </Pressable>
-    </Pressable>
+    </ScrollableBackdrop>
   );
 }
 

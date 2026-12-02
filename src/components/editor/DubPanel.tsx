@@ -19,6 +19,7 @@ import { SPEAKER_LABELS } from "@/services/dub/geminiTts";
 import type { SubtitleLook } from "@/components/editor/subtitleText";
 import type { TranscribeStage } from "@/services/dub/transcribe";
 import type { DubTrack } from "@/types/edit";
+import ScrollableBackdrop from "@/components/ScrollableBackdrop";
 
 const KEY_PAGE = "https://aistudio.google.com/apikey";
 
@@ -525,7 +526,7 @@ function KeyModal({
       animationType="fade"
       onRequestClose={onClose}
     >
-      <Pressable style={styles.backdrop} onPress={onClose}>
+      <ScrollableBackdrop style={styles.backdrop} onClose={onClose}>
         <Pressable style={styles.sheet} onPress={() => {}}>
           <Text style={styles.sheetTitle}>Your free Gemini key</Text>
           <Text style={styles.sheetText}>
@@ -587,7 +588,7 @@ function KeyModal({
             </View>
           </View>
         </Pressable>
-      </Pressable>
+      </ScrollableBackdrop>
     </Modal>
   );
 }
