@@ -57,7 +57,7 @@ export default function DefaultEditPanel({
     if (isMine) {
       Alert.alert(
         "Replace My Default?",
-        "Use the original random Default instead of My Default on this video?",
+        "Use the standard Default (wave, wave, freeze pattern) instead of My Default on this video?",
         [
           { text: "Keep My Default", style: "cancel" },
           { text: "Use Default", onPress: () => onApply(true) },
@@ -66,13 +66,15 @@ export default function DefaultEditPanel({
       return;
     }
 
-    // Already applied: never stack a second set of default effects.
+    // Already applied: never stack a second set of default effects. The
+    // pattern is fixed, so this only matters for videos edited with an
+    // older Default: it puts the current pattern in their place.
     Alert.alert(
       "Default Edit is already applied",
-      "Do you want new random cuts and freeze frames, or keep the current version?",
+      "Apply the current Default pattern again? It replaces this video's Default transitions and freezes (your own effects are kept).",
       [
-        { text: "Keep current", style: "cancel" },
-        { text: "Regenerate", onPress: () => onApply(true) },
+        { text: "Cancel", style: "cancel" },
+        { text: "Apply again", onPress: () => onApply(true) },
       ],
     );
   };
@@ -192,7 +194,7 @@ export default function DefaultEditPanel({
                 textAlign: "center",
               }}
             >
-              {isApplied && !isMine ? "Regenerate" : "Apply Default"}
+              Apply Default
             </Text>
           )}
         </Pressable>

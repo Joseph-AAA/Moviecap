@@ -27,7 +27,8 @@ export type TransitionKind =
   | "checkerboard" // custom expression
   | "snowdrift" // custom expression
   | "pixelize" // "Reconfigure pixel"
-  | "elastic"; // "Elastic wrap" (squeeze)
+  | "elastic" // "Elastic wrap" (squeeze)
+  | "wave"; // soft wave from the top-right corner to the bottom-left
 
 /** A contiguous, in-order piece of the source video. */
 export interface Segment {

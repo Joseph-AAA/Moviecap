@@ -5,12 +5,10 @@ import { describe, it } from "node:test";
 
 import type { EditConfig, MyDefaultPreset, TransitionEffect } from "../../types/edit.ts";
 import {
-  ALL_TRANSITION_KINDS,
   activeDub,
   hasBurnInSubtitles,
   hasEditEffects,
   isAiDubOn,
-  DEFAULT_RULES,
   applyDefaultEdit,
   applyMyDefault,
   buildTimeline,
@@ -38,65 +36,43 @@ function config(duration: number): EditConfig {
   return createEmptyEditConfig("file:///video.mp4", duration, NOW);
 }
 
-describe("Apply Default rules (every 6 s under 1 min, every 15 s from 1 min)", () => {
-  /** All effect times (transitions and freezes), in order. */
-  const effectTimes = (duration: number, seed: number) => {
-    const edit = generateDefaultEdit(duration, seed, NOW);
-    return [...edit.transitions.map((t) => t.at), ...edit.freezes.map((f) => f.sourceTime)].sort((a, b) => a - b);
+describe("Apply Default pattern (freeze 0:03, then 2 s gaps: wave 3 s, freeze 3 s, ...)", () => {
+  const plan = (duration: number) => {
+    const edit = generateDefaultEdit(duration, 1, NOW);
+    return [
+      ...edit.transitions.map((t) => `wave@${t.at}/${t.duration}:${t.kind}`),
+      ...edit.freezes.map((f) => `freeze@${f.sourceTime}/${f.duration}`),
+    ].sort((a, b) => Number(a.split("@")[1].split("/")[0]) - Number(b.split("@")[1].split("/")[0]));
   };
 
-  it("30 s video: an effect at 0:06, 0:12, 0:18, 0:24 — each a transition or a 3 s freeze", () => {
-    for (let seed = 1; seed <= 50; seed++) {
-      assert.deepEqual(effectTimes(30, seed), [6, 12, 18, 24]);
-      const edit = generateDefaultEdit(30, seed, NOW);
-      edit.freezes.forEach((f) => {
-        assert.equal(f.duration, 3);
-        assert.ok(f.zoomTo > f.zoomFrom, "freezes always zoom in");
-      });
-      edit.transitions.forEach((t) => {
-        assert.ok(ALL_TRANSITION_KINDS.includes(t.kind));
-        assert.ok((DEFAULT_RULES.short.transitionSeconds as readonly number[]).includes(t.duration));
-      });
-    }
+  it("30 s video: freeze 0:03, wave 0:08, freeze 0:13, wave 0:18, freeze 0:23", () => {
+    assert.deepEqual(plan(30), [
+      "freeze@3/3",
+      "wave@8/3:wave",
+      "freeze@13/3",
+      "wave@18/3:wave",
+      "freeze@23/3",
+      // A wave at 0:28 would end at 0:31: past the end, left out.
+    ]);
   });
 
-  it("2:00 video: an effect every 15 s; 5 s freezes; 5/7/8 s transitions", () => {
-    for (let seed = 1; seed <= 50; seed++) {
-      assert.deepEqual(effectTimes(120, seed), [15, 30, 45, 60, 75, 90, 105]);
-      const edit = generateDefaultEdit(120, seed, NOW);
-      edit.freezes.forEach((f) => assert.equal(f.duration, 5));
-      edit.transitions.forEach((t) =>
-        assert.ok((DEFAULT_RULES.long.transitionSeconds as readonly number[]).includes(t.duration)),
-      );
-    }
+  it("as many as fit: an effect that doesn't fit before the end is left out", () => {
+    assert.deepEqual(plan(10), ["freeze@3/3"]); // wave 0:08-0:11 > 9.5
+    assert.deepEqual(plan(6), []); // 0:03 + 3 s > 5.5
+    assert.equal(plan(11.5).length, 2);
+    assert.equal(plan(60).length, 11);
   });
 
-  it("50–59 s and under 20 s use the 6-second rule; exactly 1:00 uses the 15-second rule", () => {
-    assert.deepEqual(effectTimes(55, 1), [6, 12, 18, 24, 30, 36, 42, 48, 54]);
-    assert.deepEqual(effectTimes(12, 1), [6]);
-    assert.deepEqual(effectTimes(60, 1), [15, 30, 45]);
-  });
-
-  it("is really random: both effect types and many transition types appear", () => {
-    const kinds = new Set<string>();
-    let freezes = 0;
-    let transitions = 0;
-    for (let seed = 1; seed <= 60; seed++) {
-      const edit = generateDefaultEdit(300, seed, NOW);
-      freezes += edit.freezes.length;
-      transitions += edit.transitions.length;
-      edit.transitions.forEach((t) => kinds.add(t.kind));
-    }
-    assert.ok(freezes > 100 && transitions > 100);
-    assert.ok(kinds.size >= 8);
-  });
-
-  it("a freeze that wouldn't fit before the end becomes a transition", () => {
-    for (let seed = 1; seed <= 30; seed++) {
-      const edit = generateDefaultEdit(26, seed, NOW); // 0:24 + 3 s > 25.5
-      assert.ok(edit.freezes.every((f) => f.sourceTime + f.duration <= 25.5));
-      assert.ok(edit.transitions.some((t) => t.at === 24));
-    }
+  it("freezes zoom in; the same for every seed (a fixed pattern)", () => {
+    const edit = generateDefaultEdit(180, 7, NOW);
+    edit.freezes.forEach((f) => assert.ok(f.zoomTo > f.zoomFrom));
+    assert.deepEqual(plan(180), (() => {
+      const other = generateDefaultEdit(180, 99, NOW);
+      return [
+        ...other.transitions.map((t) => `wave@${t.at}/${t.duration}:${t.kind}`),
+        ...other.freezes.map((f) => `freeze@${f.sourceTime}/${f.duration}`),
+      ].sort((a, b) => Number(a.split("@")[1].split("/")[0]) - Number(b.split("@")[1].split("/")[0]));
+    })());
   });
 
   it("segments cover the whole video and the edit is reproducible from its seed", () => {
@@ -174,11 +150,11 @@ describe("buildTimeline", () => {
         if (i > 0) assert.equal(item.sourceStart, timeline.items[i - 1].sourceEnd);
       });
 
-      // Each freeze item replaces exactly its 5 s stretch.
+      // Each freeze item replaces exactly its 3 s stretch.
       const freezeItems = timeline.items.filter((item) => item.type === "freeze");
       assert.equal(freezeItems.length, applied.defaultEdit!.freezes.length);
       freezeItems.forEach((item) =>
-        assert.ok(Math.abs(item.sourceEnd - item.sourceStart - 5) < 0.001),
+        assert.ok(Math.abs(item.sourceEnd - item.sourceStart - 3) < 0.001),
       );
     }
   });
@@ -370,11 +346,11 @@ describe("My Default preset (seconds; repeat or exact)", () => {
   });
 
   it("save this edit as My Default: exact seconds, repeat off", () => {
-    const base = setCustomTransition(applyDefaultEdit(config(60), { seed: 4, now: NOW }), 50, "slideleft", 3, NOW);
+    const base = setCustomTransition(applyDefaultEdit(config(60), { seed: 4, now: NOW }), 36, "slideleft", 3, NOW);
     const preset = presetFromConfig(base, NOW);
     assert.equal(preset.repeat, false);
     assert.equal(preset.patternLength, 60);
-    assert.ok(preset.transitions.some((t) => t.kind === "slideleft" && t.at === 50));
+    assert.ok(preset.transitions.some((t) => t.kind === "slideleft" && t.at === 36));
     assert.equal(preset.freezes.length, resolveFreezes(base).length);
   });
 

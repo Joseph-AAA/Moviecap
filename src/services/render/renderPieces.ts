@@ -103,6 +103,7 @@ export function xfadeTransition(kind: TransitionKind): string {
       return "transition=squeezeh";
     case "checkerboard":
     case "snowdrift":
+    case "wave":
       // Rendered with maskTransition (fast); xfade fade is only a fallback.
       return "transition=fade";
     default:
@@ -120,7 +121,7 @@ export function maskTransition(
   seconds: number,
   width: number,
   height: number,
-): { width: number; height: number; expr: string } | null {
+): { width: number; height: number; expr: string; smooth?: boolean } | null {
   const progress = `clip(T/${num(seconds, 4)},0,1)`;
   switch (kind) {
     case "checkerboard": {
@@ -141,6 +142,25 @@ export function maskTransition(
         width: cols,
         height: even((cols * height) / width),
         expr: `255*gte(${progress}*1.6-0.6*Y/H-0.4*random(0),0)`,
+      };
+    }
+    case "wave": {
+      // A soft, gently waving edge moving from the top-right corner to the
+      // bottom-left: d = 0 at the top-right, 1 at the bottom-left. Enlarged
+      // smoothly (not blocky) so the edge stays soft.
+      const cols = 48;
+      const d = "((1-X/W)+Y/H)/2";
+      // Big, round curves (deep, few bends) that roll as it moves.
+      const amplitude = 0.08;
+      const ripple = `${amplitude}*sin(2*PI*1.2*(X/W+Y/H)+T*2.5)`;
+      const soft = 0.12;
+      const reach = amplitude + soft;
+      const front = `(${progress}*${num(1 + 2 * reach, 4)}-${num(reach, 4)})`;
+      return {
+        width: cols,
+        height: even((cols * height) / width),
+        expr: `255*clip((${front}-${d}-${ripple})/${soft},0,1)`,
+        smooth: true,
       };
     }
     default:
@@ -366,7 +386,7 @@ export function buildPieceArgs(input: PieceArgsInput): string[] {
       filters.push(
         `color=c=black:s=${mask.width}x${mask.height}:r=${fps}:d=${num(piece.frames / fps + 1)},format=yuv420p,` +
           `geq=lum='${mask.expr}':cb='${mask.expr}':cr='${mask.expr}',` +
-          `scale=${width}:${height}:flags=neighbor,format=yuv420p,setsar=1,settb=AVTB,` +
+          `scale=${width}:${height}:flags=${mask.smooth ? "bilinear" : "neighbor"},format=yuv420p,setsar=1,settb=AVTB,` +
           `trim=end_frame=${piece.frames}[m]`,
       );
       filters.push(`[h][o][m]maskedmerge[v]`);
