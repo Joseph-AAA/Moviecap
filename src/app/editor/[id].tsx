@@ -84,6 +84,7 @@ import { MovieCapColors as C } from "@/constants/theme";
 import {
   AUTO_DUB_NEW_SETTING,
   AUTO_DUB_STYLE_SETTING,
+  MIRROR_NEW_SETTING,
 } from "@/constants/settings";
 import {
   getAppSetting,
@@ -808,6 +809,13 @@ export default function EditorScreen() {
             ? base
             : { ...base, background: defaultBackground(base.sourceDuration) },
         );
+        // 1a. ⇋ Mirror the whole video, unless switched off in ⚙ Settings.
+        getAppSetting(MIRROR_NEW_SETTING)
+          .catch(() => null)
+          .then((mirror) => {
+            if (mirror === "off") return;
+            editNow((base) => (base.parts ? base : toggleMirrorAt(base, 0)));
+          });
         // 1b. My defaults (title text, logo, video logo, music, frame).
         void isApplyMyDefaultsOn()
           .then((on) => (on ? prepareMyDefaults(project.id) : null))
