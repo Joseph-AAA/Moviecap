@@ -1,9 +1,14 @@
 import { useVideoPlayer } from "expo-video";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import Reanimated, {
+  useAnimatedStyle,
+  useSharedValue,
+} from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  PanResponder,
   Pressable,
   StyleSheet,
   Text,
@@ -266,12 +271,18 @@ export default function DubVoiceSection({
 
 /** Snap near the ends so exactly 0% and 100% are easy to reach. */
 const snap = (v: number) => {
+  "worklet";
   const r = Math.round(Math.max(0, Math.min(1, v)) * 100) / 100;
   return r <= 0.03 ? 0 : r >= 0.97 ? 1 : r;
 };
 const STEP = 0.05;
 
-/** 0-100% volume: drag the bar, or tap − / + for 5% steps. */
+/**
+ * 0-100% volume: drag the bar, or tap − / + for 5% steps. The drag runs on
+ * the display thread (gesture handler + Reanimated), so it stays smooth
+ * even while the video plays and the app is busy; the page hears the new
+ * volume as it changes and saves it on release.
+ */
 export function VolumeSlider({
   label,
   value,
@@ -283,49 +294,71 @@ export function VolumeSlider({
   onChange: (value: number, final: boolean) => void;
   onDraggingChange?: (dragging: boolean) => void;
 }) {
-  const [width, setWidth] = useState(0);
   const [drag, setDrag] = useState<number | null>(null);
   const shown = drag ?? value;
 
-  const latest = useRef({ width, onChange, onDraggingChange });
+  const pos = useSharedValue(value);
+  const width = useSharedValue(0);
+  const dragging = useSharedValue(false);
+  const touchX = useSharedValue(0);
+  // Not while dragging (the finger decides then).
   useEffect(() => {
-    latest.current = { width, onChange, onDraggingChange };
-  });
-  const lastRef = useRef(value);
-  const grantXRef = useRef(0);
+    if (!dragging.get()) pos.set(value);
+  }, [value, pos, dragging]);
 
-  // eslint-disable-next-line react-hooks/refs
-  const [responder] = useState(() => {
-    // Where the finger is along the bar: where it first touched + how far
-    // it has moved (locationX alone jumps when the finger leaves the bar).
-    const valueFor = (dx: number) =>
-      snap((grantXRef.current + dx) / Math.max(1, latest.current.width));
-    const update = (v: number) => {
-      if (v === lastRef.current) return;
-      lastRef.current = v;
-      setDrag(v);
-      latest.current.onChange(v, false);
-    };
-    const finish = () => {
-      latest.current.onChange(lastRef.current, true);
-      setDrag(null);
-      latest.current.onDraggingChange?.(false);
-    };
-    return PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: (e) => {
-        latest.current.onDraggingChange?.(true);
-        grantXRef.current = e.nativeEvent.locationX;
-        lastRef.current = -1;
-        update(valueFor(0));
-      },
-      onPanResponderMove: (_, g) => update(valueFor(g.dx)),
-      onPanResponderRelease: finish,
-      onPanResponderTerminate: finish,
-    });
+  const latest = useRef({ onChange, onDraggingChange });
+  useEffect(() => {
+    latest.current = { onChange, onDraggingChange };
   });
+  // Called from the display thread.
+  const begin = (v: number) => {
+    latest.current.onDraggingChange?.(true);
+    setDrag(v);
+    latest.current.onChange(v, false);
+  };
+  const move = (v: number) => {
+    setDrag(v);
+    latest.current.onChange(v, false);
+  };
+  const end = (v: number) => {
+    latest.current.onChange(v, true);
+    setDrag(null);
+    latest.current.onDraggingChange?.(false);
+  };
+
+  // Built once; the callbacks only run on touch (they read `latest`).
+  // eslint-disable-next-line react-hooks/refs
+  const [pan] = useState(() =>
+    Gesture.Pan()
+      .minDistance(0)
+      .onBegin((e) => {
+        dragging.set(true);
+        touchX.set(e.x);
+        const v = snap(e.x / Math.max(1, width.get()));
+        pos.set(v);
+        scheduleOnRN(begin, v);
+      })
+      .onUpdate((e) => {
+        const v = snap(
+          (touchX.get() + e.translationX) / Math.max(1, width.get()),
+        );
+        if (v === pos.get()) return;
+        pos.set(v);
+        scheduleOnRN(move, v);
+      })
+      .onFinalize(() => {
+        if (!dragging.get()) return;
+        dragging.set(false);
+        scheduleOnRN(end, pos.get());
+      }),
+  );
+
+  const fillStyle = useAnimatedStyle(() => ({
+    width: `${pos.get() * 100}%`,
+  }));
+  const thumbStyle = useAnimatedStyle(() => ({
+    left: Math.max(0, Math.min(width.get() - 22, pos.get() * width.get() - 11)),
+  }));
 
   const step = (delta: number) => {
     const next =
@@ -348,22 +381,22 @@ export function VolumeSlider({
         >
           <Text style={styles.stepText}>−</Text>
         </Pressable>
-        <View
-          style={styles.sliderTouch}
-          onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
-          {...responder.panHandlers}
-        >
-          <View style={styles.sliderTrack} pointerEvents="none">
-            <View style={[styles.sliderFill, { width: `${shown * 100}%` }]} />
-          </View>
+        <GestureDetector gesture={pan}>
           <View
-            pointerEvents="none"
-            style={[
-              styles.sliderThumb,
-              { left: Math.max(0, Math.min(width - 22, shown * width - 11)) },
-            ]}
-          />
-        </View>
+            style={styles.sliderTouch}
+            onLayout={(e) => {
+              width.set(e.nativeEvent.layout.width);
+            }}
+          >
+            <View style={styles.sliderTrack} pointerEvents="none">
+              <Reanimated.View style={[styles.sliderFill, fillStyle]} />
+            </View>
+            <Reanimated.View
+              pointerEvents="none"
+              style={[styles.sliderThumb, thumbStyle]}
+            />
+          </View>
+        </GestureDetector>
         <Pressable
           onPress={() => step(STEP)}
           style={styles.stepButton}

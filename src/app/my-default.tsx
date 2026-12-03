@@ -1,11 +1,11 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Animated,
   PanResponder,
   Pressable,
-  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import LockableScrollView, { type ScrollLock } from "@/components/editor/LockableScrollView";
 import { MovieCapColors as C } from "@/constants/theme";
 import {
   DEFAULT_CUSTOM_TRANSITION_DURATION,
@@ -76,7 +77,11 @@ export default function MyDefaultScreen() {
   const [preset, setPreset] = useState<MyDefaultPreset | null>(null);
   const [lengthText, setLengthText] = useState("");
   const [isSaving, setIsSaving] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
+  // Drags stop page scrolling without redrawing the page.
+  const scrollLockRef = useRef<ScrollLock>(new Set());
+  const setIsDragging = useCallback((dragging: boolean) => {
+    scrollLockRef.current.forEach((setLocked) => setLocked(dragging));
+  }, []);
 
   useEffect(() => {
     let isActive = true;
@@ -238,7 +243,7 @@ export default function MyDefaultScreen() {
       {!preset ? (
         <ActivityIndicator size="large" color={C.primary} style={{ flex: 1 }} />
       ) : (
-        <ScrollView contentContainerStyle={styles.content} scrollEnabled={!isDragging}>
+        <LockableScrollView lock={scrollLockRef} contentContainerStyle={styles.content}>
           {/* Repeat switch */}
           <View style={styles.switchRow}>
             <View style={{ flex: 1, gap: 2 }}>
@@ -413,7 +418,7 @@ export default function MyDefaultScreen() {
           >
             <Text style={{ color: C.secondaryText, fontSize: 13 }}>Reset to starter layout</Text>
           </Pressable>
-        </ScrollView>
+        </LockableScrollView>
       )}
     </SafeAreaView>
   );
@@ -463,10 +468,12 @@ function PresetTimeline({
   const dragStart = () => {
     beforeDragRef.current = preset;
   };
-  const drag = (ref: MarkerRef, seconds: number) => onChange(dragMarker(preset, length, ref, seconds));
-  const dragEnd = (ref: MarkerRef) => {
+  // The line moved on its own while dragged; its final place is applied
+  // here, once (no page redraw during the drag).
+  const dragEnd = (ref: MarkerRef, seconds: number) => {
     const fallback = beforeDragRef.current ?? preset;
-    onChange(sortPreset(settleMarker(preset, length, ref, fallback)));
+    const moved = dragMarker(preset, length, ref, seconds);
+    onChange(sortPreset(settleMarker(moved, length, ref, fallback)));
     beforeDragRef.current = null;
   };
   const lineColor = (ref: MarkerRef, normal: string) =>
@@ -475,13 +482,6 @@ function PresetTimeline({
   return (
     <View>
       <View style={styles.timeline} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
-        {preset.freezes.map((f, i) => (
-          <View
-            key={`band${i}`}
-            pointerEvents="none"
-            style={[styles.freezeBand, { left: toX(f.at), width: Math.max(2, toX(f.duration)) }]}
-          />
-        ))}
 
         {width > 0 &&
           preset.transitions.map((t, i) => (
@@ -490,10 +490,10 @@ function PresetTimeline({
               markerRef={{ type: "transition", index: i }}
               seconds={t.at}
               x={toX(t.at)}
+              length={length}
               secondsPerPixel={length / width}
               color={lineColor({ type: "transition", index: i }, TRANSITION_COLOR)}
               onDragStart={dragStart}
-              onDrag={drag}
               onDragEnd={dragEnd}
               onDraggingChange={onDraggingChange}
             />
@@ -506,10 +506,11 @@ function PresetTimeline({
               markerRef={{ type: "freeze", index: i }}
               seconds={f.at}
               x={toX(f.at)}
+              length={length}
+              bandWidth={Math.max(2, toX(f.duration))}
               secondsPerPixel={length / width}
               color={lineColor({ type: "freeze", index: i }, FREEZE_COLOR)}
               onDragStart={dragStart}
-              onDrag={drag}
               onDragEnd={dragEnd}
               onDraggingChange={onDraggingChange}
             />
@@ -556,31 +557,79 @@ function DraggableLine({
   markerRef,
   seconds,
   x,
+  length,
+  bandWidth,
   secondsPerPixel,
   color,
   onDragStart,
-  onDrag,
   onDragEnd,
   onDraggingChange,
 }: {
   markerRef: MarkerRef;
   seconds: number;
   x: number;
+  /** The video length (s): the line stays inside it. */
+  length: number;
+  /** Freeze lines: the shaded freeze length, moved together with the line. */
+  bandWidth?: number;
   secondsPerPixel: number;
   color: string;
   onDragStart: () => void;
-  onDrag: (ref: MarkerRef, seconds: number) => void;
-  onDragEnd: (ref: MarkerRef) => void;
+  onDragEnd: (ref: MarkerRef, seconds: number) => void;
   onDraggingChange: (dragging: boolean) => void;
 }) {
   // Latest props for the (stable) gesture handlers.
-  const latest = useRef({ markerRef, seconds, secondsPerPixel, onDragStart, onDrag, onDragEnd, onDraggingChange });
+  const maxX = length / secondsPerPixel;
+  const latest = useRef({ markerRef, seconds, x, maxX, secondsPerPixel, onDragStart, onDragEnd, onDraggingChange });
   useEffect(() => {
-    latest.current = { markerRef, seconds, secondsPerPixel, onDragStart, onDrag, onDragEnd, onDraggingChange };
+    latest.current = { markerRef, seconds, x, maxX, secondsPerPixel, onDragStart, onDragEnd, onDraggingChange };
   });
 
   const startSecondsRef = useRef(0);
   const [isActive, setIsActive] = useState(false);
+  // While dragging, the line follows the finger directly (shift from where
+  // it was picked up) with its time in a bubble; the page (times, colours)
+  // updates once on release — redrawing it on every move made it stutter.
+  const [shift] = useState(() => new Animated.Value(0));
+  const [startX, setStartX] = useState(0);
+  const startXRef = useRef(0);
+  const dragRef = useRef({ seconds: 0, px: 0 });
+  // Just let go: stay at the finger's place until the new `x` arrives.
+  const [settling, setSettling] = useState(false);
+  const [settleFromX, setSettleFromX] = useState(x);
+  if (settling && x !== settleFromX) {
+    setSettling(false);
+  }
+  if (!settling && settleFromX !== x) setSettleFromX(x);
+  const resetShiftRef = useRef(false);
+  useLayoutEffect(() => {
+    if (resetShiftRef.current && !isActive) {
+      resetShiftRef.current = false;
+      shift.setValue(0);
+    }
+  });
+  // Settled back on the same place (e.g. the spot was taken): stop waiting.
+  useEffect(() => {
+    if (!settling) return;
+    const timer = setTimeout(() => setSettling(false), 400);
+    return () => clearTimeout(timer);
+  }, [settling]);
+  const [bubble, setBubble] = useState(0);
+  const bubbleRef = useRef(-1);
+
+  const finishDrag = () => {
+    // Where the finger left it: shown there until the page has drawn the
+    // new place (resetting the shift at once showed the OLD place first).
+    const left = startXRef.current + dragRef.current.px;
+    setStartX(left);
+    // The shift is cleared after the redraw (useLayoutEffect below), in the
+    // same frame as the line's new `left` — clearing it now jumped back.
+    resetShiftRef.current = true;
+    setIsActive(false);
+    setSettling(true);
+    latest.current.onDragEnd(latest.current.markerRef, dragRef.current.seconds);
+    latest.current.onDraggingChange(false);
+  };
 
   // The refs are read only inside gesture callbacks (on touch), never while
   // rendering; a stable responder is required so a drag isn't reset midway.
@@ -592,32 +641,52 @@ function DraggableLine({
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: () => {
         startSecondsRef.current = latest.current.seconds;
+        startXRef.current = latest.current.x;
+        setStartX(latest.current.x);
+        shift.setValue(0);
+        dragRef.current.px = 0;
+        dragRef.current.seconds = latest.current.seconds;
+        bubbleRef.current = latest.current.seconds;
+        setBubble(latest.current.seconds);
         setIsActive(true);
         latest.current.onDragStart();
         latest.current.onDraggingChange(true);
       },
       onPanResponderMove: (_, gesture) => {
-        const { markerRef: ref, secondsPerPixel: spp, onDrag: move } = latest.current;
-        move(ref, startSecondsRef.current + gesture.dx * spp);
+        const { secondsPerPixel: spp, maxX } = latest.current;
+        const px = Math.max(0, Math.min(maxX, startXRef.current + gesture.dx));
+        shift.setValue(px - startXRef.current);
+        dragRef.current.px = px - startXRef.current;
+        const drag = dragRef.current;
+        drag.seconds = startSecondsRef.current + (px - startXRef.current) * spp;
+        // Only the small time bubble on this line redraws.
+        if (Math.floor(drag.seconds * 10) !== Math.floor(bubbleRef.current * 10)) {
+          bubbleRef.current = drag.seconds;
+          setBubble(drag.seconds);
+        }
       },
-      onPanResponderRelease: () => {
-        setIsActive(false);
-        latest.current.onDragEnd(latest.current.markerRef);
-        latest.current.onDraggingChange(false);
-      },
-      onPanResponderTerminate: () => {
-        setIsActive(false);
-        latest.current.onDragEnd(latest.current.markerRef);
-        latest.current.onDraggingChange(false);
-      },
+      onPanResponderRelease: () => finishDrag(),
+      onPanResponderTerminate: () => finishDrag(),
     }),
   );
 
   return (
-    <View {...responder.panHandlers} hitSlop={{ top: 8, bottom: 8 }} style={[styles.lineTouch, { left: x - 16 }]}>
+    <Animated.View
+      {...responder.panHandlers}
+      hitSlop={{ top: 8, bottom: 8 }}
+      style={[styles.lineTouch, { left: (isActive || settling ? startX : x) - 16, transform: [{ translateX: shift }] }]}
+    >
+      {bandWidth !== undefined && (
+        <View pointerEvents="none" style={[styles.freezeBand, { left: 16, top: 6, bottom: 6, width: bandWidth }]} />
+      )}
       <View style={[styles.line, { backgroundColor: color, width: isActive ? 5 : 3 }]} />
       <View style={[styles.lineKnob, { backgroundColor: color, transform: [{ scale: isActive ? 1.3 : 1 }] }]} />
-    </View>
+      {isActive && (
+        <View pointerEvents="none" style={[styles.dragBubble, { borderColor: color }]}>
+          <Text style={styles.dragBubbleText}>{formatClock(bubble)}</Text>
+        </View>
+      )}
+    </Animated.View>
   );
 }
 
@@ -658,6 +727,19 @@ function AddButton({ label, onPress }: { label: string; onPress: () => void }) {
 }
 
 const styles = StyleSheet.create({
+  // The time shown on a line while it is dragged.
+  dragBubble: {
+    position: "absolute",
+    top: -26,
+    minWidth: 46,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 8,
+    borderWidth: 1,
+    backgroundColor: "#101014",
+    alignItems: "center",
+  },
+  dragBubbleText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
   container: { flex: 1, backgroundColor: C.background },
   header: {
     flexDirection: "row",

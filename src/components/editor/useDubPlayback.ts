@@ -1,6 +1,8 @@
 /* eslint-disable react-hooks/immutability -- expo-video players are controlled by setting their properties. */
 import { useEventListener } from "expo";
 import { useVideoPlayer, type VideoPlayer } from "expo-video";
+
+import { liveVolume } from "@/components/editor/liveVolume";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -146,6 +148,28 @@ export function useDubPlayback(
       console.warn("Could not switch the original sound:", error);
     }
   }, [player, originalOff, tracksVersion]);
+
+  // A volume slider being dragged: straight to the players.
+  useEffect(
+    () =>
+      liveVolume.subscribe((kind, value) => {
+        const v = Math.max(0, Math.min(1, value));
+        if (kind === "voice") {
+          voice.volume = v;
+          return;
+        }
+        player.volume = v;
+        // The original's track was switched off at 0: on again to hear it.
+        if (v > 0 && audioOffRef.current) {
+          const first = player.availableAudioTracks[0];
+          if (first) {
+            player.audioTrack = first;
+            audioOffRef.current = false;
+          }
+        }
+      }),
+    [player, voice],
+  );
 
   // When the voice was last jumped (it needs a moment to start again).
   const lastJumpRef = useRef(0);

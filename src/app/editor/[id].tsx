@@ -3,6 +3,7 @@ import BlurPanel from "@/components/editor/BlurPanel";
 import LayerImageMaker, {
   type LayerImageMakerHandle,
 } from "@/components/editor/LayerImageMaker";
+import { liveVolume } from "@/components/editor/liveVolume";
 import LockableScrollView, {
   type ScrollLock,
 } from "@/components/editor/LockableScrollView";
@@ -1073,7 +1074,8 @@ export default function EditorScreen() {
     final: boolean,
   ) => {
     if (!final) {
-      setVolumeDraft((d) => ({ ...d, [kind]: value }));
+      // Heard live, straight from the players (no page redraw per move).
+      liveVolume.set(kind, value);
       return;
     }
     setVolumeDraft((d) => ({ ...d, [kind]: undefined }));
