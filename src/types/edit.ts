@@ -38,6 +38,23 @@ export interface Segment {
 }
 
 /**
+ * A part of the main video made with ✂ Split (source times). The parts
+ * cover the whole video in order; missing = one part (no split).
+ */
+export interface VideoPart {
+  id: string;
+  start: number;
+  end: number;
+  /** ⇋ Mirror: the picture is flipped left <-> right (missing = normal). */
+  mirror?: boolean;
+  /** Seconds removed at the part's start / end (its blue handles). */
+  cutStart?: number;
+  cutEnd?: number;
+  /** 🗑 Deleted: the whole part is left out of the video. */
+  deleted?: boolean;
+}
+
+/**
  * A transition at a cut point. `at` is a source time, not a segment index,
  * so custom transitions stay valid when default segments are regenerated.
  */
@@ -408,6 +425,8 @@ export interface EditConfig {
   frame?: FrameSettings | null;
   /** Background behind a cut, smaller main video (missing = none). */
   background?: BackgroundSettings | null;
+  /** Parts made with ✂ Split (missing = one part, the whole video). */
+  parts?: VideoPart[] | null;
   /** AI Dub: Burmese lines (missing on edits saved before AI Dub). */
   dub?: DubTrack | null;
   updatedAt: string;

@@ -1,0 +1,269 @@
+import type { EditConfig, VideoPart } from "@/types/edit";
+
+/** A split closer than this to the video's edge or another split is refused. */
+export const MIN_PART_LENGTH = 0.3;
+
+let idCounter = 0;
+function newPartId(): string {
+  idCounter += 1;
+  return `part-${Date.now().toString(36)}-${idCounter}`;
+}
+
+/** The main video's parts, in order. No split yet = one part, the whole video. */
+export function partsOf(config: EditConfig | null | undefined): VideoPart[] {
+  if (!config) return [];
+  const parts = config.parts;
+  if (parts && parts.length > 0) return parts;
+  return [{ id: "part-whole", start: 0, end: config.sourceDuration }];
+}
+
+/** Index of the part that plays at `time` (the last part at the very end). */
+export function partIndexAt(parts: VideoPart[], time: number): number {
+  if (parts.length === 0) return -1;
+  const index = parts.findIndex((p) => time >= p.start && time < p.end);
+  return index === -1 ? (time < parts[0].start ? 0 : parts.length - 1) : index;
+}
+
+/** The times where the video is split (between parts). */
+export function splitTimes(parts: VideoPart[]): number[] {
+  return parts.slice(1).map((p) => p.start);
+}
+
+/**
+ * ✂ Split the part under `time` into two there. Returns null when `time` is
+ * too close to the video's edge or to another split.
+ */
+export function splitAt(config: EditConfig, time: number): EditConfig | null {
+  const parts = partsOf(config);
+  const index = partIndexAt(parts, time);
+  if (index === -1) return null;
+  const part = parts[index];
+  if (
+    time - part.start < MIN_PART_LENGTH ||
+    part.end - time < MIN_PART_LENGTH
+  ) {
+    return null;
+  }
+  // Not inside a shortened (removed) piece of the part.
+  const keptFrom = part.start + (part.cutStart ?? 0);
+  const keptTo = part.end - (part.cutEnd ?? 0);
+  if (
+    !part.deleted &&
+    (time - keptFrom < MIN_PART_LENGTH || keptTo - time < MIN_PART_LENGTH)
+  ) {
+    return null;
+  }
+  const first: VideoPart = { ...part, id: newPartId(), end: time, cutEnd: 0 };
+  const second: VideoPart = {
+    ...part,
+    id: newPartId(),
+    start: time,
+    cutStart: 0,
+  };
+  return {
+    ...config,
+    parts: [...parts.slice(0, index), first, second, ...parts.slice(index + 1)],
+  };
+}
+
+/** ⇋ Mirror on/off for the part under `time` (no split: the whole video). */
+export function toggleMirrorAt(config: EditConfig, time: number): EditConfig {
+  const parts = partsOf(config);
+  const index = partIndexAt(parts, time);
+  if (index === -1) return config;
+  return {
+    ...config,
+    parts: parts.map((p, i) => (i === index ? { ...p, mirror: !p.mirror } : p)),
+  };
+}
+
+/** The mirrored stretches (source times), next-door parts joined. */
+export function mirroredRanges(
+  config: EditConfig | null | undefined,
+): { start: number; end: number }[] {
+  const ranges: { start: number; end: number }[] = [];
+  for (const p of partsOf(config)) {
+    if (!p.mirror) continue;
+    const last = ranges[ranges.length - 1];
+    if (last && Math.abs(last.end - p.start) < 0.001) last.end = p.end;
+    else ranges.push({ start: p.start, end: p.end });
+  }
+  return ranges;
+}
+
+const fix = (n: number) => String(Math.round(n * 1000) / 1000);
+
+/**
+ * FFmpeg filter that flips the mirrored stretches of a picture whose time 0
+ * is source time `rangeStart` and that lasts `duration` s. The whole picture
+ * mirrored: a plain hflip; only some parts: a flipped copy laid over those
+ * times. null when nothing in the range is mirrored.
+ */
+export function buildMirrorFilter(
+  ranges: { start: number; end: number }[],
+  rangeStart: number,
+  duration: number,
+  input: string,
+  output: string,
+): string | null {
+  const spans = ranges
+    .map((r) => ({
+      from: Math.max(0, r.start - rangeStart),
+      to: Math.min(duration, r.end - rangeStart),
+    }))
+    .filter((s) => s.to - s.from > 0.001);
+  if (spans.length === 0) return null;
+  if (
+    spans.length === 1 &&
+    spans[0].from <= 0.001 &&
+    spans[0].to >= duration - 0.001
+  ) {
+    return `[${input}]hflip[${output}]`;
+  }
+  const enable = spans
+    .map((s) => `between(t,${fix(s.from)},${fix(s.to)})`)
+    .join("+");
+  return (
+    `[${input}]split[mirA][mirB];[mirB]hflip[mirF];` +
+    `[mirA][mirF]overlay=eof_action=pass:enable='${enable}'[${output}]`
+  );
+}
+
+/** Where a part's kept picture starts and ends (inside its blue handles). */
+export function keptSpan(part: VideoPart): { from: number; to: number } {
+  return {
+    from: part.start + (part.cutStart ?? 0),
+    to: part.end - (part.cutEnd ?? 0),
+  };
+}
+
+/**
+ * Move a part's blue handle: `side` "start" or "end" to source time `time`.
+ * The part always keeps at least MIN_PART_LENGTH.
+ */
+export function setPartEdge(
+  config: EditConfig,
+  partId: string,
+  side: "start" | "end",
+  time: number,
+): EditConfig {
+  const parts = partsOf(config);
+  return {
+    ...config,
+    parts: parts.map((p) => {
+      if (p.id !== partId) return p;
+      const { from, to } = keptSpan(p);
+      if (side === "start") {
+        const t = Math.min(Math.max(time, p.start), to - MIN_PART_LENGTH);
+        return {
+          ...p,
+          cutStart: Math.max(0, Math.round((t - p.start) * 1000) / 1000),
+        };
+      }
+      const t = Math.max(Math.min(time, p.end), from + MIN_PART_LENGTH);
+      return {
+        ...p,
+        cutEnd: Math.max(0, Math.round((p.end - t) * 1000) / 1000),
+      };
+    }),
+  };
+}
+
+/**
+ * 🗑 Delete (or bring back) the part under `time`. null: it is the only
+ * part left in the video (a video can't be empty).
+ */
+export function toggleDeleteAt(
+  config: EditConfig,
+  time: number,
+): EditConfig | null {
+  const parts = partsOf(config);
+  const index = partIndexAt(parts, time);
+  if (index === -1) return null;
+  const part = parts[index];
+  if (!part.deleted && parts.filter((p) => !p.deleted).length <= 1) {
+    return null;
+  }
+  return {
+    ...config,
+    parts: parts.map((p, i) =>
+      i === index ? { ...p, deleted: !p.deleted } : p,
+    ),
+  };
+}
+
+/** Source stretches left out of the video (deleted parts, shortened ends). */
+export function removedRanges(
+  config: EditConfig | null | undefined,
+): { start: number; end: number }[] {
+  return removedFromParts(partsOf(config));
+}
+
+/** removedRanges for a list of parts. */
+export function removedFromParts(
+  parts: VideoPart[],
+): { start: number; end: number }[] {
+  const raw: { start: number; end: number }[] = [];
+  for (const p of parts) {
+    if (p.deleted) {
+      raw.push({ start: p.start, end: p.end });
+      continue;
+    }
+    const { from, to } = keptSpan(p);
+    if (from - p.start > 0.001) raw.push({ start: p.start, end: from });
+    if (p.end - to > 0.001) raw.push({ start: to, end: p.end });
+  }
+  const ranges: { start: number; end: number }[] = [];
+  for (const r of raw) {
+    const last = ranges[ranges.length - 1];
+    if (last && r.start - last.end < 0.001)
+      last.end = Math.max(last.end, r.end);
+    else ranges.push({ ...r });
+  }
+  return ranges;
+}
+
+/**
+ * The closed-up strip (CapCut style): only kept video takes space. `spans`
+ * are the kept source stretches in order; `total` their length.
+ */
+export interface StripMap {
+  spans: { from: number; to: number }[];
+  total: number;
+}
+
+export function stripMap(parts: VideoPart[], duration: number): StripMap {
+  const list = parts.length > 0 ? parts : [];
+  const spans =
+    list.length === 0
+      ? [{ from: 0, to: duration }]
+      : list
+          .filter((p) => !p.deleted)
+          .map(keptSpan)
+          .filter((s) => s.to - s.from > 0.001);
+  const total = spans.reduce((n, s) => n + (s.to - s.from), 0);
+  return { spans, total };
+}
+
+/** Source time -> place on the strip (seconds of kept video before it). */
+export function sourceToStrip(map: StripMap, time: number): number {
+  let before = 0;
+  for (const s of map.spans) {
+    if (time < s.from) return before;
+    if (time <= s.to) return before + (time - s.from);
+    before += s.to - s.from;
+  }
+  return before;
+}
+
+/** Place on the strip -> source time (a join goes to the next kept piece). */
+export function stripToSource(map: StripMap, place: number): number {
+  let before = 0;
+  for (const s of map.spans) {
+    const length = s.to - s.from;
+    if (place < before + length) return s.from + Math.max(0, place - before);
+    before += length;
+  }
+  const last = map.spans[map.spans.length - 1];
+  return last ? last.to : 0;
+}

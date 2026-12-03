@@ -16,6 +16,7 @@ import {
   APPLY_MY_DEFAULTS_SETTING,
   AUTO_DUB_NEW_SETTING,
   AUTO_DUB_STYLE_SETTING,
+  MIRROR_NEW_SETTING,
 } from "@/constants/settings";
 import {
   loadMyDefaults,
@@ -50,6 +51,8 @@ export default function StorageScreen() {
   // "My defaults": items added to every NEW video.
   const [myDefaults, setMyDefaults] = useState<MyDefaults | null>(null);
   const [applyDefaults, setApplyDefaults] = useState(true);
+  // New videos start mirrored (⇋) unless switched off here.
+  const [mirrorNew, setMirrorNew] = useState(true);
 
   const load = useCallback(() => {
     loadMyDefaults()
@@ -63,6 +66,9 @@ export default function StorageScreen() {
       .catch(() => {});
     getAppSetting(AUTO_DUB_NEW_SETTING)
       .then((value) => setAutoDub(value !== "off"))
+      .catch(() => {});
+    getAppSetting(MIRROR_NEW_SETTING)
+      .then((value) => setMirrorNew(value !== "off"))
       .catch(() => {});
     getStorageUsage()
       .then(setUsage)
@@ -189,6 +195,29 @@ export default function StorageScreen() {
               </Text>
             </View>
           )}
+
+          <Text style={styles.section}>EDIT</Text>
+          <View style={styles.card}>
+            <View style={styles.row}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowLabel}>⇋ Mirror new videos</Text>
+                <Text style={styles.rowHint}>
+                  {mirrorNew
+                    ? "On: new videos start flipped left ↔ right. Tap ⇋ Mirror in the Edit page to turn it back for one video."
+                    : "Off: new videos start normal. Tap ⇋ Mirror in the Edit page when you want it."}
+                </Text>
+              </View>
+              <Switch
+                value={mirrorNew}
+                onValueChange={(on) => {
+                  setMirrorNew(on);
+                  saveAppSetting(MIRROR_NEW_SETTING, on ? "on" : "off").catch(
+                    () => {},
+                  );
+                }}
+              />
+            </View>
+          </View>
 
           <Text style={styles.section}>MY DEFAULTS</Text>
           <View style={styles.card}>

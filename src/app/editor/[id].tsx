@@ -61,6 +61,21 @@ import {
   voiceForLine,
 } from "@/services/dub/geminiTts";
 import ExportCard from "@/components/editor/ExportCard";
+import PartsBar from "@/components/editor/PartsBar";
+import {
+  emptyHistory,
+  recordChange,
+  redo as redoEdit,
+  undo as undoEdit,
+} from "@/services/timeline/history";
+import {
+  mirroredRanges,
+  partsOf,
+  setPartEdge,
+  splitAt,
+  toggleDeleteAt,
+  toggleMirrorAt,
+} from "@/services/timeline/parts";
 import EditedPreviewBar, {
   type EditedPreviewStatus,
 } from "@/components/editor/EditedPreviewBar";
@@ -76,6 +91,7 @@ import { MovieCapColors as C } from "@/constants/theme";
 import {
   AUTO_DUB_NEW_SETTING,
   AUTO_DUB_STYLE_SETTING,
+  MIRROR_NEW_SETTING,
 } from "@/constants/settings";
 import {
   getAppSetting,
@@ -303,6 +319,7 @@ export default function EditorScreen() {
       const next = makeNext(base);
 
       await saveProjectEdit(project.id, next);
+      remember(base, next);
       setEditConfig(next);
     } catch (err) {
       console.error("Failed to save edit:", err);
@@ -325,13 +342,50 @@ export default function EditorScreen() {
   }, [editConfig]);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
 
-  const editNow = (makeNext: (base: EditConfig) => EditConfig) => {
+  // ---- ↶ Undo / ↷ Redo: the last 30 changes while this page is open
+  // (starts empty each time; AI Dub keeps its own line Undo).
+  const historyRef = useRef(emptyHistory());
+  const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
+  const setHistory = (next: ReturnType<typeof emptyHistory>) => {
+    historyRef.current = next;
+    setHistoryCounts((old) =>
+      old.undo === next.past.length && old.redo === next.future.length
+        ? old
+        : { undo: next.past.length, redo: next.future.length },
+    );
+  };
+  function remember(before: EditConfig, after: EditConfig) {
+    setHistory(recordChange(historyRef.current, before, after, Date.now()));
+  }
+
+  // Files of deleted/replaced layers are removed only when leaving the page,
+  // and only if no longer used, so ↶ Undo can bring the layer back.
+  const trashRef = useRef<string[]>([]);
+  const trashLater = (uri: string) => {
+    trashRef.current.push(uri);
+  };
+  useEffect(
+    () => () => {
+      const used = JSON.stringify(latestEditRef.current ?? {});
+      for (const uri of trashRef.current) {
+        if (!used.includes(uri)) deleteLayerFile(uri);
+      }
+      trashRef.current = [];
+    },
+    [],
+  );
+
+  const editNow = (
+    makeNext: (base: EditConfig) => EditConfig,
+    options?: { fromHistory?: boolean },
+  ) => {
     if (!project || !videoDuration) return;
     const current = latestEditRef.current;
     const base = current
       ? { ...current, sourceDuration: videoDuration }
       : createEmptyEditConfig(project.originalUri, videoDuration);
     const next = makeNext(base);
+    if (!options?.fromHistory) remember(base, next);
     latestEditRef.current = next;
     setEditConfig(next);
 
@@ -417,7 +471,7 @@ export default function EditorScreen() {
         aspect: file.width > 0 ? file.height / file.width : 1,
       }),
     );
-    if (old) deleteLayerFile(old.uri);
+    if (old) trashLater(old.uri);
   };
   const handleChangeImage = (imageId: string, patch: Partial<ImageLayer>) =>
     editNow((base) => updateImage(base, imageId, patch));
@@ -427,7 +481,7 @@ export default function EditorScreen() {
     );
     editNow((base) => deleteImage(base, imageId));
     setSelectedLayerId((current) => (current === imageId ? null : current));
-    if (old) deleteLayerFile(old.uri);
+    if (old) trashLater(old.uri);
   };
 
   // ---- Your own audio (music / voice-over), mixed with the video's sound.
@@ -479,7 +533,7 @@ export default function EditorScreen() {
     );
     editNow((base) => deleteAudio(base, audioId));
     setSelectedLayerId((current) => (current === audioId ? null : current));
-    if (old) deleteLayerFile(old.uri);
+    if (old) trashLater(old.uri);
   };
 
   // ---- Video on video (picture-in-picture).
@@ -519,7 +573,7 @@ export default function EditorScreen() {
     );
     editNow((base) => deleteVideo(base, videoId));
     setSelectedLayerId((current) => (current === videoId ? null : current));
-    if (old) deleteLayerFile(old.uri);
+    if (old) trashLater(old.uri);
   };
 
   // ---- Background behind a cut, smaller video.
@@ -532,7 +586,7 @@ export default function EditorScreen() {
     editNow((base) => ({ ...base, background: next }));
     // A replaced own image/video file is no longer needed.
     if (old && old.kind !== "default" && old.uri !== next.source?.uri)
-      deleteLayerFile(old.uri);
+      trashLater(old.uri);
   };
   const currentBackground = (): BackgroundSettings =>
     latestEditRef.current?.background ?? defaultBackground(videoDuration);
@@ -596,6 +650,74 @@ export default function EditorScreen() {
       setBgDraft(next);
     }
   };
+  // ✂ Split: cut the part under the playhead into two there.
+  const handleSplitPart = () => {
+    if (!project || !videoDuration) return;
+    const config = latestEditRef.current;
+    const next = splitAt(
+      config
+        ? { ...config, sourceDuration: videoDuration }
+        : createEmptyEditConfig(project.originalUri, videoDuration),
+      playheadRef.current,
+    );
+    if (!next) {
+      Alert.alert(
+        "Can't split here",
+        "Move the white line a little: it is too close to the start, the end or another split.",
+      );
+      return;
+    }
+    editNow(() => next);
+  };
+  const handleUndo = () => {
+    const current = latestEditRef.current;
+    const step = current && undoEdit(historyRef.current, current);
+    if (!step) return;
+    setHistory(step.history);
+    setBgDraft(null);
+    editNow(() => step.config, { fromHistory: true });
+  };
+  const handleRedo = () => {
+    const current = latestEditRef.current;
+    const step = current && redoEdit(historyRef.current, current);
+    if (!step) return;
+    setHistory(step.history);
+    setBgDraft(null);
+    editNow(() => step.config, { fromHistory: true });
+  };
+
+  // ⇋ Mirror on/off for the part under the playhead (no split: the whole video).
+  const handleMirrorPart = () => {
+    const time = playheadRef.current;
+    editNow((base) => toggleMirrorAt(base, time));
+  };
+  // 🗑 Delete the part under the playhead (↶ Undo brings it back).
+  const handleDeletePart = () => {
+    const config = latestEditRef.current;
+    if (!config) return;
+    const index = partsOf(config).findIndex(
+      (p) => playheadRef.current >= p.start && playheadRef.current < p.end,
+    );
+    if (index >= 0 && partsOf(config)[index].deleted) return;
+    const next = toggleDeleteAt(config, playheadRef.current);
+    if (!next) {
+      Alert.alert(
+        "Can't delete",
+        "This is the only part left. A video needs at least one part.",
+      );
+      return;
+    }
+    editNow(() => next);
+  };
+  // A part's blue handle moved: shorten (or lengthen) it.
+  const handlePartEdge = (
+    partId: string,
+    side: "start" | "end",
+    time: number,
+  ) => editNow((base) => setPartEdge(base, partId, side, time));
+  const parts = useMemo(() => partsOf(editConfig), [editConfig]);
+  const mirrored = useMemo(() => mirroredRanges(editConfig), [editConfig]);
+
   const handleBackgroundDefault = () => {
     const bg = latestEditRef.current?.background;
     if (!bg) return;
@@ -772,6 +894,13 @@ export default function EditorScreen() {
             ? base
             : { ...base, background: defaultBackground(base.sourceDuration) },
         );
+        // 1a. ⇋ Mirror the whole video, unless switched off in ⚙ Settings.
+        getAppSetting(MIRROR_NEW_SETTING)
+          .catch(() => null)
+          .then((mirror) => {
+            if (mirror === "off") return;
+            editNow((base) => (base.parts ? base : toggleMirrorAt(base, 0)));
+          });
         // 1b. My defaults (title text, logo, video logo, music, frame).
         void isApplyMyDefaultsOn()
           .then((on) => (on ? prepareMyDefaults(project.id) : null))
@@ -1399,7 +1528,30 @@ export default function EditorScreen() {
           {project?.name ?? "Video Editor"}
         </Text>
 
-        <View style={styles.headerSpacer} />
+        <View style={styles.historyButtons}>
+          <Pressable
+            onPress={handleUndo}
+            disabled={historyCounts.undo === 0}
+            style={[
+              styles.historyButton,
+              historyCounts.undo === 0 && styles.historyButtonOff,
+            ]}
+            accessibilityLabel="Undo"
+          >
+            <Text style={styles.historyText}>↶</Text>
+          </Pressable>
+          <Pressable
+            onPress={handleRedo}
+            disabled={historyCounts.redo === 0}
+            style={[
+              styles.historyButton,
+              historyCounts.redo === 0 && styles.historyButtonOff,
+            ]}
+            accessibilityLabel="Redo"
+          >
+            <Text style={styles.historyText}>↷</Text>
+          </Pressable>
+        </View>
       </View>
 
       {isLoading ? (
@@ -1586,6 +1738,19 @@ export default function EditorScreen() {
                       />
                     )}
                   </>
+                )}
+                parts={parts.length > 1 ? parts : undefined}
+                onPartEdge={handlePartEdge}
+                mirrored={mirrored}
+                belowTimeline={({ currentTime }) => (
+                  <PartsBar
+                    parts={parts}
+                    currentTime={currentTime}
+                    disabled={!videoDuration}
+                    onSplit={handleSplitPart}
+                    onMirror={handleMirrorPart}
+                    onDelete={handleDeletePart}
+                  />
                 )}
                 aboveTimeline={({ currentTime, duration }) => (
                   <LayersTimeline
@@ -1874,8 +2039,25 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: "700",
   },
-  headerSpacer: {
+  historyButtons: {
+    flexDirection: "row",
+    gap: 6,
+  },
+  historyButton: {
     width: 40,
+    height: 36,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: C.elevated,
+  },
+  historyButtonOff: {
+    opacity: 0.35,
+  },
+  historyText: {
+    color: C.text,
+    fontSize: 22,
+    fontWeight: "700",
   },
   loader: {
     flex: 1,

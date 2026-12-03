@@ -15,3 +15,6 @@ export const APPLY_MY_DEFAULTS_SETTING = "myDefaultsNew";
  * "recap" choice starts again from Translate.
  */
 export const AUTO_DUB_STYLE_SETTING = "autoDubStyle2";
+
+/** "off" = new videos are NOT mirrored (⇋ flipped left <-> right). */
+export const MIRROR_NEW_SETTING = "mirrorNew";
