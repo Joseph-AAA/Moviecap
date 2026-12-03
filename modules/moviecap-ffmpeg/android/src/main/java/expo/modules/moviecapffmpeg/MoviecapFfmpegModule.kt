@@ -53,6 +53,13 @@ class MoviecapFfmpegModule : Module() {
       }
     }
 
+    /** How far the export is (0-100), shown in the notification. */
+    Function("updateKeepAlive") { percent: Int ->
+      val context = appContext.reactContext ?: return@Function false
+      ExportKeepAliveService.updateProgress(context, percent)
+      true
+    }
+
     Function("stopKeepAlive") {
       val context = appContext.reactContext ?: return@Function false
       try {

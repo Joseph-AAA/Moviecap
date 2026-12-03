@@ -34,6 +34,8 @@ declare class MoviecapFfmpegModule extends NativeModule<MoviecapFfmpegEvents> {
   /** Missing in app builds made before background export existed. */
   startKeepAlive?(title: string): boolean;
   stopKeepAlive?(): boolean;
+  /** Missing in app builds made before the percentage was shown. */
+  updateKeepAlive?(percent: number): boolean;
 }
 
 /**
@@ -70,10 +72,29 @@ async function askNotificationPermission(): Promise<void> {
  * (notification while it runs). Does nothing in older app builds.
  */
 let keepAliveWanted = false;
+let lastPercent = -1;
+
+/**
+ * How far the export is (0-1): shown in the notification as a percentage
+ * and a bar. Only sent when the whole percent changes. Does nothing in
+ * older app builds.
+ */
+export function updateExportProgress(fraction: number) {
+  if (!keepAliveWanted || !MoviecapFfmpeg?.updateKeepAlive) return;
+  const percent = Math.max(0, Math.min(100, Math.floor(fraction * 100)));
+  if (percent === lastPercent) return;
+  lastPercent = percent;
+  try {
+    MoviecapFfmpeg.updateKeepAlive(percent);
+  } catch {
+    // never block an export
+  }
+}
 
 export function keepExportAlive(on: boolean, title = "MovieCap is exporting…") {
   if (!MoviecapFfmpeg?.startKeepAlive) return;
   keepAliveWanted = on;
+  lastPercent = -1;
   if (!on) {
     try {
       MoviecapFfmpeg.stopKeepAlive?.();
