@@ -1,5 +1,5 @@
 /* eslint-disable react-hooks/immutability -- expo-video players are controlled by setting their properties (currentTime, timeUpdateEventInterval). */
-import { useEvent, useEventListener } from "expo";
+import { useEventListener } from "expo";
 import { Image } from "expo-image";
 import { useVideoPlayer, VideoView, type VideoThumbnail } from "expo-video";
 import {
@@ -163,9 +163,17 @@ export default function VideoPreview({
   const player = useVideoPlayer(videoUri);
 
   const blurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
-  const { isPlaying: playerPlaying } = useEvent(player, "playingChange", {
-    isPlaying: player.playing,
-  });
+  const [playerPlaying, setPlayerPlaying] = useState(player.playing);
+  useEventListener(player, "playingChange", ({ isPlaying: now }) =>
+    setPlayerPlaying(now),
+  );
+  // Safety net: a play/pause event can be missed while files are swapped
+  // (e.g. while the AI voice is being applied), and then ▶/Ⅱ and the voice
+  // no longer follow the video. Check the real player twice a second.
+  useEffect(() => {
+    const timer = setInterval(() => setPlayerPlaying(player.playing), 500);
+    return () => clearInterval(timer);
+  }, [player]);
 
   const [currentTime, setCurrentTime] = useState(0);
   // "Playing" also covers a commentary freeze (the video holds on a frame
@@ -745,8 +753,10 @@ export default function VideoPreview({
       playback.stopHold();
       return;
     }
-    if (isPlaying) {
+    // The real player decides (the screen state can be a moment behind).
+    if (isPlaying || player.playing) {
       player.pause();
+      setPlayerPlaying(false);
       return;
     }
 

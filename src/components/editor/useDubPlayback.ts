@@ -1,4 +1,5 @@
 /* eslint-disable react-hooks/immutability -- expo-video players are controlled by setting their properties. */
+import { useEventListener } from "expo";
 import { useVideoPlayer, type VideoPlayer } from "expo-video";
 import { useEffect, useRef, useState } from "react";
 
@@ -153,6 +154,37 @@ export function useDubPlayback(
     if (Math.abs(voice.playbackRate - speed) > 0.001)
       voice.playbackRate = speed;
   }, [voice, speed]);
+
+  // Safety net: when the voice file changes (AI voice being applied) the
+  // player loads it in the background, and a play/pause sent meanwhile can
+  // be lost: the voice then keeps talking after ⏸. Re-check when the new
+  // file is ready and twice a second that the voice does what the video does.
+  const shouldPlayRef = useRef(false);
+  const voiceTimeRef = useRef(voiceTimeFor);
+  useEffect(() => {
+    shouldPlayRef.current = Boolean(trackUri) && isPlaying;
+    voiceTimeRef.current = voiceTimeFor;
+  });
+  const syncVoice = () => {
+    if (shouldPlayRef.current) {
+      if (voice.playing) return;
+      const at = voiceTimeRef.current(player.currentTime);
+      // Not past its end (a voice that finished stays finished).
+      if (voice.duration > 0 && at >= voice.duration - 0.2) return;
+      voice.currentTime = at;
+      voice.play();
+    } else if (voice.playing) {
+      voice.pause();
+    }
+  };
+  useEventListener(voice, "statusChange", ({ status }) => {
+    if (status === "readyToPlay") syncVoice();
+  });
+  useEffect(() => {
+    const timer = setInterval(syncVoice, 500);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voice, player]);
 
   // Without a voice track the video's sound is back to normal.
   useEffect(() => {
