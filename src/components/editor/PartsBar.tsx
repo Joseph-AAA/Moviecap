@@ -20,6 +20,16 @@ interface PartsBarProps {
   onMirror: () => void;
   /** 🗑 Delete the part under the playhead (↶ Undo brings it back). */
   onDelete: () => void;
+  /**
+   * 🔊 Sound on/off for the part under the playhead. Once a part has it
+   * on, parts without it are silent.
+   */
+  onSound: () => void;
+  /**
+   * The video has a Burmese voice or your own audio: the original sound is
+   * heard ONLY on parts with Sound on.
+   */
+  soundOnlyOn?: boolean;
 }
 
 function clock(seconds: number): string {
@@ -38,11 +48,17 @@ export default function PartsBar({
   onSplit,
   onMirror,
   onDelete,
+  onSound,
+  soundOnlyOn,
 }: PartsBarProps) {
   const index = partIndexAt(parts, currentTime);
   const part = index >= 0 ? parts[index] : null;
   const mirrorOn = Boolean(part?.mirror);
   const deleted = Boolean(part?.deleted);
+  const soundOn = Boolean(part && !deleted && part.sound);
+  // Some part has 🔊 Sound on: the parts without it are silent.
+  const anySound =
+    Boolean(soundOnlyOn) || parts.some((p) => !p.deleted && p.sound);
   const shortened = Boolean(
     part && !deleted && ((part.cutStart ?? 0) > 0 || (part.cutEnd ?? 0) > 0),
   );
@@ -57,92 +73,128 @@ export default function PartsBar({
       : null;
 
   return (
-    <View style={styles.bar}>
-      <Pressable
-        onPress={onSplit}
-        disabled={disabled}
-        style={[styles.button, disabled && { opacity: 0.45 }]}
-        accessibilityLabel="Split the video at the playhead"
-      >
-        <Text style={styles.icon}>✂</Text>
-        <Text style={styles.label}>Split</Text>
-      </Pressable>
-
-      <Pressable
-        onPress={onMirror}
-        disabled={disabled || !part}
-        style={[
-          styles.button,
-          mirrorOn && styles.buttonOn,
-          (disabled || !part) && { opacity: 0.45 },
-        ]}
-        accessibilityLabel={
-          mirrorOn ? "Turn mirror off for this part" : "Mirror this part"
-        }
-      >
-        <Text style={styles.icon}>⇋</Text>
-        <Text style={styles.label}>Mirror</Text>
-      </Pressable>
-
-      {parts.filter((p) => !p.deleted).length > 1 && (
+    <View style={styles.wrap}>
+      <View style={styles.bar}>
         <Pressable
-          onPress={onDelete}
+          onPress={onSplit}
+          disabled={disabled}
+          style={[styles.button, disabled && { opacity: 0.45 }]}
+          accessibilityLabel="Split the video at the playhead"
+        >
+          <Text style={styles.icon}>✂</Text>
+          <Text style={styles.label}>Split</Text>
+        </Pressable>
+
+        <Pressable
+          onPress={onMirror}
+          disabled={disabled || !part}
+          style={[
+            styles.button,
+            mirrorOn && styles.buttonOn,
+            (disabled || !part) && { opacity: 0.45 },
+          ]}
+          accessibilityLabel={
+            mirrorOn ? "Turn mirror off for this part" : "Mirror this part"
+          }
+        >
+          <Text style={styles.icon}>⇋</Text>
+          <Text style={styles.label}>Mirror</Text>
+        </Pressable>
+
+        <Pressable
+          onPress={onSound}
           disabled={disabled || !part || deleted}
           style={[
             styles.button,
+            soundOn && styles.buttonOn,
             (disabled || !part || deleted) && { opacity: 0.45 },
           ]}
-          accessibilityLabel="Delete this part"
+          accessibilityLabel={
+            soundOn
+              ? "Turn the original sound off for this part"
+              : "Play the original sound on this part"
+          }
         >
-          <Text style={styles.icon}>🗑</Text>
-          <Text style={styles.label}>Delete</Text>
+          <Text style={styles.icon}>🔊</Text>
+          <Text style={styles.label}>Sound</Text>
         </Pressable>
-      )}
 
-      <View style={{ flex: 1 }}>
-        {where && (
-          <Text style={styles.info} numberOfLines={1}>
-            {where}
-          </Text>
+        {parts.filter((p) => !p.deleted).length > 1 && (
+          <Pressable
+            onPress={onDelete}
+            disabled={disabled || !part || deleted}
+            style={[
+              styles.button,
+              (disabled || !part || deleted) && { opacity: 0.45 },
+            ]}
+            accessibilityLabel="Delete this part"
+          >
+            <Text style={styles.icon}>🗑</Text>
+            <Text style={styles.label}>Delete</Text>
+          </Pressable>
         )}
-        <Text
-          style={[
-            styles.info,
-            mirrorOn && styles.infoOn,
-            deleted && styles.infoDeleted,
-          ]}
-          numberOfLines={2}
-        >
-          {deleted
-            ? "🗑 Deleted: left out of the video"
-            : mirrorOn
-              ? `⇋ Mirror ✓ active${where ? " on this part" : ""}`
-              : where
-                ? "Normal (not mirrored)"
-                : "Move the white line, then ✂ Split to cut the video into parts."}
+      </View>
+
+      {/* Which part, and what is on it (between the tools and the slider). */}
+      <View style={styles.infoBlock}>
+        <Text style={styles.infoTitle} numberOfLines={1}>
+          {where ??
+            "Move the white line, then ✂ Split to cut the video into parts."}
         </Text>
-        {shortened && (
-          <Text style={styles.info} numberOfLines={1}>
-            ✂ Shortened with the blue handles
-          </Text>
-        )}
+        <View style={styles.chips}>
+          {deleted && (
+            <Text style={[styles.chip, styles.chipDeleted]}>
+              🗑 Deleted: left out of the video
+            </Text>
+          )}
+          {!deleted && mirrorOn && (
+            <Text style={[styles.chip, styles.chipOn]}>⇋ Mirror on</Text>
+          )}
+          {soundOn && (
+            <Text style={[styles.chip, styles.chipOn]}>🔊 Sound on</Text>
+          )}
+          {!deleted && anySound && !soundOn && (
+            <Text style={styles.chip}>🔇 No original sound</Text>
+          )}
+          {shortened && <Text style={styles.chip}>✂ Shortened</Text>}
+          {where && !deleted && !mirrorOn && !anySound && !shortened && (
+            <Text style={styles.chip}>Normal</Text>
+          )}
+        </View>
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  wrap: { backgroundColor: "#101014" },
   bar: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
+    gap: 10,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingTop: 10,
+    paddingBottom: 8,
     backgroundColor: "#101014",
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: "#2A2A33",
   },
+  infoBlock: { paddingHorizontal: 12, paddingBottom: 10, gap: 6 },
+  infoTitle: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
+  chips: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  chip: {
+    color: C.secondaryText,
+    fontSize: 12,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 10,
+    backgroundColor: C.elevated,
+    overflow: "hidden",
+  },
+  chipOn: { color: "#38BDF8", fontWeight: "600" },
+  chipDeleted: { color: "#F87171", fontWeight: "600" },
   button: {
+    flex: 1,
     alignItems: "center",
     justifyContent: "center",
     minWidth: 56,

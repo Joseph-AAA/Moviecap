@@ -3,6 +3,8 @@ import type { EditConfig, VideoPart } from "@/types/edit";
 /** A split closer than this to the video's edge or another split is refused. */
 export const MIN_PART_LENGTH = 0.3;
 
+const fix = (n: number) => String(Math.round(n * 1000) / 1000);
+
 let idCounter = 0;
 function newPartId(): string {
   idCounter += 1;
@@ -77,6 +79,79 @@ export function toggleMirrorAt(config: EditConfig, time: number): EditConfig {
   };
 }
 
+/** 🔊 Sound on/off for the part under `time` (no split: the whole video). */
+export function toggleSoundAt(config: EditConfig, time: number): EditConfig {
+  const parts = partsOf(config);
+  const index = partIndexAt(parts, time);
+  if (index === -1) return config;
+  return {
+    ...config,
+    parts: parts.map((p, i) => {
+      if (i !== index) return p;
+      if (!p.sound) return { ...p, sound: true };
+      const { sound: _off, ...rest } = p;
+      return rest;
+    }),
+  };
+}
+
+/**
+ * The original sound per part (source times, kept video only): volume null
+ * (= the main Original volume) where 🔊 Sound is on, 0 (silent) where it
+ * is off. `soundOnlyOn`: the video has a Burmese voice or your own audio,
+ * so the original is heard ONLY on parts with Sound on. Otherwise (a plain
+ * video) it plays everywhere until some part has Sound on.
+ */
+export function partVolumeRanges(
+  config: EditConfig | null | undefined,
+  soundOnlyOn = false,
+): { start: number; end: number; volume: number | null }[] {
+  return partVolumesOf(partsOf(config), soundOnlyOn);
+}
+
+/** partVolumeRanges for a list of parts. */
+export function partVolumesOf(
+  parts: VideoPart[],
+  soundOnlyOn = false,
+): { start: number; end: number; volume: number | null }[] {
+  const kept = parts.filter((p) => !p.deleted);
+  if (!soundOnlyOn && !kept.some((p) => p.sound)) return [];
+  return kept
+    .map((p) => ({ ...keptSpan(p), volume: p.sound ? null : 0 }))
+    .filter((r) => r.to - r.from > 0.001)
+    .map((r) => ({ start: r.from, end: r.to, volume: r.volume }));
+}
+
+/** The original sound's volume at source time `time`. */
+export function originalVolumeAt(
+  ranges: { start: number; end: number; volume: number | null }[],
+  time: number,
+  main: number,
+): number {
+  const r = ranges.find((x) => time >= x.start && time < x.end);
+  return r && r.volume != null ? r.volume : main;
+}
+
+/**
+ * FFmpeg volume filter for the original sound: `main` everywhere, and each
+ * range's own volume inside it (null = main; times on the filter's clock).
+ */
+export function buildOriginalVolumeFilter(
+  main: number,
+  ranges: { start: number; end: number; volume: number | null }[],
+): string {
+  const list = ranges.filter(
+    (r) => r.end - r.start > 0.001 && r.volume != null && r.volume !== main,
+  );
+  if (list.length === 0) return `volume=${fix(main)}`;
+  const expr = list.reduceRight(
+    (rest, r) =>
+      `if(between(t,${fix(r.start)},${fix(r.end)}),${fix(r.volume ?? main)},${rest})`,
+    fix(main),
+  );
+  return `volume='${expr}':eval=frame`;
+}
+
 /** The mirrored stretches (source times), next-door parts joined. */
 export function mirroredRanges(
   config: EditConfig | null | undefined,
@@ -90,8 +165,6 @@ export function mirroredRanges(
   }
   return ranges;
 }
-
-const fix = (n: number) => String(Math.round(n * 1000) / 1000);
 
 /**
  * FFmpeg filter that flips the mirrored stretches of a picture whose time 0

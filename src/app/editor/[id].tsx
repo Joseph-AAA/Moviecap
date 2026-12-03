@@ -74,6 +74,8 @@ import {
 } from "@/services/timeline/history";
 import {
   mirroredRanges,
+  partVolumeRanges,
+  toggleSoundAt,
   partsOf,
   setPartEdge,
   splitAt,
@@ -695,6 +697,11 @@ export default function EditorScreen() {
     const time = playheadRef.current;
     editNow((base) => toggleMirrorAt(base, time));
   };
+  // 🔊 Sound on/off for the part under the playhead.
+  const handleSoundPart = () => {
+    const time = playheadRef.current;
+    editNow((base) => toggleSoundAt(base, time));
+  };
   // 🗑 Delete the part under the playhead (↶ Undo brings it back).
   const handleDeletePart = () => {
     const config = latestEditRef.current;
@@ -721,6 +728,17 @@ export default function EditorScreen() {
   ) => editNow((base) => setPartEdge(base, partId, side, time));
   const parts = useMemo(() => partsOf(editConfig), [editConfig]);
   const mirrored = useMemo(() => mirroredRanges(editConfig), [editConfig]);
+  // With a Burmese voice or your own audio, the original sound plays ONLY
+  // on parts with 🔊 Sound on.
+  const soundOnlyOn = Boolean(
+    editConfig &&
+    ((isAiDubOn(editConfig) && editConfig.dub?.voice) ||
+      (editConfig.custom.audios ?? []).length > 0),
+  );
+  const partVolumes = useMemo(
+    () => partVolumeRanges(editConfig, soundOnlyOn),
+    [editConfig, soundOnlyOn],
+  );
 
   const handleBackgroundDefault = () => {
     const bg = latestEditRef.current?.background;
@@ -1748,6 +1766,8 @@ export default function EditorScreen() {
                 parts={parts.length > 1 ? parts : undefined}
                 onPartEdge={handlePartEdge}
                 mirrored={mirrored}
+                // (The effects preview has the plain original sound too.)
+                partVolumes={partVolumes}
                 belowTimeline={({ currentTime }) => (
                   <PartsBar
                     parts={parts}
@@ -1756,6 +1776,8 @@ export default function EditorScreen() {
                     onSplit={handleSplitPart}
                     onMirror={handleMirrorPart}
                     onDelete={handleDeletePart}
+                    onSound={handleSoundPart}
+                    soundOnlyOn={soundOnlyOn}
                   />
                 )}
                 aboveTimeline={({ currentTime, duration, dragFraction }) => (

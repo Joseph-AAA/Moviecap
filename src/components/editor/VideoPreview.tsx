@@ -95,6 +95,8 @@ interface VideoPreviewProps {
    * main picture flips; the background and everything on top stay normal.
    */
   mirrored?: { start: number; end: number }[];
+  /** 🔊 Original sound per part (source times; 0 = silent, null = main). */
+  partVolumes?: { start: number; end: number; volume: number | null }[];
   /** Drawn right under the TRIM VIDEO timeline (e.g. Split / Mirror). */
   belowTimeline?: (info: {
     currentTime: number;
@@ -158,6 +160,8 @@ const END_TOLERANCE = 0.15;
 const HANDLE_TOUCH_WIDTH = 44;
 const PLAYHEAD_TOUCH_WIDTH = 40;
 const PART_HANDLE_TOUCH_WIDTH = 30;
+/** Finger movement (px) still counted as a tap on a strip handle. */
+const TAP_SLOP = 6;
 
 export default function VideoPreview({
   uri,
@@ -172,6 +176,7 @@ export default function VideoPreview({
   parts,
   onPartEdge,
   mirrored,
+  partVolumes,
   belowTimeline,
   videoHeight,
   playbackSpeed = 1,
@@ -209,6 +214,7 @@ export default function VideoPreview({
     mixing: dubAudio != null,
     speed: playbackSpeed,
     dragging: isDragging,
+    partVolumes,
   });
   const isPlaying = playback.isPlaying;
   const [duration, setDuration] = useState(0);
@@ -855,6 +861,19 @@ export default function VideoPreview({
     setPlayheadTime(currentTimeRef.current + seconds);
   };
 
+  // A quick tap on a handle (no slide) selects the place under the finger,
+  // like a tap on the strip: short parts next to handles stay reachable.
+  const stripPageXRef = useRef(0);
+  const viewportRef = useRef<ComponentRef<typeof View>>(null);
+  const handleTouchXRef = useRef(0);
+  const isTap = (gesture: { dx: number; dy: number }) =>
+    Math.abs(gesture.dx) < TAP_SLOP && Math.abs(gesture.dy) < TAP_SLOP;
+  const seekToTouch = () => {
+    setPlayheadTime(
+      timeFromTimelineX(handleTouchXRef.current - stripPageXRef.current),
+    );
+  };
+
   // Each trim handle has its own responder. Drag distance is calculated
   // from the handle's starting time, not from the touch target's local X.
   // Created once; the handlers read the latest values from refs.
@@ -865,7 +884,8 @@ export default function VideoPreview({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: () => true,
         onPanResponderTerminationRequest: () => false,
-        onPanResponderGrant: () => {
+        onPanResponderGrant: (event) => {
+          handleTouchXRef.current = event.nativeEvent.pageX;
           pauseForDrag();
           leftDragStartTimeRef.current = trimStartRef.current;
           beginStripDrag(trimStartRef.current);
@@ -874,7 +894,9 @@ export default function VideoPreview({
           updateTrimStart(stripDragTime(gestureState.dx));
         },
         onPanResponderRelease: (_, gestureState) => {
-          updateTrimStart(stripDragTime(gestureState.dx));
+          const tap = isTap(gestureState);
+          updateTrimStart(stripDragTime(tap ? 0 : gestureState.dx));
+          if (tap) seekToTouch();
           finishDrag();
         },
         onPanResponderTerminate: finishDrag,
@@ -891,7 +913,8 @@ export default function VideoPreview({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: () => true,
         onPanResponderTerminationRequest: () => false,
-        onPanResponderGrant: () => {
+        onPanResponderGrant: (event) => {
+          handleTouchXRef.current = event.nativeEvent.pageX;
           pauseForDrag();
           rightDragStartTimeRef.current = trimEndRef.current;
           beginStripDrag(trimEndRef.current);
@@ -900,7 +923,9 @@ export default function VideoPreview({
           updateTrimEnd(stripDragTime(gestureState.dx));
         },
         onPanResponderRelease: (_, gestureState) => {
-          updateTrimEnd(stripDragTime(gestureState.dx));
+          const tap = isTap(gestureState);
+          updateTrimEnd(stripDragTime(tap ? 0 : gestureState.dx));
+          if (tap) seekToTouch();
           finishDrag();
         },
         onPanResponderTerminate: finishDrag,
@@ -941,7 +966,8 @@ export default function VideoPreview({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
       onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: () => {
+      onPanResponderGrant: (event) => {
+        handleTouchXRef.current = event.nativeEvent.pageX;
         const list = partsRef.current;
         const part = list[partIndexAt(list, currentTimeRef.current)];
         if (!part) return;
@@ -981,13 +1007,15 @@ export default function VideoPreview({
           side === "end" ? Math.min(time, drag.part.end - 0.05) : time,
         );
       },
-      onPanResponderRelease: () => {
+      onPanResponderRelease: (_, gestureState) => {
         const drag = edgeDragRef.current;
         edgeDragRef.current = null;
-        if (drag && Math.abs(drag.time - drag.startTime) > 0.01) {
+        const tap = isTap(gestureState);
+        if (!tap && drag && Math.abs(drag.time - drag.startTime) > 0.01) {
           onPartEdgeRef.current?.(drag.part.id, side, drag.time);
         }
         setEdgeDrag(null);
+        if (tap) seekToTouch();
         finishDrag();
       },
       onPanResponderTerminate: () => {
@@ -1395,10 +1423,14 @@ export default function VideoPreview({
 
         {timelineFrames.length > 0 ? (
           <View
+            ref={viewportRef}
             style={styles.timelineViewport}
             onLayout={(event) => {
               const width = event.nativeEvent.layout.width;
               timelineWidthRef.current = width;
+              viewportRef.current?.measureInWindow((x) => {
+                stripPageXRef.current = x;
+              });
             }}
           >
             {/* Touch / slide on the thumbnail strip moves the white ball;

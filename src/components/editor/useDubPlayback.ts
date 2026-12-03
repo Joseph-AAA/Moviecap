@@ -31,6 +31,12 @@ const NUDGE_START = 0.08;
 const NUDGE_STOP = 0.03;
 /** How much faster/slower the voice plays while catching up (8%). */
 const NUDGE = 0.08;
+/** How often the original sound's volume is checked (it can bounce back). */
+const VOLUME_CHECK_MS = 500;
+/** No check this long after a slider moved it. */
+const VOLUME_SETTLE_MS = 1500;
+const EMPTY_VOLUMES: { start: number; end: number; volume: number | null }[] =
+  [];
 
 /**
  * Plays the Burmese voice track alongside the video (same timeline):
@@ -58,9 +64,15 @@ export function useDubPlayback(
     speed?: number;
     /** The white ball is being dragged: the voice waits until it is let go. */
     dragging?: boolean;
+    /**
+     * 🔊 Original sound per part (source times): 0 = silent there, null =
+     * the main original volume.
+     */
+    partVolumes?: { start: number; end: number; volume: number | null }[];
   },
 ) {
   const { trackUri, currentTime, originalVolume, voiceVolume } = options;
+  const partVolumes = options.partVolumes ?? EMPTY_VOLUMES;
   const parts = trackUri ? (options.slowParts ?? []) : [];
   const speed = options.speed ?? 1;
 
@@ -113,13 +125,56 @@ export function useDubPlayback(
     p.loop = false;
   });
 
-  // Volumes (the original track is the video player's own sound).
+  // Volumes (the original track is the video player's own sound). A part
+  // with 🔊 Sound off (while another part has it on) is silent.
+  const mainVolume =
+    trackUri || options.mixing ? Math.max(0, Math.min(1, originalVolume)) : 1;
+  const ownVolume = partVolumes.find(
+    (r) => currentTime >= r.start && currentTime < r.end,
+  );
+  const silentHere = ownVolume != null && ownVolume.volume === 0;
+  const targetVolume = silentHere ? 0 : mainVolume;
+  // A silent part stays silent while the main slider is dragged.
+  const wantedVolumeRef = useRef(targetVolume);
+  const liveVolumeAtRef = useRef(0);
+  const wantedVoiceRef = useRef(1);
+  const silentHereRef = useRef(false);
+  // Silent: the player's MUTE switch, not volume 0. expo-video copies the
+  // volume back and forth after quick changes (the 0 didn't hold); while
+  // muted it ignores those copies and stays truly silent.
   useEffect(() => {
-    player.volume =
-      trackUri || options.mixing ? Math.max(0, Math.min(1, originalVolume)) : 1;
-  }, [player, trackUri, originalVolume, options.mixing]);
+    silentHereRef.current = silentHere;
+    wantedVolumeRef.current = targetVolume;
+    if (silentHere) {
+      player.muted = true;
+    } else {
+      player.volume = targetVolume;
+      player.muted = false;
+    }
+  }, [player, targetVolume, silentHere]);
+  // expo-video copies the volume back when the player confirms it, so quick
+  // changes (a slider, then Mute) can bounce back to an old value. Check
+  // now and then and set it again (not while a slider is being dragged).
   useEffect(() => {
-    voice.volume = Math.max(0, Math.min(1, voiceVolume));
+    const timer = setInterval(() => {
+      if (nowMs() - liveVolumeAtRef.current < VOLUME_SETTLE_MS) return;
+      if (silentHereRef.current) {
+        if (!player.muted) player.muted = true;
+      } else {
+        const wanted = wantedVolumeRef.current;
+        if (player.muted) player.muted = false;
+        if (Math.abs(player.volume - wanted) > 0.005) player.volume = wanted;
+      }
+      const wantedVoice = wantedVoiceRef.current;
+      if (Math.abs(voice.volume - wantedVoice) > 0.005) {
+        voice.volume = wantedVoice;
+      }
+    }, VOLUME_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [player, voice]);
+  useEffect(() => {
+    wantedVoiceRef.current = Math.max(0, Math.min(1, voiceVolume));
+    voice.volume = wantedVoiceRef.current;
   }, [voice, voiceVolume]);
 
   // Original sound at 0: switch its track off completely. Muted sound was
@@ -154,10 +209,13 @@ export function useDubPlayback(
     () =>
       liveVolume.subscribe((kind, value) => {
         const v = Math.max(0, Math.min(1, value));
+        liveVolumeAtRef.current = nowMs();
         if (kind === "voice") {
           voice.volume = v;
           return;
         }
+        // A part with 🔊 Sound off stays silent.
+        if (silentHereRef.current) return;
         player.volume = v;
         // The original's track was switched off at 0: on again to hear it.
         if (v > 0 && audioOffRef.current) {
