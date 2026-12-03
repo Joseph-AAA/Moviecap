@@ -1,3 +1,4 @@
+import { mirroredRanges } from "@/services/timeline/parts";
 import { Directory, File, Paths } from "expo-file-system";
 
 import MoviecapFfmpeg, {
@@ -136,6 +137,8 @@ interface RenderJob {
    * export: the editor shows the background live.
    */
   withBackground?: boolean;
+  /** ⇋ Mirror the flipped parts. Only the real export (the editor flips live). */
+  withMirror?: boolean;
   beforeStart?: () => Promise<void>;
   /** Called after the file is written; failures delete the output. */
   afterSuccess?: (outputDuration: number) => Promise<void>;
@@ -350,6 +353,7 @@ function startRender(job: RenderJob): RenderHandle {
           hasAudio: source.hasAudio,
           source,
           encoder: finalEncoder,
+          mirrors: job.withMirror ? mirroredRanges(config) : [],
           blurs: config.custom.blurs,
           dub: dubVoice
             ? {
@@ -513,6 +517,7 @@ export function renderProjectEdit(
       onProgress(fraction);
     },
     withBackground: true,
+    withMirror: true,
     beforeStart: () => cleanUpRenderLeftovers(projectId),
     afterSuccess: (duration) =>
       addProjectExport(

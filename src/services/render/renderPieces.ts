@@ -40,6 +40,7 @@ import type {
 import { buildBlurFilter } from "../timeline/blur.ts";
 import { buildBackgroundFilter } from "../timeline/background.ts";
 import { buildFrameFilter } from "../timeline/frame.ts";
+import { buildMirrorFilter } from "../timeline/parts.ts";
 import {
   outputDuration,
   setptsExpression,
@@ -468,6 +469,11 @@ export interface FinalArgsInput {
   hasAudio: boolean;
   source: SourceInfo;
   encoder: VideoEncoder;
+  /**
+   * ⇋ Mirror: stretches flipped left <-> right (source times). Applied
+   * first, so blur boxes sit where the user saw them on the flipped picture.
+   */
+  mirrors?: { start: number; end: number }[];
   /** User blur regions (source times); applied in this final encode. */
   blurs?: BlurRegion[];
   /**
@@ -674,8 +680,17 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   const hasBackground = Boolean(background);
 
   // ---- The picture (skipped for an audio-only export).
+  const mirrorFilter = audioOnly
+    ? null
+    : buildMirrorFilter(
+        input.mirrors ?? [],
+        rangeStart,
+        duration,
+        "0:v",
+        "vmir",
+      );
   if (!audioOnly) {
-    const blurFilter = buildBlurFilter(
+    let blurFilter = buildBlurFilter(
       input.blurs ?? [],
       even(source.width),
       even(source.height),
@@ -684,6 +699,22 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
       "0:v",
       "vout",
     );
+    if (mirrorFilter) {
+      // Flipped first; everything after reads the flipped picture.
+      const last =
+        !blurFilter &&
+        !hasStretch &&
+        !hasBackground &&
+        !hasVideos &&
+        !hasLayers &&
+        !hasFrame &&
+        !hasSubtitles;
+      graphParts.push(
+        last ? mirrorFilter.replace(/\[vmir\]$/, "[vout]") : mirrorFilter,
+      );
+      videoLabel = last ? "vout" : "vmir";
+      blurFilter = blurFilter?.split("[0:v]").join("[vmir]") ?? null;
+    }
     if (blurFilter) {
       const label = nextVideo(
         "vblur",
@@ -833,6 +864,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
       });
     }
     if (
+      mirrorFilter ||
       blurFilter ||
       hasStretch ||
       hasBackground ||

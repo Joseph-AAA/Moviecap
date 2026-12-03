@@ -61,6 +61,14 @@ import {
   voiceForLine,
 } from "@/services/dub/geminiTts";
 import ExportCard from "@/components/editor/ExportCard";
+import PartsBar from "@/components/editor/PartsBar";
+import {
+  mirroredRanges,
+  partsOf,
+  splitAt,
+  splitTimes,
+  toggleMirrorAt,
+} from "@/services/timeline/parts";
 import EditedPreviewBar, {
   type EditedPreviewStatus,
 } from "@/components/editor/EditedPreviewBar";
@@ -596,6 +604,34 @@ export default function EditorScreen() {
       setBgDraft(next);
     }
   };
+  // ✂ Split: cut the part under the playhead into two there.
+  const handleSplitPart = () => {
+    if (!project || !videoDuration) return;
+    const config = latestEditRef.current;
+    const next = splitAt(
+      config
+        ? { ...config, sourceDuration: videoDuration }
+        : createEmptyEditConfig(project.originalUri, videoDuration),
+      playheadRef.current,
+    );
+    if (!next) {
+      Alert.alert(
+        "Can't split here",
+        "Move the white line a little: it is too close to the start, the end or another split.",
+      );
+      return;
+    }
+    editNow(() => next);
+  };
+  // ⇋ Mirror on/off for the part under the playhead (no split: the whole video).
+  const handleMirrorPart = () => {
+    const time = playheadRef.current;
+    editNow((base) => toggleMirrorAt(base, time));
+  };
+  const parts = useMemo(() => partsOf(editConfig), [editConfig]);
+  const mirrored = useMemo(() => mirroredRanges(editConfig), [editConfig]);
+  const splits = useMemo(() => splitTimes(parts), [parts]);
+
   const handleBackgroundDefault = () => {
     const bg = latestEditRef.current?.background;
     if (!bg) return;
@@ -1586,6 +1622,17 @@ export default function EditorScreen() {
                       />
                     )}
                   </>
+                )}
+                splits={splits}
+                mirrored={mirrored}
+                belowTimeline={({ currentTime }) => (
+                  <PartsBar
+                    parts={parts}
+                    currentTime={currentTime}
+                    disabled={!videoDuration}
+                    onSplit={handleSplitPart}
+                    onMirror={handleMirrorPart}
+                  />
                 )}
                 aboveTimeline={({ currentTime, duration }) => (
                   <LayersTimeline

@@ -28,7 +28,7 @@ import {
   type LayerImageInput,
   type SubtitleImageInput,
 } from "@/services/render/renderProject";
-import { hasEditEffects } from "@/services/timeline/editTimeline";
+import { exportNeedsRender } from "@/services/timeline/editTimeline";
 import { subtitlesAsText } from "@/services/dub/lines";
 import type { EditConfig } from "@/types/edit";
 import { formatClipDuration } from "@/utils/exportFormat";
@@ -94,7 +94,7 @@ export default function ExportCard({
   const renderRef = useRef<RenderHandle | null>(null);
 
   const speed = config?.speed ?? 1;
-  const withEffects = config !== null && hasEditEffects(config);
+  const withEffects = config !== null && exportNeedsRender(config);
   const canRender = isRenderingAvailable();
   const isWhole =
     range.start <= WHOLE_VIDEO_TOLERANCE &&

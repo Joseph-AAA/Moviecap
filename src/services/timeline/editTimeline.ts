@@ -236,6 +236,18 @@ export function hasBurnInSubtitles(config: EditConfig): boolean {
   );
 }
 
+/**
+ * True when Export must render: the effects above, or what only the export
+ * draws (the editor shows them live): the background and ⇋ Mirror.
+ */
+export function exportNeedsRender(config: EditConfig): boolean {
+  return (
+    hasEditEffects(config) ||
+    Boolean(config.background?.enabled) ||
+    Boolean(config.parts?.some((p) => p.mirror))
+  );
+}
+
 /** AI Dub switch (missing = on). */
 export function isAiDubOn(config: EditConfig): boolean {
   return config.aiDubEnabled !== false;

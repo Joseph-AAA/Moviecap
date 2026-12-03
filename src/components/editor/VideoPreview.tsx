@@ -65,6 +65,21 @@ interface VideoPreviewProps {
    * export draws the same). null/off: the video fills the picture.
    */
   background?: BackgroundSettings | null;
+  /**
+   * ✂ Split times (source seconds), drawn as lines on the TRIM VIDEO strip;
+   * the part under the playhead is outlined.
+   */
+  splits?: number[];
+  /**
+   * ⇋ Mirror: parts shown flipped left <-> right (source times). Only the
+   * main picture flips; the background and everything on top stay normal.
+   */
+  mirrored?: { start: number; end: number }[];
+  /** Drawn right under the TRIM VIDEO timeline (e.g. Split / Mirror). */
+  belowTimeline?: (info: {
+    currentTime: number;
+    duration: number;
+  }) => ReactNode;
   /** Fixed picture height (landscape: smaller, so the timelines fit). */
   videoHeight?: number;
   /** Whole-video speed for the preview (1 = normal). */
@@ -121,6 +136,9 @@ export default function VideoPreview({
   effectsPreview,
   videoOverlay,
   aboveTimeline,
+  splits,
+  mirrored,
+  belowTimeline,
   videoHeight,
   playbackSpeed = 1,
   onZoomChange,
@@ -689,9 +707,16 @@ export default function VideoPreview({
       })
     : zoomedRect;
 
+  // ⇋ Mirror: is the picture at the playhead flipped?
+  const hasMirror = Boolean(mirrored && mirrored.length > 0);
+  const isMirrored = Boolean(
+    mirrored?.some((r) => currentTime >= r.start && currentTime < r.end),
+  );
+
   const mainPicture = (textureView: boolean) => {
+    // The flip covers the freeze/transition preview too.
     const video = (
-      <>
+      <View style={[styles.video, isMirrored && styles.mirrored]}>
         <VideoView
           player={player}
           style={styles.video}
@@ -699,8 +724,11 @@ export default function VideoPreview({
           nativeControls={false}
           allowsPictureInPicture={false}
           // Over a background video both must be TextureViews (two
-          // SurfaceViews don't stack reliably).
-          surfaceType={textureView || mainBox ? "textureView" : undefined}
+          // SurfaceViews don't stack reliably). A flipped (mirrored) picture
+          // needs one too: Android ignores transforms on a SurfaceView.
+          surfaceType={
+            textureView || mainBox || hasMirror ? "textureView" : undefined
+          }
         />
         {effectsPreview && (
           <EffectsPreviewOverlay
@@ -709,7 +737,7 @@ export default function VideoPreview({
             transitions={effectsPreview.transitions}
           />
         )}
-      </>
+      </View>
     );
     if (!bg || !mainBox) return video;
     return (
@@ -942,6 +970,44 @@ export default function VideoPreview({
               ]}
             />
 
+            {/* ✂ Split parts: a line at each split, the part under the
+                playhead outlined. */}
+            {duration > 0 &&
+              splits &&
+              splits.length > 0 &&
+              (() => {
+                const edges = [0, ...splits, duration];
+                let i = edges.findIndex(
+                  (edge, n) => n > 0 && currentTime < edge,
+                );
+                if (i === -1) i = edges.length - 1;
+                const from = edges[i - 1] / duration;
+                const to = edges[i] / duration;
+                return (
+                  <View
+                    pointerEvents="none"
+                    style={[
+                      styles.selectedPart,
+                      {
+                        left: `${from * 100}%`,
+                        width: `${(to - from) * 100}%`,
+                      },
+                    ]}
+                  />
+                );
+              })()}
+            {duration > 0 &&
+              splits?.map((time) => (
+                <View
+                  key={time}
+                  pointerEvents="none"
+                  style={[
+                    styles.splitLine,
+                    { left: `${(time / duration) * 100}%` },
+                  ]}
+                />
+              ))}
+
             {/* Left trim handle: independent touch target */}
             <View
               {...leftHandlePanResponder.panHandlers}
@@ -1018,6 +1084,8 @@ export default function VideoPreview({
           </View>
         </View>
       </View>
+
+      {belowTimeline?.({ currentTime, duration })}
     </View>
   );
 }
@@ -1082,6 +1150,9 @@ const styles = StyleSheet.create({
   video: {
     width: "100%",
     height: "100%",
+  },
+  mirrored: {
+    transform: [{ scaleX: -1 }],
   },
   controls: {
     paddingHorizontal: 14,
@@ -1227,6 +1298,25 @@ const styles = StyleSheet.create({
     borderTopWidth: 2,
     borderBottomWidth: 2,
     borderColor: C.primary,
+  },
+  selectedPart: {
+    position: "absolute",
+    top: 3,
+    bottom: 3,
+    borderWidth: 2,
+    borderRadius: 4,
+    borderColor: "#FBBF24",
+  },
+  splitLine: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    width: 3,
+    marginLeft: -1.5,
+    backgroundColor: "#FFFFFF",
+    borderLeftWidth: 0.5,
+    borderRightWidth: 0.5,
+    borderColor: "#000000",
   },
   handleTouchArea: {
     position: "absolute",
