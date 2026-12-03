@@ -474,6 +474,13 @@ export interface FinalArgsInput {
    * first, so blur boxes sit where the user saw them on the flipped picture.
    */
   mirrors?: { start: number; end: number }[];
+  /**
+   * Pieces removed with the part handles / 🗑 Delete part: OUTPUT times
+   * (relative to the range, before the speed change). Cut out of the
+   * finished picture and sound together at the very end, so all timing
+   * before it stays as it is.
+   */
+  removed?: { start: number; end: number }[];
   /** User blur regions (source times); applied in this final encode. */
   blurs?: BlurRegion[];
   /**
@@ -954,9 +961,39 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     audioMap = `${audioIndexes[0]}:a:0`;
   }
 
+  // ---- Removed pieces: cut out of the finished picture and sound together.
+  const removed = (input.removed ?? [])
+    .map((r) => ({
+      start: Math.max(0, r.start),
+      end: Math.min(outDuration, r.end),
+    }))
+    .filter((r) => r.end - r.start > 0.01)
+    .sort((a, b) => a.start - b.start);
+  const removedLength = removed.reduce((sum, r) => sum + (r.end - r.start), 0);
+  const keptLength = Math.max(0.1, outDuration - removedLength);
+  if (removed.length > 0) {
+    const keep = `not(${removed
+      .map((r) => `between(t,${num(r.start)},${num(r.end)})`)
+      .join("+")})`;
+    if (!audioOnly) {
+      const videoIn = (finalVideo ?? "[0:v]").replace(/:0\]$/, "]");
+      graphParts.push(
+        `${videoIn.startsWith("[") ? videoIn : `[${videoIn}]`}select='${keep}',setpts=N/(${num(outputFps(source))}*TB)[vcut]`,
+      );
+      finalVideo = "[vcut]";
+    }
+    if (audioMap) {
+      const audioIn = audioMap.startsWith("[")
+        ? audioMap
+        : `[${audioMap.replace(/:0$/, "")}]`;
+      graphParts.push(`${audioIn}aselect='${keep}',asetpts=N/SR/TB[acut]`);
+      audioMap = "[acut]";
+    }
+  }
+
   // ---- Speed: the finished picture and sound, faster or slower together.
   const speed = Math.min(2, Math.max(0.5, input.speed ?? 1));
-  let finalLength = outDuration;
+  let finalLength = keptLength;
   if (Math.abs(speed - 1) > 0.001 && audioOnly) {
     if (audioMap) {
       const audioIn = audioMap.startsWith("[")
@@ -965,7 +1002,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
       graphParts.push(`${audioIn}atempo=${num(speed)}[aspeed]`);
       audioMap = "[aspeed]";
     }
-    finalLength = outDuration / speed;
+    finalLength = keptLength / speed;
   } else if (Math.abs(speed - 1) > 0.001) {
     const videoIn = (finalVideo ?? "[0:v]").replace(/:0\]$/, "]");
     graphParts.push(
@@ -979,7 +1016,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
       graphParts.push(`${audioIn}atempo=${num(speed)}[aspeed]`);
       audioMap = "[aspeed]";
     }
-    finalLength = outDuration / speed;
+    finalLength = keptLength / speed;
   }
 
   const audioCodec = ["-c:a", "aac", "-b:a", "160k", "-ar", String(AUDIO_RATE)];

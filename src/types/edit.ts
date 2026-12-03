@@ -47,6 +47,11 @@ export interface VideoPart {
   end: number;
   /** ⇋ Mirror: the picture is flipped left <-> right (missing = normal). */
   mirror?: boolean;
+  /** Seconds removed at the part's start / end (its blue handles). */
+  cutStart?: number;
+  cutEnd?: number;
+  /** 🗑 Deleted: the whole part is left out of the video. */
+  deleted?: boolean;
 }
 
 /**

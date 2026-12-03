@@ -238,13 +238,22 @@ export function hasBurnInSubtitles(config: EditConfig): boolean {
 
 /**
  * True when Export must render: the effects above, or what only the export
- * draws (the editor shows them live): the background and ⇋ Mirror.
+ * draws (the editor shows them live): the background, ⇋ Mirror and pieces
+ * removed from split parts.
  */
 export function exportNeedsRender(config: EditConfig): boolean {
   return (
     hasEditEffects(config) ||
     Boolean(config.background?.enabled) ||
-    Boolean(config.parts?.some((p) => p.mirror))
+    Boolean(
+      config.parts?.some(
+        (p) =>
+          p.mirror ||
+          p.deleted ||
+          (p.cutStart ?? 0) > 0 ||
+          (p.cutEnd ?? 0) > 0,
+      ),
+    )
   );
 }
 

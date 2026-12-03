@@ -7,7 +7,14 @@ import { createEmptyEditConfig } from "./editTimeline.ts";
 import { buildFinalArgs } from "../render/renderPieces.ts";
 import {
   buildMirrorFilter,
+  keptSpan,
   mirroredRanges,
+  removedRanges,
+  setPartEdge,
+  sourceToStrip,
+  stripMap,
+  stripToSource,
+  toggleDeleteAt,
   partIndexAt,
   partsOf,
   splitAt,
@@ -150,5 +157,85 @@ describe("Mirror in the export", () => {
       mirrors: [{ start: 0, end: 10 }],
     });
     assert.equal(args[args.indexOf("-filter_complex") + 1], "[0:v]hflip[vout]");
+  });
+});
+
+describe("Shorten and delete parts", () => {
+  it("moves a part's blue handles and lists what is removed", () => {
+    const c = splitAt(config(), 10)!;
+    const [first, second] = partsOf(c);
+    let e = setPartEdge(c, first.id, "end", 8);
+    e = setPartEdge(e, second.id, "start", 11.5);
+    assert.deepEqual(removedRanges(e), [{ start: 8, end: 11.5 }]);
+    assert.deepEqual(keptSpan(partsOf(e)[0]), { from: 0, to: 8 });
+  });
+
+  it("a part always keeps a little", () => {
+    const c = splitAt(config(), 10)!;
+    const first = partsOf(c)[0];
+    const e = setPartEdge(c, first.id, "end", -5);
+    assert.ok(keptSpan(partsOf(e)[0]).to >= 0.3 - 1e-9);
+  });
+
+  it("deletes and restores a part, never the last one", () => {
+    const c = splitAt(config(), 10)!;
+    const d = toggleDeleteAt(c, 12)!;
+    assert.deepEqual(removedRanges(d), [{ start: 10, end: 20 }]);
+    assert.equal(toggleDeleteAt(d, 3), null);
+    assert.deepEqual(removedRanges(toggleDeleteAt(d, 12)!), []);
+    assert.equal(toggleDeleteAt(config(), 3), null);
+  });
+
+  it("no split inside a removed piece", () => {
+    const c = splitAt(config(), 10)!;
+    const e = setPartEdge(c, partsOf(c)[0].id, "end", 8);
+    assert.equal(splitAt(e, 9), null);
+    assert.ok(splitAt(e, 5));
+  });
+
+  it("the export cuts removed pieces out of picture and sound", () => {
+    const args = buildFinalArgs({
+      listPath: "/l.txt",
+      inputPath: "/in.mp4",
+      outputPath: "/out.mp4",
+      rangeStart: 0,
+      duration: 10,
+      hasAudio: true,
+      source: {
+        width: 640,
+        height: 360,
+        frameRate: 30,
+        hasAudio: true,
+        videoBitrate: 1,
+      },
+      encoder: "mpeg4",
+      removed: [{ start: 2, end: 4 }],
+    });
+    const graph = args[args.indexOf("-filter_complex") + 1];
+    assert.match(graph, /select='not\(between\(t,2,4\)\)'/);
+    assert.match(graph, /aselect='not\(between\(t,2,4\)\)'/);
+    assert.equal(args[args.lastIndexOf("-t") + 1], "8");
+  });
+});
+
+describe("Closed-up strip", () => {
+  it("maps source times to the strip and back, skipping removed video", () => {
+    let c = splitAt(splitAt(config(), 5)!, 10)!;
+    c = toggleDeleteAt(c, 7)!; // 5-10 deleted
+    c = setPartEdge(c, partsOf(c)[2].id, "end", 18); // 18-20 cut
+    const map = stripMap(partsOf(c), 20);
+    assert.equal(map.total, 13);
+    assert.equal(sourceToStrip(map, 3), 3);
+    assert.equal(sourceToStrip(map, 7), 5); // inside the deleted part
+    assert.equal(sourceToStrip(map, 12), 7);
+    assert.equal(stripToSource(map, 5), 10); // the join -> next piece
+    assert.equal(stripToSource(map, 7), 12);
+    assert.equal(stripToSource(map, 99), 18);
+  });
+
+  it("no parts: the whole video", () => {
+    const map = stripMap([], 20);
+    assert.equal(map.total, 20);
+    assert.equal(stripToSource(map, 4), 4);
   });
 });

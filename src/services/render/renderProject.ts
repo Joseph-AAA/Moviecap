@@ -1,4 +1,4 @@
-import { mirroredRanges } from "@/services/timeline/parts";
+import { mirroredRanges, removedRanges } from "@/services/timeline/parts";
 import { Directory, File, Paths } from "expo-file-system";
 
 import MoviecapFfmpeg, {
@@ -137,8 +137,11 @@ interface RenderJob {
    * export: the editor shows the background live.
    */
   withBackground?: boolean;
-  /** ⇋ Mirror the flipped parts. Only the real export (the editor flips live). */
-  withMirror?: boolean;
+  /**
+   * Split parts: ⇋ mirror the flipped ones and leave out removed pieces.
+   * Only real exports (the editor shows both live).
+   */
+  withParts?: boolean;
   beforeStart?: () => Promise<void>;
   /** Called after the file is written; failures delete the output. */
   afterSuccess?: (outputDuration: number) => Promise<void>;
@@ -297,8 +300,22 @@ function startRender(job: RenderJob): RenderHandle {
         range.start,
         range.start + timeline.outputDuration,
       );
-      const finalDuration =
-        toOutput(range.start + timeline.outputDuration) - outputStart;
+      // Pieces left out (part handles, 🗑 Delete part), as OUTPUT times.
+      const removed = job.withParts
+        ? removedRanges(config)
+            .filter((r) => r.end > range.start && r.start < range.end)
+            .map((r) => ({
+              start: toOutput(Math.max(r.start, range.start)) - outputStart,
+              end: toOutput(Math.min(r.end, range.end)) - outputStart,
+            }))
+        : [];
+      const removedLength = removed.reduce((n, r) => n + r.end - r.start, 0);
+      const finalDuration = Math.max(
+        0.1,
+        toOutput(range.start + timeline.outputDuration) -
+          outputStart -
+          removedLength,
+      );
       // Progress of the final step counts to the REAL output length (slowed
       // parts and commentary freezes make it longer; speed shorter), so the
       // bar doesn't sit at 100% while the rest is still being made.
@@ -353,7 +370,8 @@ function startRender(job: RenderJob): RenderHandle {
           hasAudio: source.hasAudio,
           source,
           encoder: finalEncoder,
-          mirrors: job.withMirror ? mirroredRanges(config) : [],
+          mirrors: job.withParts ? mirroredRanges(config) : [],
+          removed,
           blurs: config.custom.blurs,
           dub: dubVoice
             ? {
@@ -517,7 +535,7 @@ export function renderProjectEdit(
       onProgress(fraction);
     },
     withBackground: true,
-    withMirror: true,
+    withParts: true,
     beforeStart: () => cleanUpRenderLeftovers(projectId),
     afterSuccess: (duration) =>
       addProjectExport(
@@ -556,6 +574,7 @@ export function renderProjectAudio(
   const output = new File(folder, `audio-${Date.now()}.m4a`);
   const handle = startRender({
     audioOnly: true,
+    withParts: true,
     config,
     range,
     output,

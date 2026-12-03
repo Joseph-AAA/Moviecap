@@ -29,6 +29,7 @@ import {
   type SubtitleImageInput,
 } from "@/services/render/renderProject";
 import { exportNeedsRender } from "@/services/timeline/editTimeline";
+import { removedRanges } from "@/services/timeline/parts";
 import { subtitlesAsText } from "@/services/dub/lines";
 import type { EditConfig } from "@/types/edit";
 import { formatClipDuration } from "@/utils/exportFormat";
@@ -99,7 +100,19 @@ export default function ExportCard({
   const isWhole =
     range.start <= WHOLE_VIDEO_TOLERANCE &&
     range.end >= videoDuration - WHOLE_VIDEO_TOLERANCE;
-  const length = range.end - range.start;
+  // Without the pieces removed with ✂ parts (handles / 🗑 Delete).
+  const length =
+    range.end -
+    range.start -
+    (config ? removedRanges(config) : []).reduce(
+      (sum, r) =>
+        sum +
+        Math.max(
+          0,
+          Math.min(r.end, range.end) - Math.max(r.start, range.start),
+        ),
+      0,
+    );
   const isBusy = progress !== null || isTrimming;
   // Audio only needs the edit (voice, music...) and the app's FFmpeg.
   const canAudio = config !== null && canRender;

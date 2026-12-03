@@ -27,7 +27,17 @@ import EffectsPreviewOverlay, {
   type PreviewTransition,
 } from "@/components/editor/EffectsPreviewOverlay";
 import { MovieCapColors as C } from "@/constants/theme";
-import type { BackgroundSettings, FreezeEffect } from "@/types/edit";
+import {
+  keptSpan,
+  MIN_PART_LENGTH,
+  partIndexAt,
+  removedFromParts,
+  sourceToStrip,
+  stripMap,
+  stripToSource,
+  type StripMap,
+} from "@/services/timeline/parts";
+import type { BackgroundSettings, FreezeEffect, VideoPart } from "@/types/edit";
 import { playableUri } from "@/utils/playableUri";
 
 interface VideoPreviewProps {
@@ -66,10 +76,12 @@ interface VideoPreviewProps {
    */
   background?: BackgroundSettings | null;
   /**
-   * ✂ Split times (source seconds), drawn as lines on the TRIM VIDEO strip;
-   * the part under the playhead is outlined.
+   * ✂ Split parts: a line at each split, the part under the playhead
+   * outlined with its blue handles; removed pieces are dark and skipped.
    */
-  splits?: number[];
+  parts?: VideoPart[];
+  /** A part's blue handle was moved to source time `time` (on release). */
+  onPartEdge?: (partId: string, side: "start" | "end", time: number) => void;
   /**
    * ⇋ Mirror: parts shown flipped left <-> right (source times). Only the
    * main picture flips; the background and everything on top stay normal.
@@ -125,6 +137,7 @@ const MIN_TRIM_DURATION = 0.5;
 const END_TOLERANCE = 0.15;
 const HANDLE_TOUCH_WIDTH = 44;
 const PLAYHEAD_TOUCH_WIDTH = 40;
+const PART_HANDLE_TOUCH_WIDTH = 30;
 
 export default function VideoPreview({
   uri,
@@ -136,7 +149,8 @@ export default function VideoPreview({
   effectsPreview,
   videoOverlay,
   aboveTimeline,
-  splits,
+  parts,
+  onPartEdge,
   mirrored,
   belowTimeline,
   videoHeight,
@@ -237,6 +251,66 @@ export default function VideoPreview({
   const rightDragStartTimeRef = useRef(0);
   const playheadDragStartTimeRef = useRef(0);
 
+  // ✂ Parts: while a blue handle is dragged it follows the finger here
+  // (saved on release); removed pieces are skipped while playing.
+  const [edgeDrag, setEdgeDrag] = useState<{
+    id: string;
+    side: "start" | "end";
+    time: number;
+  } | null>(null);
+  const shownParts = useMemo(() => {
+    const list = parts ?? [];
+    if (!edgeDrag) return list;
+    return list.map((p) =>
+      p.id !== edgeDrag.id
+        ? p
+        : edgeDrag.side === "start"
+          ? { ...p, cutStart: edgeDrag.time - p.start }
+          : { ...p, cutEnd: p.end - edgeDrag.time },
+    );
+  }, [parts, edgeDrag]);
+  const removed = useMemo(() => removedFromParts(shownParts), [shownParts]);
+  // The strip shows only kept video (CapCut style): removed pieces take no
+  // space. Places on it are "strip seconds"; StripMap converts.
+  const strip = useMemo(
+    () => stripMap(shownParts, duration),
+    [shownParts, duration],
+  );
+  const partsRef = useRef<VideoPart[]>([]);
+  const removedRef = useRef<{ start: number; end: number }[]>([]);
+  const stripRef = useRef<StripMap>({ spans: [], total: 0 });
+  const onPartEdgeRef = useRef(onPartEdge);
+  useEffect(() => {
+    partsRef.current = parts ?? [];
+    removedRef.current = removed;
+    stripRef.current = strip;
+    onPartEdgeRef.current = onPartEdge;
+  });
+  const edgeDragRef = useRef<{
+    part: VideoPart;
+    side: "start" | "end";
+    startTime: number;
+    time: number;
+    secondsPerWidth: number;
+  } | null>(null);
+  // Trim / playhead drags: the strip as it was when the finger went down.
+  const dragStripRef = useRef<{ map: StripMap; place: number } | null>(null);
+  const beginStripDrag = (time: number) => {
+    const map = stripRef.current;
+    dragStripRef.current = { map, place: sourceToStrip(map, time) };
+  };
+  const stripDragTime = (dx: number) => {
+    const drag = dragStripRef.current;
+    if (!drag) return 0;
+    const place =
+      drag.place +
+      (dx / Math.max(timelineWidthRef.current, 1)) * drag.map.total;
+    return stripToSource(
+      drag.map,
+      Math.max(0, Math.min(place, drag.map.total)),
+    );
+  };
+
   // Export now lives on the Edit screen (one Export button for trim and
   // effects); this component only reports the selection.
   useEffect(() => {
@@ -288,6 +362,19 @@ export default function VideoPreview({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seekRequest?.key]);
 
+  // The playhead in a piece that was just removed (deleted part, shorter
+  // part): move it to the next kept video (or the end of the last).
+  useEffect(() => {
+    if (isDragging) return;
+    const time = currentTimeRef.current;
+    const gap = removed.find((r) => time >= r.start && time < r.end);
+    if (!gap) return;
+    const next = stripRef.current.spans.find((sp) => sp.from >= gap.end);
+    setPlayheadTime(next ? next.from : Math.max(0, gap.start - 0.05));
+    // Only when what is removed changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [removed]);
+
   useEffect(() => {
     player.timeUpdateEventInterval = 0.1;
 
@@ -311,6 +398,23 @@ export default function VideoPreview({
       player.pause();
       player.currentTime = trimEndRef.current;
       return;
+    }
+
+    // ✂ A removed piece: jump over it (at the end of the selection: stop).
+    if (player.playing) {
+      const gap = removedRef.current.find(
+        (r) => time >= r.start - 0.02 && time < r.end - 0.05,
+      );
+      if (gap) {
+        const to = Math.min(gap.end, trimEndRef.current || gap.end);
+        currentTimeRef.current = to;
+        setCurrentTime(to);
+        if (trimEndRef.current > 0 && to >= trimEndRef.current - 0.05) {
+          player.pause();
+        }
+        player.currentTime = to;
+        return;
+      }
     }
 
     // The same time again (e.g. reported while the play speed changes):
@@ -369,6 +473,10 @@ export default function VideoPreview({
     },
   );
 
+  const stripKey = strip.spans
+    .map((s) => `${s.from.toFixed(2)}-${s.to.toFixed(2)}`)
+    .join(",");
+
   // Generate timeline thumbnail frames.
   useEffect(() => {
     if (!duration || !Number.isFinite(duration)) return;
@@ -378,13 +486,15 @@ export default function VideoPreview({
     const generateTimelineFrames = async () => {
       try {
         setIsGeneratingFrames(true);
-        setTimelineFrames([]);
 
-        const frameCount = Math.min(10, Math.max(2, Math.ceil(duration / 3)));
-        const times = Array.from(
-          { length: frameCount },
-          (_, index) => (duration * index) / frameCount,
-        );
+        // Pictures of the KEPT video only (removed pieces take no space).
+        const map = stripRef.current.total > 0 ? stripRef.current : null;
+        const total = map ? map.total : duration;
+        const frameCount = Math.min(10, Math.max(2, Math.ceil(total / 3)));
+        const times = Array.from({ length: frameCount }, (_, index) => {
+          const place = (total * index) / frameCount;
+          return map ? stripToSource(map, place) : place;
+        });
 
         const frames = await player.generateThumbnailsAsync(times, {
           maxWidth: 120,
@@ -407,7 +517,7 @@ export default function VideoPreview({
     return () => {
       isActive = false;
     };
-  }, [duration, player, sourceVersion]);
+  }, [duration, player, sourceVersion, stripKey]);
 
   const formatTime = (seconds: number) => {
     if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
@@ -420,18 +530,26 @@ export default function VideoPreview({
     ).padStart(2, "0")}`;
   };
 
-  const progress = duration > 0 ? Math.min(currentTime / duration, 1) : 0;
-  const trimStartProgress = duration > 0 ? trimStart / duration : 0;
-  const trimEndProgress = duration > 0 ? trimEnd / duration : 1;
+  // Places on the closed-up strip, 0..1.
+  const stripTotal = strip.total > 0 ? strip.total : duration;
+  const onStrip = (time: number) =>
+    stripTotal > 0
+      ? Math.min(1, Math.max(0, sourceToStrip(strip, time) / stripTotal))
+      : 0;
+  const progress = onStrip(currentTime);
+  const trimStartProgress = duration > 0 ? onStrip(trimStart) : 0;
+  const trimEndProgress = duration > 0 ? onStrip(trimEnd) : 1;
+  const keptInTrim =
+    sourceToStrip(strip, trimEnd) - sourceToStrip(strip, trimStart);
 
   const timeFromTimelineX = (x: number) => {
     const width = timelineWidthRef.current;
-    const videoDuration = durationRef.current;
+    const map = stripRef.current;
 
-    if (!width || !videoDuration) return 0;
+    if (!width || !map.total) return 0;
 
     const position = Math.max(0, Math.min(x / width, 1));
-    return position * videoDuration;
+    return stripToSource(map, position * map.total);
   };
 
   const seekTimeline = (locationX: number) => {
@@ -488,18 +606,13 @@ export default function VideoPreview({
         onPanResponderGrant: () => {
           pauseForDrag();
           leftDragStartTimeRef.current = trimStartRef.current;
+          beginStripDrag(trimStartRef.current);
         },
         onPanResponderMove: (_, gestureState) => {
-          const deltaTime =
-            (gestureState.dx / Math.max(timelineWidthRef.current, 1)) *
-            durationRef.current;
-          updateTrimStart(leftDragStartTimeRef.current + deltaTime);
+          updateTrimStart(stripDragTime(gestureState.dx));
         },
         onPanResponderRelease: (_, gestureState) => {
-          const deltaTime =
-            (gestureState.dx / Math.max(timelineWidthRef.current, 1)) *
-            durationRef.current;
-          updateTrimStart(leftDragStartTimeRef.current + deltaTime);
+          updateTrimStart(stripDragTime(gestureState.dx));
           finishDrag();
         },
         onPanResponderTerminate: finishDrag,
@@ -519,18 +632,13 @@ export default function VideoPreview({
         onPanResponderGrant: () => {
           pauseForDrag();
           rightDragStartTimeRef.current = trimEndRef.current;
+          beginStripDrag(trimEndRef.current);
         },
         onPanResponderMove: (_, gestureState) => {
-          const deltaTime =
-            (gestureState.dx / Math.max(timelineWidthRef.current, 1)) *
-            durationRef.current;
-          updateTrimEnd(rightDragStartTimeRef.current + deltaTime);
+          updateTrimEnd(stripDragTime(gestureState.dx));
         },
         onPanResponderRelease: (_, gestureState) => {
-          const deltaTime =
-            (gestureState.dx / Math.max(timelineWidthRef.current, 1)) *
-            durationRef.current;
-          updateTrimEnd(rightDragStartTimeRef.current + deltaTime);
+          updateTrimEnd(stripDragTime(gestureState.dx));
           finishDrag();
         },
         onPanResponderTerminate: finishDrag,
@@ -550,18 +658,13 @@ export default function VideoPreview({
         onPanResponderGrant: () => {
           pauseForDrag();
           playheadDragStartTimeRef.current = currentTimeRef.current;
+          beginStripDrag(currentTimeRef.current);
         },
         onPanResponderMove: (_, gestureState) => {
-          const deltaTime =
-            (gestureState.dx / Math.max(timelineWidthRef.current, 1)) *
-            durationRef.current;
-          setPlayheadTime(playheadDragStartTimeRef.current + deltaTime);
+          setPlayheadTime(stripDragTime(gestureState.dx));
         },
         onPanResponderRelease: (_, gestureState) => {
-          const deltaTime =
-            (gestureState.dx / Math.max(timelineWidthRef.current, 1)) *
-            durationRef.current;
-          setPlayheadTime(playheadDragStartTimeRef.current + deltaTime);
+          setPlayheadTime(stripDragTime(gestureState.dx));
           finishDrag();
         },
         onPanResponderTerminate: finishDrag,
@@ -569,6 +672,73 @@ export default function VideoPreview({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
+
+  // The selected part's blue handles: drag to shorten it from either side.
+  const makeEdgeResponder = (side: "start" | "end") =>
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: () => {
+        const list = partsRef.current;
+        const part = list[partIndexAt(list, currentTimeRef.current)];
+        if (!part) return;
+        const span = keptSpan(part);
+        const startTime = side === "start" ? span.from : span.to;
+        edgeDragRef.current = {
+          part,
+          side,
+          startTime,
+          time: startTime,
+          secondsPerWidth: stripRef.current.total || durationRef.current,
+        };
+        pauseForDrag();
+      },
+      onPanResponderMove: (_, gestureState) => {
+        const drag = edgeDragRef.current;
+        if (!drag) return;
+        const span = keptSpan(drag.part);
+        const wanted =
+          drag.startTime +
+          (gestureState.dx / Math.max(timelineWidthRef.current, 1)) *
+            drag.secondsPerWidth;
+        const time =
+          side === "start"
+            ? Math.min(
+                Math.max(wanted, drag.part.start),
+                span.to - MIN_PART_LENGTH,
+              )
+            : Math.max(
+                Math.min(wanted, drag.part.end),
+                span.from + MIN_PART_LENGTH,
+              );
+        drag.time = time;
+        setEdgeDrag({ id: drag.part.id, side, time });
+        // Show the picture at the handle (just inside the part).
+        setPlayheadTime(
+          side === "end" ? Math.min(time, drag.part.end - 0.05) : time,
+        );
+      },
+      onPanResponderRelease: () => {
+        const drag = edgeDragRef.current;
+        edgeDragRef.current = null;
+        if (drag && Math.abs(drag.time - drag.startTime) > 0.01) {
+          onPartEdgeRef.current?.(drag.part.id, side, drag.time);
+        }
+        setEdgeDrag(null);
+        finishDrag();
+      },
+      onPanResponderTerminate: () => {
+        edgeDragRef.current = null;
+        setEdgeDrag(null);
+        finishDrag();
+      },
+    });
+  // Created once; the handlers read the latest values from refs.
+  // eslint-disable-next-line react-hooks/refs
+  const [partStartResponder] = useState(() => makeEdgeResponder("start"));
+  // eslint-disable-next-line react-hooks/refs
+  const [partEndResponder] = useState(() => makeEdgeResponder("end"));
 
   const handlePlayPause = () => {
     if (playback.holding) {
@@ -888,8 +1058,10 @@ export default function VideoPreview({
         </Pressable>
 
         <View style={styles.timeRow}>
-          <Text style={styles.timeText}>{formatTime(currentTime)}</Text>
-          <Text style={styles.durationText}>{formatTime(duration)}</Text>
+          <Text style={styles.timeText}>
+            {formatTime(sourceToStrip(strip, currentTime))}
+          </Text>
+          <Text style={styles.durationText}>{formatTime(stripTotal)}</Text>
         </View>
       </View>
 
@@ -923,7 +1095,7 @@ export default function VideoPreview({
               style={styles.framesPressable}
               onPress={(event) => seekTimeline(event.nativeEvent.locationX)}
             >
-              <View style={styles.framesRow}>
+              <View style={styles.framesRow} pointerEvents="none">
                 {timelineFrames.map((frame, index) => (
                   <Image
                     key={`${frame.requestedTime}-${index}`}
@@ -970,19 +1142,16 @@ export default function VideoPreview({
               ]}
             />
 
-            {/* ✂ Split parts: a line at each split, the part under the
-                playhead outlined. */}
+            {/* ✂ Split parts (the strip shows only kept video): a line at
+                each join, the part under the playhead outlined. */}
             {duration > 0 &&
-              splits &&
-              splits.length > 0 &&
+              shownParts.length > 1 &&
               (() => {
-                const edges = [0, ...splits, duration];
-                let i = edges.findIndex(
-                  (edge, n) => n > 0 && currentTime < edge,
-                );
-                if (i === -1) i = edges.length - 1;
-                const from = edges[i - 1] / duration;
-                const to = edges[i] / duration;
+                const part = shownParts[partIndexAt(shownParts, currentTime)];
+                if (!part || part.deleted) return null;
+                const span = keptSpan(part);
+                const from = onStrip(span.from);
+                const to = onStrip(span.to);
                 return (
                   <View
                     pointerEvents="none"
@@ -997,16 +1166,19 @@ export default function VideoPreview({
                 );
               })()}
             {duration > 0 &&
-              splits?.map((time) => (
-                <View
-                  key={time}
-                  pointerEvents="none"
-                  style={[
-                    styles.splitLine,
-                    { left: `${(time / duration) * 100}%` },
-                  ]}
-                />
-              ))}
+              shownParts
+                .filter((p) => !p.deleted)
+                .slice(1)
+                .map((p) => (
+                  <View
+                    key={p.id}
+                    pointerEvents="none"
+                    style={[
+                      styles.splitLine,
+                      { left: `${onStrip(keptSpan(p).from) * 100}%` },
+                    ]}
+                  />
+                ))}
 
             {/* Left trim handle: independent touch target */}
             <View
@@ -1056,6 +1228,35 @@ export default function VideoPreview({
                 <View style={styles.playheadLine} />
               </View>
             </View>
+
+            {/* The selected part's blue handles, on both sides. */}
+            {duration > 0 &&
+              shownParts.length > 1 &&
+              (() => {
+                const part = shownParts[partIndexAt(shownParts, currentTime)];
+                if (!part || part.deleted) return null;
+                const span = keptSpan(part);
+                return (["start", "end"] as const).map((side) => (
+                  <View
+                    key={side}
+                    {...(side === "start"
+                      ? partStartResponder
+                      : partEndResponder
+                    ).panHandlers}
+                    style={[
+                      styles.partHandleTouch,
+                      {
+                        left: `${onStrip(side === "start" ? span.from : span.to) * 100}%`,
+                        marginLeft: -PART_HANDLE_TOUCH_WIDTH / 2,
+                      },
+                    ]}
+                  >
+                    <View style={styles.partHandle}>
+                      <View style={styles.handleGrip} />
+                    </View>
+                  </View>
+                ));
+              })()}
           </View>
         ) : (
           !isGeneratingFrames && (
@@ -1068,19 +1269,23 @@ export default function VideoPreview({
         <View style={styles.timelineFooter}>
           <View>
             <Text style={styles.trimLabel}>START</Text>
-            <Text style={styles.timelineTime}>{formatTime(trimStart)}</Text>
+            <Text style={styles.timelineTime}>
+              {formatTime(sourceToStrip(strip, trimStart))}
+            </Text>
           </View>
 
           <View style={styles.trimDuration}>
             <Text style={styles.trimLabel}>SELECTED DURATION</Text>
             <Text style={styles.timelineTime}>
-              {formatTime(Math.max(0, trimEnd - trimStart))}
+              {formatTime(Math.max(0, keptInTrim))}
             </Text>
           </View>
 
           <View>
             <Text style={styles.trimLabel}>END</Text>
-            <Text style={styles.timelineDuration}>{formatTime(trimEnd)}</Text>
+            <Text style={styles.timelineDuration}>
+              {formatTime(sourceToStrip(strip, trimEnd))}
+            </Text>
           </View>
         </View>
       </View>
@@ -1306,6 +1511,22 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderRadius: 4,
     borderColor: "#FBBF24",
+  },
+  partHandleTouch: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    width: PART_HANDLE_TOUCH_WIDTH,
+    zIndex: 5,
+    alignItems: "center",
+  },
+  partHandle: {
+    width: 10,
+    height: "100%",
+    borderRadius: 3,
+    backgroundColor: "#38BDF8",
+    alignItems: "center",
+    justifyContent: "center",
   },
   splitLine: {
     position: "absolute",

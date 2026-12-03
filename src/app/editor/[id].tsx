@@ -71,8 +71,9 @@ import {
 import {
   mirroredRanges,
   partsOf,
+  setPartEdge,
   splitAt,
-  splitTimes,
+  toggleDeleteAt,
   toggleMirrorAt,
 } from "@/services/timeline/parts";
 import EditedPreviewBar, {
@@ -690,9 +691,32 @@ export default function EditorScreen() {
     const time = playheadRef.current;
     editNow((base) => toggleMirrorAt(base, time));
   };
+  // 🗑 Delete the part under the playhead (↶ Undo brings it back).
+  const handleDeletePart = () => {
+    const config = latestEditRef.current;
+    if (!config) return;
+    const index = partsOf(config).findIndex(
+      (p) => playheadRef.current >= p.start && playheadRef.current < p.end,
+    );
+    if (index >= 0 && partsOf(config)[index].deleted) return;
+    const next = toggleDeleteAt(config, playheadRef.current);
+    if (!next) {
+      Alert.alert(
+        "Can't delete",
+        "This is the only part left. A video needs at least one part.",
+      );
+      return;
+    }
+    editNow(() => next);
+  };
+  // A part's blue handle moved: shorten (or lengthen) it.
+  const handlePartEdge = (
+    partId: string,
+    side: "start" | "end",
+    time: number,
+  ) => editNow((base) => setPartEdge(base, partId, side, time));
   const parts = useMemo(() => partsOf(editConfig), [editConfig]);
   const mirrored = useMemo(() => mirroredRanges(editConfig), [editConfig]);
-  const splits = useMemo(() => splitTimes(parts), [parts]);
 
   const handleBackgroundDefault = () => {
     const bg = latestEditRef.current?.background;
@@ -1715,7 +1739,8 @@ export default function EditorScreen() {
                     )}
                   </>
                 )}
-                splits={splits}
+                parts={parts.length > 1 ? parts : undefined}
+                onPartEdge={handlePartEdge}
                 mirrored={mirrored}
                 belowTimeline={({ currentTime }) => (
                   <PartsBar
@@ -1724,6 +1749,7 @@ export default function EditorScreen() {
                     disabled={!videoDuration}
                     onSplit={handleSplitPart}
                     onMirror={handleMirrorPart}
+                    onDelete={handleDeletePart}
                   />
                 )}
                 aboveTimeline={({ currentTime, duration }) => (

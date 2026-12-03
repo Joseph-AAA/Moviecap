@@ -1,7 +1,12 @@
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
-import { partIndexAt } from "@/services/timeline/parts";
+import {
+  keptSpan,
+  partIndexAt,
+  sourceToStrip,
+  stripMap,
+} from "@/services/timeline/parts";
 import type { VideoPart } from "@/types/edit";
 
 interface PartsBarProps {
@@ -13,6 +18,8 @@ interface PartsBarProps {
   onSplit: () => void;
   /** ⇋ Mirror on/off for the part under the playhead (no split: all). */
   onMirror: () => void;
+  /** 🗑 Delete the part under the playhead (↶ Undo brings it back). */
+  onDelete: () => void;
 }
 
 function clock(seconds: number): string {
@@ -30,13 +37,23 @@ export default function PartsBar({
   disabled,
   onSplit,
   onMirror,
+  onDelete,
 }: PartsBarProps) {
   const index = partIndexAt(parts, currentTime);
   const part = index >= 0 ? parts[index] : null;
   const mirrorOn = Boolean(part?.mirror);
+  const deleted = Boolean(part?.deleted);
+  const shortened = Boolean(
+    part && !deleted && ((part.cutStart ?? 0) > 0 || (part.cutEnd ?? 0) > 0),
+  );
+  // Times on the closed-up video (removed pieces don't count).
+  const kept = parts.filter((p) => !p.deleted);
+  const map = stripMap(parts, parts[parts.length - 1]?.end ?? 0);
   const where =
-    parts.length > 1 && part
-      ? `Part ${index + 1} of ${parts.length} · ${clock(part.start)}–${clock(part.end)}`
+    kept.length > 1 && part && !part.deleted
+      ? `Part ${kept.indexOf(part) + 1} of ${kept.length} · ${clock(
+          sourceToStrip(map, keptSpan(part).from),
+        )}–${clock(sourceToStrip(map, keptSpan(part).to))}`
       : null;
 
   return (
@@ -67,6 +84,21 @@ export default function PartsBar({
         <Text style={styles.label}>Mirror</Text>
       </Pressable>
 
+      {parts.filter((p) => !p.deleted).length > 1 && (
+        <Pressable
+          onPress={onDelete}
+          disabled={disabled || !part || deleted}
+          style={[
+            styles.button,
+            (disabled || !part || deleted) && { opacity: 0.45 },
+          ]}
+          accessibilityLabel="Delete this part"
+        >
+          <Text style={styles.icon}>🗑</Text>
+          <Text style={styles.label}>Delete</Text>
+        </Pressable>
+      )}
+
       <View style={{ flex: 1 }}>
         {where && (
           <Text style={styles.info} numberOfLines={1}>
@@ -74,15 +106,26 @@ export default function PartsBar({
           </Text>
         )}
         <Text
-          style={[styles.info, mirrorOn && styles.infoOn]}
+          style={[
+            styles.info,
+            mirrorOn && styles.infoOn,
+            deleted && styles.infoDeleted,
+          ]}
           numberOfLines={2}
         >
-          {mirrorOn
-            ? `⇋ Mirror ✓ active${where ? " on this part" : ""}`
-            : where
-              ? "Normal (not mirrored)"
-              : "Move the white line, then ✂ Split to cut the video into parts."}
+          {deleted
+            ? "🗑 Deleted: left out of the video"
+            : mirrorOn
+              ? `⇋ Mirror ✓ active${where ? " on this part" : ""}`
+              : where
+                ? "Normal (not mirrored)"
+                : "Move the white line, then ✂ Split to cut the video into parts."}
         </Text>
+        {shortened && (
+          <Text style={styles.info} numberOfLines={1}>
+            ✂ Shortened with the blue handles
+          </Text>
+        )}
       </View>
     </View>
   );
@@ -117,4 +160,5 @@ const styles = StyleSheet.create({
   },
   info: { color: C.secondaryText, fontSize: 12 },
   infoOn: { color: "#38BDF8", fontWeight: "600" },
+  infoDeleted: { color: "#F87171", fontWeight: "600" },
 });
