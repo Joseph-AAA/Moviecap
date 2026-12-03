@@ -1938,7 +1938,13 @@ export default function EditorScreen() {
                 onStart={(recap) => handleStartDub({ recap })}
                 onCancel={handleCancelDub}
                 onSaveKey={handleSaveKey}
-                onSeek={(time) => setSeekRequest({ time, key: Date.now() })}
+                onSeek={(time) => {
+                  // Highlight the tapped line right away (the video and
+                  // voice need a moment to start there).
+                  playheadRef.current = time;
+                  setDubLineStart(time);
+                  setSeekRequest({ time, key: Date.now() });
+                }}
                 onEditLine={setEditingLineId}
                 editedIds={editedIds}
                 undoLineId={undoLineId}

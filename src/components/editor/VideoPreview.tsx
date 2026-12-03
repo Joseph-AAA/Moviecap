@@ -346,6 +346,7 @@ export default function VideoPreview({
 
   const pauseForDrag = () => {
     wasPlayingRef.current = player.playing;
+    playback.cancelStart();
     player.pause();
     setIsDragging(true);
   };
@@ -365,7 +366,7 @@ export default function VideoPreview({
   useEffect(() => {
     if (!seekRequest) return;
     setPlayheadTime(seekRequest.time);
-    player.play();
+    playback.playTogether();
     // Only a new request key should trigger a seek.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seekRequest?.key]);
@@ -755,6 +756,7 @@ export default function VideoPreview({
     }
     // The real player decides (the screen state can be a moment behind).
     if (isPlaying || player.playing) {
+      playback.cancelStart();
       player.pause();
       setPlayerPlaying(false);
       return;
@@ -771,7 +773,7 @@ export default function VideoPreview({
       setPlayheadTime(trimStartRef.current);
     }
 
-    player.play();
+    playback.playTogether();
   };
 
   const leftHandleLeft = `${trimStartProgress * 100}%`;

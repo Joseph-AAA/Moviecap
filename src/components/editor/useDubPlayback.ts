@@ -1,5 +1,4 @@
 /* eslint-disable react-hooks/immutability -- expo-video players are controlled by setting their properties. */
-import { useEventListener } from "expo";
 import { useVideoPlayer, type VideoPlayer } from "expo-video";
 import { useEffect, useRef, useState } from "react";
 
@@ -11,6 +10,13 @@ import {
 
 /** How far the voice may drift from the video before it is snapped back. */
 const MAX_DRIFT = 0.25;
+/**
+ * While playing, a small gap is normal (the voice takes ~0.25 s longer to
+ * start sounding); jumping for it skips words. Only fix bigger gaps.
+ */
+const MAX_PLAY_DRIFT = 0.6;
+/** After jumping the voice, wait this long before checking it again. */
+const JUMP_SETTLE_MS = 1500;
 
 /**
  * Plays the Burmese voice track alongside the video (same timeline):
@@ -100,11 +106,22 @@ export function useDubPlayback(
     voice.volume = Math.max(0, Math.min(1, voiceVolume));
   }, [voice, voiceVolume]);
 
+  // When the voice was last jumped (it needs a moment to start again).
+  const lastJumpRef = useRef(0);
+  // playTogether is starting the voice first: leave it alone meanwhile.
+  const startingRef = useRef(false);
+
   // Play / pause together.
   useEffect(() => {
     if (!trackUri) return;
     if (isPlaying) {
-      voice.currentTime = voiceTimeFor(player.currentTime);
+      // Jump only when out of step: a jump makes the voice load again and
+      // start late (playTogether already put it in the right place).
+      const at = voiceTimeFor(player.currentTime);
+      if (Math.abs(voice.currentTime - at) > MAX_PLAY_DRIFT) {
+        voice.currentTime = at;
+        lastJumpRef.current = Date.now();
+      }
       voice.play();
     } else {
       voice.pause();
@@ -116,11 +133,19 @@ export function useDubPlayback(
   // Stay in step (seeks, scrubbing, small drift while playing). Not
   // during a hold: the voice goes on while the picture stands still.
   useEffect(() => {
-    if (!trackUri || hold) return;
-    const expected = voiceTimeFor(currentTime);
-    if (Math.abs(voice.currentTime - expected) > MAX_DRIFT) {
-      voice.currentTime = expected;
-    }
+    if (!trackUri || hold || voice.status === "loading") return;
+    // The video's real time (the screen's time can be a moment old, e.g.
+    // just after tapping a subtitle line).
+    const expected = voiceTimeFor(player.currentTime);
+    if (startingRef.current) return;
+    const allowed = voice.playing || isPlaying ? MAX_PLAY_DRIFT : MAX_DRIFT;
+    if (Math.abs(voice.currentTime - expected) <= allowed) return;
+    // After a start or jump the voice needs a moment to sound again, so
+    // don't judge it (and jump again) straight away — that skipped words.
+    const now = Date.now();
+    if (now - lastJumpRef.current < JUMP_SETTLE_MS) return;
+    lastJumpRef.current = now;
+    voice.currentTime = expected;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice, trackUri, currentTime, partsKey, hold]);
 
@@ -157,8 +182,8 @@ export function useDubPlayback(
 
   // Safety net: when the voice file changes (AI voice being applied) the
   // player loads it in the background, and a play/pause sent meanwhile can
-  // be lost: the voice then keeps talking after ⏸. Re-check when the new
-  // file is ready and twice a second that the voice does what the video does.
+  // be lost: the voice then keeps talking after ⏸. Re-check twice a second
+  // that the voice does what the video does.
   const shouldPlayRef = useRef(false);
   const voiceTimeRef = useRef(voiceTimeFor);
   useEffect(() => {
@@ -166,29 +191,87 @@ export function useDubPlayback(
     voiceTimeRef.current = voiceTimeFor;
   });
   const syncVoice = () => {
+    if (startingRef.current) return;
+    // Still loading (after a jump): wait, or every check jumps again and
+    // the voice never gets to play.
+    if (voice.status === "loading") return;
     if (shouldPlayRef.current) {
       if (voice.playing) return;
       const at = voiceTimeRef.current(player.currentTime);
       // Not past its end (a voice that finished stays finished).
       if (voice.duration > 0 && at >= voice.duration - 0.2) return;
-      voice.currentTime = at;
+      // Jump only when really out of step (a jump makes it load again).
+      if (Math.abs(voice.currentTime - at) > MAX_DRIFT) voice.currentTime = at;
       voice.play();
     } else if (voice.playing) {
       voice.pause();
     }
   };
-  useEventListener(voice, "statusChange", ({ status }) => {
-    if (status === "readyToPlay") syncVoice();
-  });
   useEffect(() => {
     const timer = setInterval(syncVoice, 500);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice, player]);
 
+  // ▶ / tapping a subtitle line: put the voice at the same place, wait
+  // until video AND voice are ready there, then start them together — so
+  // the line is read from its first word (no late start, no skipped words).
+  const startTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const cancelStart = () => {
+    if (startTimerRef.current) clearInterval(startTimerRef.current);
+    startTimerRef.current = null;
+    if (startingRef.current) {
+      startingRef.current = false;
+      voice.pause();
+    }
+  };
+  const playTogether = () => {
+    cancelStart();
+    if (!trackUri) {
+      player.play();
+      return;
+    }
+    player.pause();
+    voice.pause();
+    voice.currentTime = voiceTimeFor(player.currentTime);
+    const began = Date.now();
+    startTimerRef.current = setInterval(() => {
+      const waited = Date.now() - began;
+      const ready = player.status !== "loading" && voice.status !== "loading";
+      // At least a moment (a jump reports "loading" a little later), at
+      // most 2 s (never stuck waiting).
+      if ((ready && waited >= 150) || waited > 2000) {
+        cancelStart();
+        // Voice first: it takes a moment longer to really start sounding.
+        startingRef.current = true;
+        voice.play();
+        const voiceBegan = Date.now();
+        startTimerRef.current = setInterval(() => {
+          const voiceWaited = Date.now() - voiceBegan;
+          if (!voice.playing && voiceWaited < 600) return;
+          if (startTimerRef.current) clearInterval(startTimerRef.current);
+          startTimerRef.current = null;
+          startingRef.current = false;
+          lastJumpRef.current = Date.now();
+          player.play();
+        }, 20);
+      }
+    }, 50);
+  };
+  // On leaving: stop a start that is still waiting.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => cancelStart, []);
+
   // Without a voice track the video's sound is back to normal.
   useEffect(() => {
     if (!trackUri) voice.pause();
   }, [voice, trackUri]);
-  return { isPlaying, holding: hold !== null, stopHold, onVideoTime };
+  return {
+    isPlaying,
+    holding: hold !== null,
+    stopHold,
+    onVideoTime,
+    playTogether,
+    cancelStart,
+  };
 }
