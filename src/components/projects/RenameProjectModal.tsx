@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Modal, Pressable, Text, TextInput, View } from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
@@ -28,12 +28,14 @@ export default function RenameProjectModal({
   placeholder = "Project name",
 }: RenameProjectModalProps) {
   const [name, setName] = useState("");
-
-  useEffect(() => {
-    if (visible && currentName !== null) {
-      setName(currentName);
-    }
-  }, [visible, currentName]);
+  // Fill in the current name each time the dialog opens (or the name
+  // changes while open). Done during render, not in an effect.
+  const openFor = visible ? currentName : null;
+  const [filledFor, setFilledFor] = useState<string | null>(null);
+  if (openFor !== filledFor) {
+    setFilledFor(openFor);
+    if (openFor !== null) setName(openFor);
+  }
 
   const handleSave = () => {
     const trimmedName = name.trim();

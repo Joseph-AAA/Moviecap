@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/immutability -- expo-video players are controlled by setting their properties (currentTime, timeUpdateEventInterval). */
 import { useEvent, useEventListener } from "expo";
 import { Image } from "expo-image";
 import { useVideoPlayer, VideoView, type VideoThumbnail } from "expo-video";
@@ -232,23 +233,6 @@ export default function VideoPreview({
     onPlayheadChange?.(currentTime);
   }, [currentTime, onPlayheadChange]);
 
-  // Parent-requested seek (e.g. "Watch this cut"): jump there and play.
-  useEffect(() => {
-    if (!seekRequest) return;
-    setPlayheadTime(seekRequest.time);
-    player.play();
-    // Only a new request key should trigger a seek.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seekRequest?.key]);
-
-  useEffect(() => {
-    player.timeUpdateEventInterval = 0.1;
-
-    return () => {
-      player.pause();
-    };
-  }, [player]);
-
   const setPlayheadTime = (time: number) => {
     const safeTime = Math.max(
       trimStartRef.current,
@@ -276,6 +260,23 @@ export default function VideoPreview({
       player.play();
     }
   };
+
+  // Parent-requested seek (e.g. "Watch this cut"): jump there and play.
+  useEffect(() => {
+    if (!seekRequest) return;
+    setPlayheadTime(seekRequest.time);
+    player.play();
+    // Only a new request key should trigger a seek.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seekRequest?.key]);
+
+  useEffect(() => {
+    player.timeUpdateEventInterval = 0.1;
+
+    return () => {
+      player.pause();
+    };
+  }, [player]);
 
   useEventListener(player, "timeUpdate", ({ currentTime: time }) => {
     playback.onVideoTime(time);
@@ -458,8 +459,10 @@ export default function VideoPreview({
 
   // Each trim handle has its own responder. Drag distance is calculated
   // from the handle's starting time, not from the touch target's local X.
+  // Created once; the handlers read the latest values from refs.
   const leftHandlePanResponder = useMemo(
     () =>
+      // eslint-disable-next-line react-hooks/refs -- refs are read only inside the touch handlers
       PanResponder.create({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: () => true,
@@ -483,11 +486,14 @@ export default function VideoPreview({
         },
         onPanResponderTerminate: finishDrag,
       }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
+  // Created once; the handlers read the latest values from refs.
   const rightHandlePanResponder = useMemo(
     () =>
+      // eslint-disable-next-line react-hooks/refs -- refs are read only inside the touch handlers
       PanResponder.create({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: () => true,
@@ -511,11 +517,14 @@ export default function VideoPreview({
         },
         onPanResponderTerminate: finishDrag,
       }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
+  // Created once; the handlers read the latest values from refs.
   const playheadPanResponder = useMemo(
     () =>
+      // eslint-disable-next-line react-hooks/refs -- refs are read only inside the touch handlers
       PanResponder.create({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: () => true,
@@ -539,6 +548,7 @@ export default function VideoPreview({
         },
         onPanResponderTerminate: finishDrag,
       }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 

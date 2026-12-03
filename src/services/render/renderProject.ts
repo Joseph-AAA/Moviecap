@@ -3,6 +3,7 @@ import { Directory, File, Paths } from "expo-file-system";
 import MoviecapFfmpeg, {
   keepExportAlive,
   isRenderingAvailable,
+  updateExportProgress,
 } from "../../../modules/moviecap-ffmpeg";
 import { addProjectExport, getProjectExports } from "@/services/database";
 import {
@@ -506,7 +507,11 @@ export function renderProjectEdit(
     subtitles,
     layers,
     output,
-    onProgress,
+    // Also shown in the notification ("… 45%").
+    onProgress: (fraction) => {
+      updateExportProgress(fraction);
+      onProgress(fraction);
+    },
     withBackground: true,
     beforeStart: () => cleanUpRenderLeftovers(projectId),
     afterSuccess: (duration) =>
@@ -549,7 +554,10 @@ export function renderProjectAudio(
     config,
     range,
     output,
-    onProgress,
+    onProgress: (fraction) => {
+      updateExportProgress(fraction);
+      onProgress(fraction);
+    },
   });
   keepExportAlive(true);
   handle.done.then(

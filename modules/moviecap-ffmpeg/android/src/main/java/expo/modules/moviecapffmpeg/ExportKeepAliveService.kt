@@ -25,7 +25,8 @@ class ExportKeepAliveService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val title = intent?.getStringExtra(EXTRA_TITLE) ?: "MovieCap is exporting…"
-    val notification = buildNotification(title)
+    currentTitle = title
+    val notification = buildNotification(this, title, null)
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
         startForeground(
@@ -48,6 +49,7 @@ class ExportKeepAliveService : Service() {
       stopSelf()
       return START_NOT_STICKY
     }
+    running = true
 
     if (wakeLock == null) {
       val power = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -64,51 +66,81 @@ class ExportKeepAliveService : Service() {
   }
 
   override fun onDestroy() {
+    running = false
     wakeLock?.let { if (it.isHeld) it.release() }
     wakeLock = null
     super.onDestroy()
-  }
-
-  private fun buildNotification(title: String): Notification {
-    val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      manager.createNotificationChannel(
-        NotificationChannel(
-          CHANNEL_ID,
-          "Video export",
-          NotificationManager.IMPORTANCE_LOW,
-        ).apply { description = "Shown while a video is being exported." },
-      )
-    }
-    // Tapping the notification opens the app.
-    val launch = packageManager.getLaunchIntentForPackage(packageName)
-    val open = launch?.let {
-      PendingIntent.getActivity(
-        this,
-        0,
-        it,
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-      )
-    }
-    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      Notification.Builder(this, CHANNEL_ID)
-    } else {
-      @Suppress("DEPRECATION")
-      Notification.Builder(this)
-    }
-    return builder
-      .setContentTitle(title)
-      .setContentText("You can leave the app; the export keeps going.")
-      .setSmallIcon(android.R.drawable.stat_sys_upload)
-      .setOngoing(true)
-      .setProgress(0, 0, true)
-      .apply { if (open != null) setContentIntent(open) }
-      .build()
   }
 
   companion object {
     const val EXTRA_TITLE = "title"
     private const val CHANNEL_ID = "moviecap-export"
     private const val NOTIFICATION_ID = 4711
+
+    @Volatile private var running = false
+    @Volatile private var currentTitle = "MovieCap is exporting…"
+
+    /**
+     * Show how far the export is (0-100) in the notification: "… 45%" and
+     * a filled bar. Does nothing when the service isn't running.
+     */
+    fun updateProgress(context: Context, percent: Int) {
+      if (!running) return
+      try {
+        val manager =
+          context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(
+          NOTIFICATION_ID,
+          buildNotification(context, currentTitle, percent.coerceIn(0, 100)),
+        )
+      } catch (e: Throwable) {
+        // never disturb the export
+      }
+    }
+
+    private fun buildNotification(
+      context: Context,
+      title: String,
+      percent: Int?,
+    ): Notification {
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        manager.createNotificationChannel(
+          NotificationChannel(
+            CHANNEL_ID,
+            "Video export",
+            NotificationManager.IMPORTANCE_LOW,
+          ).apply { description = "Shown while a video is being exported." },
+        )
+      }
+      // Tapping the notification opens the app.
+      val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+      val open = launch?.let {
+        PendingIntent.getActivity(
+          context,
+          0,
+          it,
+          PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+      }
+      val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Notification.Builder(context, CHANNEL_ID)
+      } else {
+        @Suppress("DEPRECATION")
+        Notification.Builder(context)
+      }
+      return builder
+        .setContentTitle(if (percent != null) "$title $percent%" else title)
+        .setContentText("You can leave the app; the export keeps going.")
+        .setSmallIcon(android.R.drawable.stat_sys_upload)
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .apply {
+          if (percent != null) setProgress(100, percent, false)
+          else setProgress(0, 0, true)
+        }
+        .apply { if (open != null) setContentIntent(open) }
+        .build()
+    }
   }
 }
