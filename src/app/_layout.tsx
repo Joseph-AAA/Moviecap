@@ -6,7 +6,7 @@ import { DarkTheme, Stack, ThemeProvider } from "expo-router";
 import { useFonts } from "expo-font";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect } from "react";
-import { View } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -39,7 +39,8 @@ export default function RootLayout() {
       }}
     >
       <AnimatedSplashOverlay />
-      <View style={{ flex: 1, backgroundColor: "#101014" }}>
+      {/* Gestures that run on the display thread (smooth sliders). */}
+      <GestureHandlerRootView style={{ flex: 1, backgroundColor: "#101014" }}>
         <Stack
           screenOptions={{
             headerShown: false,
@@ -67,7 +68,7 @@ export default function RootLayout() {
             }}
           />
         </Stack>
-      </View>
+      </GestureHandlerRootView>
     </ThemeProvider>
   );
 }

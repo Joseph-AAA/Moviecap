@@ -52,6 +52,11 @@ export interface VideoPart {
   cutEnd?: number;
   /** 🗑 Deleted: the whole part is left out of the video. */
   deleted?: boolean;
+  /**
+   * 🔊 Sound on: this part plays the original sound (at the main Original
+   * volume). Once any part has Sound on, parts without it are silent.
+   */
+  sound?: boolean;
 }
 
 /**

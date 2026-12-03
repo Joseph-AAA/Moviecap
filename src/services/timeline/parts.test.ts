@@ -7,7 +7,11 @@ import { createEmptyEditConfig } from "./editTimeline.ts";
 import { buildFinalArgs } from "../render/renderPieces.ts";
 import {
   buildMirrorFilter,
+  buildOriginalVolumeFilter,
   keptSpan,
+  originalVolumeAt,
+  partVolumeRanges,
+  toggleSoundAt,
   mirroredRanges,
   removedRanges,
   setPartEdge,
@@ -237,5 +241,111 @@ describe("Closed-up strip", () => {
     const map = stripMap([], 20);
     assert.equal(map.total, 20);
     assert.equal(stripToSource(map, 4), 4);
+  });
+});
+
+describe("🔊 part sound", () => {
+  it("no part with Sound on: the main volume everywhere", () => {
+    const split = splitAt(config(), 10)!;
+    assert.deepEqual(partVolumeRanges(split), []);
+  });
+
+  it("Sound on for some parts: only they play the original", () => {
+    let c = splitAt(splitAt(config(), 10)!, 15)!;
+    c = toggleSoundAt(c, 12);
+    c = toggleSoundAt(c, 17);
+    assert.deepEqual(
+      partsOf(c).map((p) => Boolean(p.sound)),
+      [false, true, true],
+    );
+    assert.deepEqual(partVolumeRanges(c), [
+      { start: 0, end: 10, volume: 0 },
+      { start: 10, end: 15, volume: null },
+      { start: 15, end: 20, volume: null },
+    ]);
+    const off = toggleSoundAt(c, 12);
+    assert.equal("sound" in partsOf(off)[1], false);
+  });
+
+  it("with a voice or own audio: silent until a part has Sound on", () => {
+    const split = splitAt(config(), 10)!;
+    assert.deepEqual(partVolumeRanges(split, true), [
+      { start: 0, end: 10, volume: 0 },
+      { start: 10, end: 20, volume: 0 },
+    ]);
+    assert.deepEqual(partVolumeRanges(toggleSoundAt(split, 12), true), [
+      { start: 0, end: 10, volume: 0 },
+      { start: 10, end: 20, volume: null },
+    ]);
+  });
+
+  it("skips deleted parts and uses only the kept piece", () => {
+    let c = splitAt(config(), 10)!;
+    c = toggleSoundAt(c, 15);
+    c = setPartEdge(c, partsOf(c)[1].id, "end", 18);
+    c = toggleDeleteAt(c, 2)!;
+    assert.deepEqual(partVolumeRanges(c), [
+      { start: 10, end: 18, volume: null },
+    ]);
+  });
+
+  it("a silent part is 0; a Sound-on part follows the main volume", () => {
+    const ranges = [
+      { start: 0, end: 4, volume: 0 },
+      { start: 4, end: 6, volume: null },
+    ];
+    assert.equal(originalVolumeAt(ranges, 2, 0.7), 0);
+    assert.equal(originalVolumeAt(ranges, 5, 0.7), 0.7);
+  });
+
+  it("builds a volume filter for FFmpeg", () => {
+    assert.equal(buildOriginalVolumeFilter(0.5, []), "volume=0.5");
+    assert.equal(
+      buildOriginalVolumeFilter(0.8, [
+        { start: 0, end: 2, volume: 0 },
+        { start: 2, end: 3, volume: null },
+        { start: 3, end: 4.5, volume: 0 },
+      ]),
+      "volume='if(between(t,0,2),0,if(between(t,3,4.5),0,0.8))':eval=frame",
+    );
+  });
+
+  it("the export silences parts without Sound, even with no voice", () => {
+    const base = {
+      listPath: "/l.txt",
+      inputPath: "/in.mp4",
+      outputPath: "/out.mp4",
+      rangeStart: 0,
+      duration: 10,
+      hasAudio: true,
+      source: { width: 640, height: 360, fps: 30, hasAudio: true } as never,
+      encoder: "libx264" as never,
+    };
+    const plain = buildFinalArgs({
+      ...base,
+      partVolumes: [
+        { start: 0, end: 2, volume: 0 },
+        { start: 2, end: 10, volume: null },
+      ],
+    });
+    const graph = plain[plain.indexOf("-filter_complex") + 1];
+    assert.ok(
+      graph.includes("[1:a]volume='if(between(t,0,2),0,1)':eval=frame[orig]"),
+      graph,
+    );
+
+    const dubbed = buildFinalArgs({
+      ...base,
+      dub: { path: "/voice.m4a", originalVolume: 0.6, voiceVolume: 1 },
+      partVolumes: [
+        { start: 0, end: 2, volume: null },
+        { start: 2, end: 10, volume: 0 },
+      ],
+    });
+    const dubGraph = dubbed[dubbed.indexOf("-filter_complex") + 1];
+    assert.ok(
+      dubGraph.includes("volume='if(between(t,2,10),0,0.6)':eval=frame[orig]"),
+      dubGraph,
+    );
   });
 });

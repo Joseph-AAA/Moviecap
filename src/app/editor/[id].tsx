@@ -3,6 +3,10 @@ import BlurPanel from "@/components/editor/BlurPanel";
 import LayerImageMaker, {
   type LayerImageMakerHandle,
 } from "@/components/editor/LayerImageMaker";
+import { liveVolume } from "@/components/editor/liveVolume";
+import LockableScrollView, {
+  type ScrollLock,
+} from "@/components/editor/LockableScrollView";
 import LayersTimeline, {
   type TimelineBar,
 } from "@/components/editor/LayersTimeline";
@@ -70,6 +74,8 @@ import {
 } from "@/services/timeline/history";
 import {
   mirroredRanges,
+  partVolumeRanges,
+  toggleSoundAt,
   partsOf,
   setPartEdge,
   splitAt,
@@ -216,8 +222,6 @@ export default function EditorScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [isScrollEnabled, setIsScrollEnabled] = useState(true);
-
   // Non-destructive edit settings (the original video is never changed).
   const [editConfig, setEditConfig] = useState<EditConfig | null>(null);
   const [videoDuration, setVideoDuration] = useState(0);
@@ -259,8 +263,10 @@ export default function EditorScreen() {
   );
 
   // Stop vertical scrolling while a trim handle or the playhead is dragged.
+  // (Only the scroll views redraw, not the page: see LockableScrollView.)
+  const scrollLockRef = useRef<ScrollLock>(new Set());
   const handleDraggingChange = useCallback((isDragging: boolean) => {
-    setIsScrollEnabled(!isDragging);
+    scrollLockRef.current.forEach((setLocked) => setLocked(isDragging));
   }, []);
 
   useEffect(() => {
@@ -691,6 +697,11 @@ export default function EditorScreen() {
     const time = playheadRef.current;
     editNow((base) => toggleMirrorAt(base, time));
   };
+  // 🔊 Sound on/off for the part under the playhead.
+  const handleSoundPart = () => {
+    const time = playheadRef.current;
+    editNow((base) => toggleSoundAt(base, time));
+  };
   // 🗑 Delete the part under the playhead (↶ Undo brings it back).
   const handleDeletePart = () => {
     const config = latestEditRef.current;
@@ -717,6 +728,17 @@ export default function EditorScreen() {
   ) => editNow((base) => setPartEdge(base, partId, side, time));
   const parts = useMemo(() => partsOf(editConfig), [editConfig]);
   const mirrored = useMemo(() => mirroredRanges(editConfig), [editConfig]);
+  // With a Burmese voice or your own audio, the original sound plays ONLY
+  // on parts with 🔊 Sound on.
+  const soundOnlyOn = Boolean(
+    editConfig &&
+    ((isAiDubOn(editConfig) && editConfig.dub?.voice) ||
+      (editConfig.custom.audios ?? []).length > 0),
+  );
+  const partVolumes = useMemo(
+    () => partVolumeRanges(editConfig, soundOnlyOn),
+    [editConfig, soundOnlyOn],
+  );
 
   const handleBackgroundDefault = () => {
     const bg = latestEditRef.current?.background;
@@ -1070,7 +1092,8 @@ export default function EditorScreen() {
     final: boolean,
   ) => {
     if (!final) {
-      setVolumeDraft((d) => ({ ...d, [kind]: value }));
+      // Heard live, straight from the players (no page redraw per move).
+      liveVolume.set(kind, value);
       return;
     }
     setVolumeDraft((d) => ({ ...d, [kind]: undefined }));
@@ -1378,7 +1401,6 @@ export default function EditorScreen() {
   // Zoomed-in video: the page holds still only while a finger drags the
   // picture (VideoPreview reports it like other drags); touches anywhere
   // else still scroll the page, so the tools under the video stay reachable.
-  const canScroll = isScrollEnabled;
 
   const handleApplyDefault = (regenerate: boolean) =>
     void updateEdit((base) => applyDefaultEdit(base, { regenerate }));
@@ -1568,10 +1590,11 @@ export default function EditorScreen() {
         // One structure for both orientations, so turning the phone never
         // reloads the video or loses the trim: portrait = the outer page
         // scrolls; landscape = video (left) and tools (right) scroll apart.
-        <ScrollView
+        <LockableScrollView
+          lock={scrollLockRef}
           style={styles.scroll}
           contentContainerStyle={isLandscape ? styles.fill : undefined}
-          scrollEnabled={!isLandscape && canScroll}
+          scrollEnabled={!isLandscape}
           onLayout={(e) => {
             setPageHeight(e.nativeEvent.layout.height);
           }}
@@ -1585,7 +1608,8 @@ export default function EditorScreen() {
             // Measured here (after turning), not from the outer page.
             onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
           >
-            <ScrollView
+            <LockableScrollView
+              lock={scrollLockRef}
               // Exact width (flex alone let the tools' content push it around).
               style={
                 isLandscape
@@ -1593,7 +1617,7 @@ export default function EditorScreen() {
                   : undefined
               }
               contentContainerStyle={styles.content}
-              scrollEnabled={isLandscape && canScroll}
+              scrollEnabled={isLandscape}
               nestedScrollEnabled
             >
               {/* key resets the player for another project's video */}
@@ -1742,6 +1766,8 @@ export default function EditorScreen() {
                 parts={parts.length > 1 ? parts : undefined}
                 onPartEdge={handlePartEdge}
                 mirrored={mirrored}
+                // (The effects preview has the plain original sound too.)
+                partVolumes={partVolumes}
                 belowTimeline={({ currentTime }) => (
                   <PartsBar
                     parts={parts}
@@ -1750,13 +1776,16 @@ export default function EditorScreen() {
                     onSplit={handleSplitPart}
                     onMirror={handleMirrorPart}
                     onDelete={handleDeletePart}
+                    onSound={handleSoundPart}
+                    soundOnlyOn={soundOnlyOn}
                   />
                 )}
-                aboveTimeline={({ currentTime, duration }) => (
+                aboveTimeline={({ currentTime, duration, dragFraction }) => (
                   <LayersTimeline
                     bars={layerBars}
                     duration={duration}
                     currentTime={currentTime}
+                    dragFraction={dragFraction}
                     selectedId={selectedLayerId}
                     onSelect={setSelectedLayerId}
                     onChangeTimes={handleLayerTimes}
@@ -1773,7 +1802,7 @@ export default function EditorScreen() {
                   onShowEditedChange={setShowEdited}
                 />
               )}
-            </ScrollView>
+            </LockableScrollView>
 
             <SplitDivider
               visible={isLandscape && pageWidth > 0}
@@ -1938,7 +1967,13 @@ export default function EditorScreen() {
                 onStart={(recap) => handleStartDub({ recap })}
                 onCancel={handleCancelDub}
                 onSaveKey={handleSaveKey}
-                onSeek={(time) => setSeekRequest({ time, key: Date.now() })}
+                onSeek={(time) => {
+                  // Highlight the tapped line right away (the video and
+                  // voice need a moment to start there).
+                  playheadRef.current = time;
+                  setDubLineStart(time);
+                  setSeekRequest({ time, key: Date.now() });
+                }}
                 onEditLine={setEditingLineId}
                 editedIds={editedIds}
                 undoLineId={undoLineId}
@@ -1989,7 +2024,7 @@ export default function EditorScreen() {
               </View>
             </ScrollView>
           </View>
-        </ScrollView>
+        </LockableScrollView>
       ) : null}
       <SubtitleImageMaker ref={subtitleMakerRef} />
       <LayerImageMaker ref={layerMakerRef} />

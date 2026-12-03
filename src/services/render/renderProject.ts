@@ -1,4 +1,8 @@
-import { mirroredRanges, removedRanges } from "@/services/timeline/parts";
+import {
+  mirroredRanges,
+  partVolumeRanges,
+  removedRanges,
+} from "@/services/timeline/parts";
 import { Directory, File, Paths } from "expo-file-system";
 
 import MoviecapFfmpeg, {
@@ -310,6 +314,20 @@ function startRender(job: RenderJob): RenderHandle {
             }))
         : [];
       const removedLength = removed.reduce((n, r) => n + r.end - r.start, 0);
+      // 🔊 Parts with their own original sound, as OUTPUT times.
+      const partVolumes = job.withParts
+        ? partVolumeRanges(
+            config,
+            // Voice or own audio: the original only where Sound is on.
+            Boolean(dubVoice) || (config.custom.audios ?? []).length > 0,
+          )
+            .filter((r) => r.end > range.start && r.start < range.end)
+            .map((r) => ({
+              start: toOutput(Math.max(r.start, range.start)) - outputStart,
+              end: toOutput(Math.min(r.end, range.end)) - outputStart,
+              volume: r.volume,
+            }))
+        : [];
       const finalDuration = Math.max(
         0.1,
         toOutput(range.start + timeline.outputDuration) -
@@ -372,6 +390,7 @@ function startRender(job: RenderJob): RenderHandle {
           encoder: finalEncoder,
           mirrors: job.withParts ? mirroredRanges(config) : [],
           removed,
+          partVolumes,
           blurs: config.custom.blurs,
           dub: dubVoice
             ? {

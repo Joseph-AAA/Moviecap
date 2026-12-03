@@ -16,6 +16,9 @@ import {
 } from "@/components/editor/subtitleText";
 import type { SubtitleCue } from "@/services/dub/subtitleStyle";
 
+/** Show subtitles this much earlier in the preview (seconds). */
+const PREVIEW_LEAD = 0.2;
+
 /**
  * Burmese subtitles drawn over EVERYTHING on the picture (above the blur
  * boxes too), bold and easy to read, plus the CC button to show/hide them.
@@ -84,8 +87,12 @@ export default function SubtitleOverlay({
   });
 
   if (rect.width <= 0 || cues.length === 0) return null;
+  // A little early: the preview learns the video time only every 0.1 s and
+  // then redraws, so a subtitle on time would appear after its voice.
+  // (Preview only; the exported video is exact.)
+  const shown = currentTime + PREVIEW_LEAD;
   const line = visible
-    ? (cues.find((c) => currentTime >= c.start && currentTime < c.end) ?? null)
+    ? (cues.find((c) => shown >= c.start && shown < c.end) ?? null)
     : null;
   // Size follows the picture so it looks the same at any zoom/screen size.
   // Exactly the export's proportions (font = 5.85% of the 94%-wide area),

@@ -40,7 +40,10 @@ import type {
 import { buildBlurFilter } from "../timeline/blur.ts";
 import { buildBackgroundFilter } from "../timeline/background.ts";
 import { buildFrameFilter } from "../timeline/frame.ts";
-import { buildMirrorFilter } from "../timeline/parts.ts";
+import {
+  buildMirrorFilter,
+  buildOriginalVolumeFilter,
+} from "../timeline/parts.ts";
 import {
   outputDuration,
   setptsExpression,
@@ -546,6 +549,11 @@ export interface FinalArgsInput {
   /** Original sound volume when your own audio is mixed in (no voice). */
   originalVolume?: number;
   /**
+   * 🔊 Original sound per part (OUTPUT times relative to the range, before
+   * removed pieces are cut): 0 = silent there, null = the main volume.
+   */
+  partVolumes?: { start: number; end: number; volume: number | null }[];
+  /**
    * Other videos on top (picture-in-picture): `length` s of the clip from
    * `offset`, shown from OUTPUT time `at`, placed like a layer; its sound
    * mixed in at `volume` (0 = muted).
@@ -918,13 +926,20 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
         : [],
     ),
   ];
+  // The main original volume (no voice and no own audio: unchanged), with
+  // each 🔊 part's own volume inside its times.
+  const partVolumes = (input.partVolumes ?? []).filter(
+    (r) => r.end - r.start > 0.01 && r.volume != null,
+  );
+  const originalVolumeFilter = (main: number) =>
+    buildOriginalVolumeFilter(main, partVolumes);
   let audioMap: string | null = null;
   if (ownSounds.length > 0) {
     // Your own audio, mixed with the original sound and the Burmese voice.
     const mix: string[] = [];
     if (originalLabel) {
       graphParts.push(
-        `[${originalLabel}]volume=${num(dub ? dub.originalVolume : (input.originalVolume ?? 1))}[orig]`,
+        `[${originalLabel}]${originalVolumeFilter(dub ? dub.originalVolume : (input.originalVolume ?? 1))}[orig]`,
       );
       mix.push("[orig]");
     }
@@ -947,7 +962,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     audioMap = "[aout]";
   } else if (dub && originalLabel) {
     graphParts.push(
-      `[${originalLabel}]volume=${num(dub.originalVolume)}[orig]`,
+      `[${originalLabel}]${originalVolumeFilter(dub.originalVolume)}[orig]`,
       `[${dubIndex}:a]volume=${num(dub.voiceVolume)}[voice]`,
       `[orig][voice]amix=inputs=2:duration=first:normalize=0[aout]`,
     );
@@ -955,6 +970,9 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
   } else if (dub) {
     graphParts.push(`[${dubIndex}:a]volume=${num(dub.voiceVolume)},apad[aout]`);
     audioMap = "[aout]";
+  } else if (originalLabel && partVolumes.length > 0) {
+    graphParts.push(`[${originalLabel}]${originalVolumeFilter(1)}[orig]`);
+    audioMap = "[orig]";
   } else if (originalLabel === "orig0") {
     audioMap = "[orig0]";
   } else if (originalLabel) {
