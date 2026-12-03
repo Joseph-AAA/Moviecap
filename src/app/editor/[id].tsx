@@ -3,6 +3,9 @@ import BlurPanel from "@/components/editor/BlurPanel";
 import LayerImageMaker, {
   type LayerImageMakerHandle,
 } from "@/components/editor/LayerImageMaker";
+import LockableScrollView, {
+  type ScrollLock,
+} from "@/components/editor/LockableScrollView";
 import LayersTimeline, {
   type TimelineBar,
 } from "@/components/editor/LayersTimeline";
@@ -216,8 +219,6 @@ export default function EditorScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [isScrollEnabled, setIsScrollEnabled] = useState(true);
-
   // Non-destructive edit settings (the original video is never changed).
   const [editConfig, setEditConfig] = useState<EditConfig | null>(null);
   const [videoDuration, setVideoDuration] = useState(0);
@@ -259,8 +260,10 @@ export default function EditorScreen() {
   );
 
   // Stop vertical scrolling while a trim handle or the playhead is dragged.
+  // (Only the scroll views redraw, not the page: see LockableScrollView.)
+  const scrollLockRef = useRef<ScrollLock>(new Set());
   const handleDraggingChange = useCallback((isDragging: boolean) => {
-    setIsScrollEnabled(!isDragging);
+    scrollLockRef.current.forEach((setLocked) => setLocked(isDragging));
   }, []);
 
   useEffect(() => {
@@ -1378,7 +1381,6 @@ export default function EditorScreen() {
   // Zoomed-in video: the page holds still only while a finger drags the
   // picture (VideoPreview reports it like other drags); touches anywhere
   // else still scroll the page, so the tools under the video stay reachable.
-  const canScroll = isScrollEnabled;
 
   const handleApplyDefault = (regenerate: boolean) =>
     void updateEdit((base) => applyDefaultEdit(base, { regenerate }));
@@ -1568,10 +1570,11 @@ export default function EditorScreen() {
         // One structure for both orientations, so turning the phone never
         // reloads the video or loses the trim: portrait = the outer page
         // scrolls; landscape = video (left) and tools (right) scroll apart.
-        <ScrollView
+        <LockableScrollView
+          lock={scrollLockRef}
           style={styles.scroll}
           contentContainerStyle={isLandscape ? styles.fill : undefined}
-          scrollEnabled={!isLandscape && canScroll}
+          scrollEnabled={!isLandscape}
           onLayout={(e) => {
             setPageHeight(e.nativeEvent.layout.height);
           }}
@@ -1585,7 +1588,8 @@ export default function EditorScreen() {
             // Measured here (after turning), not from the outer page.
             onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
           >
-            <ScrollView
+            <LockableScrollView
+              lock={scrollLockRef}
               // Exact width (flex alone let the tools' content push it around).
               style={
                 isLandscape
@@ -1593,7 +1597,7 @@ export default function EditorScreen() {
                   : undefined
               }
               contentContainerStyle={styles.content}
-              scrollEnabled={isLandscape && canScroll}
+              scrollEnabled={isLandscape}
               nestedScrollEnabled
             >
               {/* key resets the player for another project's video */}
@@ -1752,11 +1756,12 @@ export default function EditorScreen() {
                     onDelete={handleDeletePart}
                   />
                 )}
-                aboveTimeline={({ currentTime, duration }) => (
+                aboveTimeline={({ currentTime, duration, dragFraction }) => (
                   <LayersTimeline
                     bars={layerBars}
                     duration={duration}
                     currentTime={currentTime}
+                    dragFraction={dragFraction}
                     selectedId={selectedLayerId}
                     onSelect={setSelectedLayerId}
                     onChangeTimes={handleLayerTimes}
@@ -1773,7 +1778,7 @@ export default function EditorScreen() {
                   onShowEditedChange={setShowEdited}
                 />
               )}
-            </ScrollView>
+            </LockableScrollView>
 
             <SplitDivider
               visible={isLandscape && pageWidth > 0}
@@ -1995,7 +2000,7 @@ export default function EditorScreen() {
               </View>
             </ScrollView>
           </View>
-        </ScrollView>
+        </LockableScrollView>
       ) : null}
       <SubtitleImageMaker ref={subtitleMakerRef} />
       <LayerImageMaker ref={layerMakerRef} />

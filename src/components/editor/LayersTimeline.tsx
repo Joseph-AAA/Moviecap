@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { PanResponder, Pressable, StyleSheet, Text, View } from "react-native";
+import {
+  Animated,
+  PanResponder,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
 import { MIN_LAYER_SECONDS, packLanes } from "@/services/timeline/layers";
@@ -36,10 +43,13 @@ export default function LayersTimeline({
   onSelect,
   onChangeTimes,
   onDraggingChange,
+  dragFraction,
 }: {
   bars: TimelineBar[];
   duration: number;
   currentTime: number;
+  /** While the white ball is dragged: its place (0-1), moved directly. */
+  dragFraction?: Animated.Value | null;
   selectedId: string | null;
   onSelect: (id: string | null) => void;
   onChangeTimes: (id: string, start: number, end: number) => void;
@@ -74,11 +84,15 @@ export default function LayersTimeline({
             />
           ))}
         {width > 0 && (
-          <View
+          <Animated.View
             pointerEvents="none"
             style={[
               styles.playhead,
-              { left: (currentTime / duration) * width - 1 },
+              {
+                left: dragFraction
+                  ? Animated.add(Animated.multiply(dragFraction, width), -1)
+                  : (currentTime / duration) * width - 1,
+              },
             ]}
           />
         )}

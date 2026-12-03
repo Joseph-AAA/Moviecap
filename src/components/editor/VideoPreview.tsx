@@ -13,11 +13,14 @@ import {
 } from "react";
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   PanResponder,
   Pressable,
   StyleSheet,
   Text,
   View,
+  type TextStyle,
 } from "react-native";
 
 import BackgroundLayer from "@/components/editor/BackgroundLayer";
@@ -63,6 +66,11 @@ interface VideoPreviewProps {
   aboveTimeline?: (info: {
     currentTime: number;
     duration: number;
+    /**
+     * While the white ball is dragged: where it is, as a share of the
+     * whole video (0-1), moved directly (the page isn't redrawn then).
+     */
+    dragFraction: Animated.Value | null;
   }) => ReactNode;
   /**
    * True while zoomed in. The page should stop scrolling then, so every
@@ -134,6 +142,18 @@ export interface VideoContentRect {
 
 const MIN_TRIM_DURATION = 0.5;
 /** Seconds before the end that count as "at the end" for play/restart. */
+/** Playing but the time hasn't moved for this long (ms): un-stick it. */
+const STALL_MS = 700;
+/** The player stops this much before the real end of the video (s). */
+const END_MARGIN = 0.1;
+/** Fling of the zoomed picture: glide distance = speed x this (ms)... */
+const FLING_MS = 220;
+/** ...over this long, slowing down. */
+const FLING_DURATION_MS = 450;
+/** While dragging the white ball, the video jumps at most this often (ms). */
+const DRAG_SEEK_MS = 80;
+/** Time now (ms), for touch handlers. */
+const clockMs = () => Date.now();
 const END_TOLERANCE = 0.15;
 const HANDLE_TOUCH_WIDTH = 44;
 const PLAYHEAD_TOUCH_WIDTH = 40;
@@ -178,6 +198,7 @@ export default function VideoPreview({
   const [currentTime, setCurrentTime] = useState(0);
   // "Playing" also covers a commentary freeze (the video holds on a frame
   // while the narrator comments).
+  const [isDragging, setIsDragging] = useState(false);
   const playback = useDubPlayback(player, {
     trackUri: dubAudio?.trackUri,
     isPlaying: playerPlaying,
@@ -187,10 +208,10 @@ export default function VideoPreview({
     slowParts: dubAudio?.slowParts,
     mixing: dubAudio != null,
     speed: playbackSpeed,
+    dragging: isDragging,
   });
   const isPlaying = playback.isPlaying;
   const [duration, setDuration] = useState(0);
-  const [barWidth, setBarWidth] = useState(0);
 
   const [timelineFrames, setTimelineFrames] = useState<VideoThumbnail[]>([]);
   // Player area size and the video's picture size, to locate the picture
@@ -205,6 +226,19 @@ export default function VideoPreview({
     onDraggingChange: onDraggingChange,
   });
   const panStartRef = useRef({ x: 0, y: 0 });
+  // The zoomed picture's place, moved directly while dragging.
+  const [panAnim] = useState(() => new Animated.ValueXY({ x: 0, y: 0 }));
+  const panNowRef = useRef({ x: 0, y: 0 });
+  useEffect(() => {
+    panAnim.setValue(pan);
+    panNowRef.current = pan;
+  }, [panAnim, pan]);
+  // The zoom as an animated value too: a plain number mixed into an
+  // animated transform was not applied (only the boxes grew).
+  const [zoomAnim] = useState(() => new Animated.Value(1));
+  useEffect(() => {
+    zoomAnim.setValue(zoom);
+  }, [zoomAnim, zoom]);
   useEffect(() => {
     onZoomChange?.(zoom > 1);
   }, [zoom, onZoomChange]);
@@ -218,22 +252,69 @@ export default function VideoPreview({
       // claim it first) belongs to the video, so the page doesn't scroll.
       onStartShouldSetPanResponder: () => zoomLatest.current.zoom > 1,
       onPanResponderTerminationRequest: () => false,
+      // Taken as soon as the finger moves a little (before the page can
+      // start scrolling).
       onMoveShouldSetPanResponderCapture: (_, g) =>
-        zoomLatest.current.zoom > 1 && Math.abs(g.dx) + Math.abs(g.dy) > 6,
+        zoomLatest.current.zoom > 1 && Math.abs(g.dx) + Math.abs(g.dy) > 2,
       onPanResponderGrant: () => {
-        panStartRef.current = zoomLatest.current.pan;
+        // A finger on a gliding picture stops it where it is.
+        panAnim.stopAnimation();
+        panStartRef.current = panNowRef.current;
         zoomLatest.current.onDraggingChange?.(true);
       },
       onPanResponderMove: (_, g) => {
         const { zoom: z, clampPan: clamp } = zoomLatest.current;
         const start = panStartRef.current;
-        setPan(clamp(z, { x: start.x + g.dx, y: start.y + g.dy }));
+        // The picture (and the boxes on it) move directly; the page is
+        // redrawn once on letting go.
+        const next = clamp(z, { x: start.x + g.dx, y: start.y + g.dy });
+        panNowRef.current = next;
+        panAnim.setValue(next);
       },
-      onPanResponderRelease: () => zoomLatest.current.onDraggingChange?.(false),
-      onPanResponderTerminate: () =>
-        zoomLatest.current.onDraggingChange?.(false),
+      onPanResponderRelease: (_, g) => {
+        zoomLatest.current.onDraggingChange?.(false);
+        // Let go while moving: the picture glides on and slows down (like
+        // scrolling a page), never past the frame's edge.
+        const { zoom: z, clampPan: clamp } = zoomLatest.current;
+        const from = panNowRef.current;
+        const to = clamp(z, {
+          x: from.x + g.vx * FLING_MS,
+          y: from.y + g.vy * FLING_MS,
+        });
+        if (Math.abs(to.x - from.x) + Math.abs(to.y - from.y) < 4) {
+          setPan(from);
+          return;
+        }
+        panAnim.stopAnimation();
+        const id = panAnim.addListener((value) => {
+          panNowRef.current = value;
+        });
+        Animated.timing(panAnim, {
+          toValue: to,
+          duration: FLING_DURATION_MS,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: false,
+        }).start(({ finished }) => {
+          panAnim.removeListener(id);
+          // Stopped by a new touch: that drag saves its own place.
+          if (finished) {
+            panNowRef.current = to;
+            setPan(to);
+          }
+        });
+      },
+      onPanResponderTerminate: () => {
+        setPan(panNowRef.current);
+        zoomLatest.current.onDraggingChange?.(false);
+      },
     }),
   );
+  const touchLockRef = useRef(false);
+  const releaseTouchLock = () => {
+    if (!touchLockRef.current) return;
+    touchLockRef.current = false;
+    zoomLatest.current.onDraggingChange?.(false);
+  };
   const [trackSize, setTrackSize] = useState<{
     width: number;
     height: number;
@@ -244,7 +325,6 @@ export default function VideoPreview({
     height: number;
   } | null>(null);
   const [isGeneratingFrames, setIsGeneratingFrames] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
 
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
@@ -333,6 +413,62 @@ export default function VideoPreview({
     onPlayheadChange?.(currentTime);
   }, [currentTime, onPlayheadChange]);
 
+  // A drag is going on (a ref: read in player events without waiting for
+  // a redraw).
+  const draggingRef = useRef(false);
+  const settleUntilRef = useRef(0);
+  const lastDragSeekRef = useRef(0);
+  /**
+   * While dragging the white ball: it follows the finger at once, but the
+   * video jumps only every DRAG_SEEK_MS (each jump is work for the phone).
+   */
+  // The white ball while it is dragged: moved directly (Animated), bigger.
+  const [ballX] = useState(() => new Animated.Value(0));
+  // The same for the progress bar under the video (its white ball).
+  const [barX] = useState(() => new Animated.Value(0));
+  // ...and for the white line on the layers timeline (source time / length).
+  const [layerFraction] = useState(() => new Animated.Value(0));
+  const barWidthRef = useRef(0);
+  const [ballDragging, setBallDragging] = useState(false);
+  const ballDragRef = useRef(false);
+  // Sets the small time label under the video during a drag (see LiveTime).
+  const liveTimeRef = useRef<((seconds: number | null) => void) | null>(null);
+  const dragPlayheadTo = (time: number) => {
+    const safeTime = Math.max(
+      trimStartRef.current,
+      Math.min(time, trimEndRef.current || durationRef.current),
+    );
+    currentTimeRef.current = safeTime;
+    // The ball moves straight away (no page redraw, which is slow on
+    // small phones); the time, the picture and the page follow a few
+    // times a second.
+    const map = stripRef.current;
+    const total = map.total || durationRef.current;
+    if (total > 0) {
+      const fraction = sourceToStrip(map, safeTime) / total;
+      ballX.setValue(fraction * timelineWidthRef.current);
+      barX.setValue(fraction * barWidthRef.current);
+    }
+    if (durationRef.current > 0) {
+      layerFraction.setValue(safeTime / durationRef.current);
+    }
+    if (!ballDragRef.current) {
+      ballDragRef.current = true;
+      setBallDragging(true);
+    }
+    // Only the picture and the small time label follow while dragging; the
+    // rest of the page (subtitles, layers...) is redrawn once on letting go
+    // — redrawing it during the drag made the ball stutter.
+    const now = clockMs();
+    if (now - lastDragSeekRef.current >= DRAG_SEEK_MS) {
+      lastDragSeekRef.current = now;
+      player.currentTime = safeTime;
+      liveTimeRef.current?.(
+        total > 0 ? sourceToStrip(map, safeTime) : safeTime,
+      );
+    }
+  };
+
   const setPlayheadTime = (time: number) => {
     const safeTime = Math.max(
       trimStartRef.current,
@@ -346,12 +482,22 @@ export default function VideoPreview({
 
   const pauseForDrag = () => {
     wasPlayingRef.current = player.playing;
+    draggingRef.current = true;
     playback.cancelStart();
     player.pause();
     setIsDragging(true);
   };
 
   const finishDrag = () => {
+    draggingRef.current = false;
+    if (ballDragRef.current) {
+      ballDragRef.current = false;
+      setBallDragging(false);
+      liveTimeRef.current?.(null);
+    }
+    // The player needs a moment to finish the last jump; until then it may
+    // still report the old place (the white ball would jump back).
+    settleUntilRef.current = clockMs() + 500;
     setIsDragging(false);
 
     if (wasPlayingRef.current) {
@@ -392,20 +538,69 @@ export default function VideoPreview({
     };
   }, [player]);
 
+  // Watchdog: after a speed change (slowed parts) Android's player can stay
+  // "playing" while its time stands still. Time not moving for a while
+  // while playing: a tiny jump to the same place gets it going again.
+  const stallRef = useRef({ time: -1, since: 0 });
   useEventListener(player, "timeUpdate", ({ currentTime: time }) => {
+    if (player.playing && player.status === "readyToPlay") {
+      const now = Date.now();
+      const stall = stallRef.current;
+      if (Math.abs(time - stall.time) > 0.001) {
+        stall.time = time;
+        stall.since = now;
+      } else if (now - stall.since > STALL_MS) {
+        stall.since = now + 2000;
+        // Speed first (a lost speed change is the usual cause), then
+        // pause, jump to the same place, wait until ready, play again.
+        playback.reapplyRate();
+        player.pause();
+        player.currentTime = time + 0.02;
+        const began = clockMs();
+        const timer = setInterval(() => {
+          const waited = clockMs() - began;
+          if (
+            (player.status === "readyToPlay" && waited >= 150) ||
+            waited > 2000
+          ) {
+            clearInterval(timer);
+            if (draggingRef.current) return;
+            // The speed may not have been taken: set it again, then play
+            // (still loading: it starts when ready).
+            playback.reapplyRate();
+            player.play();
+          }
+        }, 50);
+      }
+    }
     playback.onVideoTime(time);
-    if (isDragging) return;
+    if (isDragging || draggingRef.current) return;
+    // Just after a drag: ignore old places still reported by the player.
+    if (
+      Date.now() < settleUntilRef.current &&
+      Math.abs(time - currentTimeRef.current) > 0.3
+    )
+      return;
 
     if (time < trimStartRef.current) {
       setPlayheadTime(trimStartRef.current);
       return;
     }
 
-    if (trimEndRef.current > 0 && time >= trimEndRef.current) {
+    // Stop at the end of the selection — and a moment before the real end
+    // of the video: a player that runs off the end gets stuck at the next
+    // speed change after playing again (slowed parts).
+    const stopAt =
+      durationRef.current > 0
+        ? Math.min(trimEndRef.current, durationRef.current - END_MARGIN)
+        : trimEndRef.current;
+    if (trimEndRef.current > 0 && time >= stopAt) {
       currentTimeRef.current = trimEndRef.current;
       setCurrentTime(trimEndRef.current);
       player.pause();
-      player.currentTime = trimEndRef.current;
+      endedRef.current = true;
+      // Shown at the end, but the player itself stays just before it.
+      player.currentTime = Math.min(trimEndRef.current, stopAt);
       return;
     }
 
@@ -561,11 +756,37 @@ export default function VideoPreview({
     return stripToSource(map, position * map.total);
   };
 
-  const seekTimeline = (locationX: number) => {
-    if (!durationRef.current || !timelineWidthRef.current) return;
-
-    setPlayheadTime(timeFromTimelineX(locationX));
-  };
+  // Touch the thumbnail strip anywhere and slide: the white ball follows
+  // the finger at once (a tap alone jumps there). Created once; the
+  // handlers read the latest values from refs.
+  const stripTouchXRef = useRef(0);
+  // eslint-disable-next-line react-hooks/refs
+  const [stripResponder] = useState(() =>
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (event) => {
+        if (!durationRef.current || !timelineWidthRef.current) return;
+        stripTouchXRef.current = event.nativeEvent.locationX;
+        pauseForDrag();
+        lastDragSeekRef.current = 0;
+        dragPlayheadTo(timeFromTimelineX(stripTouchXRef.current));
+      },
+      onPanResponderMove: (_, gesture) => {
+        if (!draggingRef.current) return;
+        dragPlayheadTo(timeFromTimelineX(stripTouchXRef.current + gesture.dx));
+      },
+      onPanResponderRelease: (_, gesture) => {
+        if (!draggingRef.current) return;
+        setPlayheadTime(timeFromTimelineX(stripTouchXRef.current + gesture.dx));
+        finishDrag();
+      },
+      onPanResponderTerminate: () => {
+        if (draggingRef.current) finishDrag();
+      },
+    }),
+  );
 
   const updateTrimStart = (time: number) => {
     const maxStart = Math.max(0, trimEndRef.current - MIN_TRIM_DURATION);
@@ -591,12 +812,44 @@ export default function VideoPreview({
     }
   };
 
-  const seekToPosition = (locationX: number) => {
-    if (!duration || !barWidth) return;
-
-    const position = Math.max(0, Math.min(locationX / barWidth, 1));
-    setPlayheadTime(position * duration);
+  // The progress bar under the video: touch and slide its white ball (or
+  // anywhere on the bar); the ball follows the finger at once.
+  const barTimeFromX = (x: number) => {
+    const width = barWidthRef.current;
+    const map = stripRef.current;
+    const total = map.total || durationRef.current;
+    if (!width || !total) return 0;
+    const position = Math.max(0, Math.min(x / width, 1));
+    return stripToSource(map, position * total);
   };
+  const barTouchXRef = useRef(0);
+  // eslint-disable-next-line react-hooks/refs
+  const [barResponder] = useState(() =>
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (event) => {
+        if (!durationRef.current || !barWidthRef.current) return;
+        barTouchXRef.current = event.nativeEvent.locationX;
+        pauseForDrag();
+        lastDragSeekRef.current = 0;
+        dragPlayheadTo(barTimeFromX(barTouchXRef.current));
+      },
+      onPanResponderMove: (_, gesture) => {
+        if (!draggingRef.current) return;
+        dragPlayheadTo(barTimeFromX(barTouchXRef.current + gesture.dx));
+      },
+      onPanResponderRelease: (_, gesture) => {
+        if (!draggingRef.current) return;
+        setPlayheadTime(barTimeFromX(barTouchXRef.current + gesture.dx));
+        finishDrag();
+      },
+      onPanResponderTerminate: () => {
+        if (draggingRef.current) finishDrag();
+      },
+    }),
+  );
 
   const seekBy = (seconds: number) => {
     setPlayheadTime(currentTimeRef.current + seconds);
@@ -670,7 +923,7 @@ export default function VideoPreview({
           beginStripDrag(currentTimeRef.current);
         },
         onPanResponderMove: (_, gestureState) => {
-          setPlayheadTime(stripDragTime(gestureState.dx));
+          dragPlayheadTo(stripDragTime(gestureState.dx));
         },
         onPanResponderRelease: (_, gestureState) => {
           setPlayheadTime(stripDragTime(gestureState.dx));
@@ -825,7 +1078,19 @@ export default function VideoPreview({
     setPan({ x: 0, y: 0 });
   };
   const zoomTransform = {
-    transform: [{ translateX: pan.x }, { translateY: pan.y }, { scale: zoom }],
+    transform: [
+      { translateX: panAnim.x },
+      { translateY: panAnim.y },
+      { scale: zoomAnim },
+    ],
+  };
+  // Boxes on the picture are placed for `pan`; while dragging they move by
+  // the difference, together with the picture.
+  const overlayShift = {
+    transform: [
+      { translateX: Animated.subtract(panAnim.x, pan.x) },
+      { translateY: Animated.subtract(panAnim.y, pan.y) },
+    ],
   };
   const zoomedRect: VideoContentRect = {
     x: areaSize.width / 2 + zoom * (contentRect.x - areaSize.width / 2) + pan.x,
@@ -967,6 +1232,16 @@ export default function VideoPreview({
             : styles.videoContainer
         }
         {...zoomPan.panHandlers}
+        // Zoomed: a finger on the picture never scrolls the page (locked
+        // from the first touch, also when a box on the picture takes it).
+        onTouchStart={() => {
+          if (zoomLatest.current.zoom > 1) {
+            touchLockRef.current = true;
+            zoomLatest.current.onDraggingChange?.(true);
+          }
+        }}
+        onTouchEnd={releaseTouchLock}
+        onTouchCancel={releaseTouchLock}
         onLayout={(event) =>
           setAreaSize({
             width: event.nativeEvent.layout.width,
@@ -978,29 +1253,37 @@ export default function VideoPreview({
           // The blur boxes blur this view live. TextureView: a SurfaceView's
           // picture can't be captured for blurring.
           <liveBlur.BlurTargetView ref={blurTargetRef} style={styles.video}>
-            <View
+            <Animated.View
               style={[styles.zoomLayer, zoomTransform]}
               pointerEvents="none"
             >
               {mainPicture(true)}
-            </View>
+            </Animated.View>
           </liveBlur.BlurTargetView>
         ) : (
-          <View style={[styles.zoomLayer, zoomTransform]} pointerEvents="none">
+          <Animated.View
+            style={[styles.zoomLayer, zoomTransform]}
+            pointerEvents="none"
+          >
             {mainPicture(false)}
-          </View>
+          </Animated.View>
         )}
 
         {/* The ref object is handed over (read later by the blur view),
             not read here. */}
-        {/* eslint-disable-next-line react-hooks/refs */}
-        {videoOverlay?.({
-          currentTime,
-          rect: zoomedRect,
-          mainRect: zoomedMainRect,
-          isPlaying,
-          blurTarget: liveBlur ? blurTargetRef : null,
-        })}
+        <Animated.View
+          style={[StyleSheet.absoluteFill, overlayShift]}
+          pointerEvents="box-none"
+        >
+          {/* eslint-disable-next-line react-hooks/refs */}
+          {videoOverlay?.({
+            currentTime,
+            rect: zoomedRect,
+            mainRect: zoomedMainRect,
+            isPlaying,
+            blurTarget: liveBlur ? blurTargetRef : null,
+          })}
+        </Animated.View>
 
         {/* Zoom (view only: the exported video is not zoomed). */}
         <View style={styles.zoomBar}>
@@ -1054,30 +1337,46 @@ export default function VideoPreview({
         </View>
 
         {/* Playback Progress */}
-        <Pressable
+        <View
           style={styles.progressTouchArea}
-          onLayout={(event) => setBarWidth(event.nativeEvent.layout.width)}
-          onPress={(event) => seekToPosition(event.nativeEvent.locationX)}
+          onLayout={(event) => {
+            barWidthRef.current = event.nativeEvent.layout.width;
+          }}
+          {...barResponder.panHandlers}
         >
-          <View style={styles.progressTrack}>
-            <View
-              style={[styles.progressFill, { width: `${progress * 100}%` }]}
+          <View style={styles.progressTrack} pointerEvents="none">
+            <Animated.View
+              style={[
+                styles.progressFill,
+                { width: ballDragging ? barX : `${progress * 100}%` },
+              ]}
             />
-            <View
-              style={[styles.progressThumb, { left: `${progress * 100}%` }]}
+            <Animated.View
+              style={[
+                styles.progressThumb,
+                ballDragging && styles.progressThumbBig,
+                { left: ballDragging ? barX : `${progress * 100}%` },
+              ]}
             />
           </View>
-        </Pressable>
+        </View>
 
         <View style={styles.timeRow}>
-          <Text style={styles.timeText}>
-            {formatTime(sourceToStrip(strip, currentTime))}
-          </Text>
+          <LiveTime
+            seconds={sourceToStrip(strip, currentTime)}
+            setterRef={liveTimeRef}
+            format={formatTime}
+            style={styles.timeText}
+          />
           <Text style={styles.durationText}>{formatTime(stripTotal)}</Text>
         </View>
       </View>
 
-      {aboveTimeline?.({ currentTime, duration })}
+      {aboveTimeline?.({
+        currentTime,
+        duration,
+        dragFraction: ballDragging ? layerFraction : null,
+      })}
 
       {/* Trimming Timeline */}
       <View style={styles.timelineContainer}>
@@ -1102,10 +1401,11 @@ export default function VideoPreview({
               timelineWidthRef.current = width;
             }}
           >
-            {/* Tapping the thumbnail strip seeks; drag controls sit above it. */}
-            <Pressable
+            {/* Touch / slide on the thumbnail strip moves the white ball;
+                drag controls sit above it. */}
+            <View
               style={styles.framesPressable}
-              onPress={(event) => seekTimeline(event.nativeEvent.locationX)}
+              {...stripResponder.panHandlers}
             >
               <View style={styles.framesRow} pointerEvents="none">
                 {timelineFrames.map((frame, index) => (
@@ -1117,7 +1417,7 @@ export default function VideoPreview({
                   />
                 ))}
               </View>
-            </Pressable>
+            </View>
 
             {/* Dimmed areas outside the selected range */}
             <View
@@ -1225,21 +1525,31 @@ export default function VideoPreview({
             </View>
 
             {/* White playhead: independent drag target */}
-            <View
+            <Animated.View
               {...playheadPanResponder.panHandlers}
               style={[
                 styles.playheadTouchArea,
                 {
-                  left: playheadLeft,
+                  left: ballDragging ? ballX : playheadLeft,
                   marginLeft: -PLAYHEAD_TOUCH_WIDTH / 2,
                 },
               ]}
             >
               <View style={styles.playhead}>
-                <View style={styles.playheadTop} />
-                <View style={styles.playheadLine} />
+                <View
+                  style={[
+                    styles.playheadTop,
+                    ballDragging && styles.playheadTopBig,
+                  ]}
+                />
+                <View
+                  style={[
+                    styles.playheadLine,
+                    ballDragging && styles.playheadLineBig,
+                  ]}
+                />
               </View>
-            </View>
+            </Animated.View>
 
             {/* The selected part's blue handles, on both sides. */}
             {duration > 0 &&
@@ -1305,6 +1615,37 @@ export default function VideoPreview({
       {belowTimeline?.({ currentTime, duration })}
     </View>
   );
+}
+
+/**
+ * The time under the video. During a drag it is set directly (setterRef),
+ * so only this label redraws, not the whole preview.
+ */
+function LiveTime({
+  seconds,
+  setterRef,
+  format,
+  style,
+}: {
+  seconds: number;
+  setterRef: RefObject<((seconds: number | null) => void) | null>;
+  format: (seconds: number) => string;
+  style: TextStyle;
+}) {
+  const [dragSeconds, setDragSeconds] = useState<number | null>(null);
+  useEffect(() => {
+    setterRef.current = setDragSeconds;
+    return () => {
+      setterRef.current = null;
+    };
+  }, [setterRef]);
+  // A new time from the page (after the drag): show that again.
+  const [lastSeconds, setLastSeconds] = useState(seconds);
+  if (lastSeconds !== seconds) {
+    setLastSeconds(seconds);
+    setDragSeconds(null);
+  }
+  return <Text style={style}>{format(dragSeconds ?? seconds)}</Text>;
 }
 
 const styles = StyleSheet.create({
@@ -1439,6 +1780,13 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     backgroundColor: "#FFFFFF",
     marginLeft: -6,
+  },
+  // While dragging: bigger, easy to see under the finger.
+  progressThumbBig: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    marginLeft: -11,
   },
   timeRow: {
     flexDirection: "row",
@@ -1599,6 +1947,14 @@ const styles = StyleSheet.create({
     width: 2,
     backgroundColor: "#FFFFFF",
   },
+  // While dragging: bigger, easy to see under the finger.
+  playheadTopBig: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    marginTop: -4,
+  },
+  playheadLineBig: { width: 3 },
   emptyTimeline: {
     color: "#777780",
     fontSize: 12,

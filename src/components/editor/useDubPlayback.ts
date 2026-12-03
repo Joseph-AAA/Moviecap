@@ -1,4 +1,5 @@
 /* eslint-disable react-hooks/immutability -- expo-video players are controlled by setting their properties. */
+import { useEventListener } from "expo";
 import { useVideoPlayer, type VideoPlayer } from "expo-video";
 import { useEffect, useRef, useState } from "react";
 
@@ -17,6 +18,17 @@ const MAX_DRIFT = 0.25;
 const MAX_PLAY_DRIFT = 0.6;
 /** After jumping the voice, wait this long before checking it again. */
 const JUMP_SETTLE_MS = 1500;
+/** At least this long between two speed changes of the video (ms). */
+const RATE_GAP_MS = 250;
+/** Check this long after a speed change that the player took it (ms). */
+const RATE_CHECK_MS = 300;
+/** Time now (ms), for timers and callbacks. */
+const nowMs = () => Date.now();
+/** Gentle catch-up: start above this gap (s), stop below NUDGE_STOP. */
+const NUDGE_START = 0.08;
+const NUDGE_STOP = 0.03;
+/** How much faster/slower the voice plays while catching up (8%). */
+const NUDGE = 0.08;
 
 /**
  * Plays the Burmese voice track alongside the video (same timeline):
@@ -42,6 +54,8 @@ export function useDubPlayback(
     mixing?: boolean;
     /** Whole-video speed (1 = normal): video and voice play faster/slower together. */
     speed?: number;
+    /** The white ball is being dragged: the voice waits until it is let go. */
+    dragging?: boolean;
   },
 ) {
   const { trackUri, currentTime, originalVolume, voiceVolume } = options;
@@ -106,6 +120,33 @@ export function useDubPlayback(
     voice.volume = Math.max(0, Math.min(1, voiceVolume));
   }, [voice, voiceVolume]);
 
+  // Original sound at 0: switch its track off completely. Muted sound was
+  // still processed, and on some phones that got stuck when the speed
+  // changed (slowed parts): the video hung, "loading" for ever.
+  const originalOff =
+    (Boolean(trackUri) || Boolean(options.mixing)) && originalVolume <= 0;
+  const [tracksVersion, setTracksVersion] = useState(0);
+  useEventListener(player, "sourceLoad", () => setTracksVersion((v) => v + 1));
+  // (The player reports no chosen track until one is set, so remember
+  // what was set here instead of reading it back.)
+  const audioOffRef = useRef(false);
+  useEffect(() => {
+    try {
+      if (originalOff) {
+        player.audioTrack = null;
+        audioOffRef.current = true;
+      } else if (audioOffRef.current) {
+        const first = player.availableAudioTracks[0];
+        if (first) {
+          player.audioTrack = first;
+          audioOffRef.current = false;
+        }
+      }
+    } catch (error) {
+      console.warn("Could not switch the original sound:", error);
+    }
+  }, [player, originalOff, tracksVersion]);
+
   // When the voice was last jumped (it needs a moment to start again).
   const lastJumpRef = useRef(0);
   // playTogether is starting the voice first: leave it alone meanwhile.
@@ -130,16 +171,38 @@ export function useDubPlayback(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice, player, trackUri, isPlaying, partsKey]);
 
+  // The gentle catch-up rate now applied to the voice (1 = none).
+  const nudgeRef = useRef(1);
   // Stay in step (seeks, scrubbing, small drift while playing). Not
   // during a hold: the voice goes on while the picture stands still.
   useEffect(() => {
-    if (!trackUri || hold || voice.status === "loading") return;
+    if (!trackUri || hold || options.dragging || voice.status === "loading")
+      return;
     // The video's real time (the screen's time can be a moment old, e.g.
     // just after tapping a subtitle line).
     const expected = voiceTimeFor(player.currentTime);
     if (startingRef.current) return;
-    const allowed = voice.playing || isPlaying ? MAX_PLAY_DRIFT : MAX_DRIFT;
-    if (Math.abs(voice.currentTime - expected) <= allowed) return;
+    const playing = voice.playing || isPlaying;
+    const gap = voice.currentTime - expected;
+    if (playing) {
+      // Small gap: catch up gently — the voice plays a little slower (it
+      // is ahead) or faster (behind) until it is back in step. No jump,
+      // so no skipped words; the subtitles match the voice again.
+      const nudge =
+        Math.abs(gap) < NUDGE_STOP
+          ? 1
+          : Math.abs(gap) > NUDGE_START
+            ? gap > 0
+              ? 1 - NUDGE
+              : 1 + NUDGE
+            : nudgeRef.current;
+      if (nudge !== nudgeRef.current) {
+        nudgeRef.current = nudge;
+        voice.playbackRate = speed * nudge;
+      }
+    }
+    const allowed = playing ? MAX_PLAY_DRIFT : MAX_DRIFT;
+    if (Math.abs(gap) <= allowed) return;
     // After a start or jump the voice needs a moment to sound again, so
     // don't judge it (and jump again) straight away — that skipped words.
     const now = Date.now();
@@ -147,7 +210,7 @@ export function useDubPlayback(
     lastJumpRef.current = now;
     voice.currentTime = expected;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voice, trackUri, currentTime, partsKey, hold]);
+  }, [voice, trackUri, currentTime, partsKey, hold, options.dragging]);
 
   // Slowed parts: the video plays slower there (sound keeps its pitch);
   // the whole-video speed applies on top, to the voice too. (Freezes are
@@ -157,8 +220,50 @@ export function useDubPlayback(
       currentTime,
       parts.filter((p) => !p.pause),
     ) * speed;
+  // The video's speed. expo-video sends a new speed to the player in the
+  // background and, when the player confirms a speed, sets it again — a
+  // late confirmation of the OLD speed can overwrite the new one (and they
+  // bounce): the video hung, still at the old speed. So: one change at a
+  // time, a gap between changes, and a check that the new speed was taken.
   const appliedRateRef = useRef<number | null>(null);
+  const wantedRateRef = useRef(rate);
+  const lastRateSetRef = useRef(0);
+  const rateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rateTriesRef = useRef(0);
   useEffect(() => {
+    // Once (setting it again with every speed sent an extra change).
+    player.preservesPitch = true;
+  }, [player]);
+  const applyRate = () => {
+    rateTimerRef.current = null;
+    const want = wantedRateRef.current;
+    const wait = RATE_GAP_MS - (nowMs() - lastRateSetRef.current);
+    if (wait > 0) {
+      rateTimerRef.current = setTimeout(applyRate, wait);
+      return;
+    }
+    lastRateSetRef.current = nowMs();
+    appliedRateRef.current = want;
+    player.playbackRate = want;
+    rateTimerRef.current = setTimeout(() => {
+      rateTimerRef.current = null;
+      const wanted = wantedRateRef.current;
+      if (Math.abs(player.playbackRate - wanted) <= 0.001) {
+        rateTriesRef.current = 0;
+        return;
+      }
+      if (rateTriesRef.current++ < 5) applyRate();
+    }, RATE_CHECK_MS);
+  };
+  /** Set the speed again (after the video got stuck). */
+  const reapplyRate = () => {
+    if (rateTimerRef.current) clearTimeout(rateTimerRef.current);
+    rateTriesRef.current = 0;
+    lastRateSetRef.current = 0;
+    applyRate();
+  };
+  useEffect(() => {
+    wantedRateRef.current = rate;
     if (
       appliedRateRef.current !== null &&
       Math.abs(appliedRateRef.current - rate) < 0.001
@@ -167,15 +272,20 @@ export function useDubPlayback(
     // Applied just AFTER this update (not in the middle of it): changing
     // the rate makes the player report the time again, which must not
     // start a new update while this one is still running (endless loop).
-    const timer = setTimeout(() => {
-      appliedRateRef.current = rate;
-      player.preservesPitch = true;
-      player.playbackRate = rate;
-    }, 0);
-    return () => clearTimeout(timer);
+    if (rateTimerRef.current) clearTimeout(rateTimerRef.current);
+    rateTriesRef.current = 0;
+    rateTimerRef.current = setTimeout(applyRate, 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [player, rate]);
+  useEffect(
+    () => () => {
+      if (rateTimerRef.current) clearTimeout(rateTimerRef.current);
+    },
+    [],
+  );
   useEffect(() => {
     voice.preservesPitch = true;
+    nudgeRef.current = 1;
     if (Math.abs(voice.playbackRate - speed) > 0.001)
       voice.playbackRate = speed;
   }, [voice, speed]);
@@ -273,5 +383,6 @@ export function useDubPlayback(
     onVideoTime,
     playTogether,
     cancelStart,
+    reapplyRate,
   };
 }
