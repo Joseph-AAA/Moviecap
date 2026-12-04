@@ -1112,20 +1112,13 @@ export default function VideoPreview({
       { scale: zoomAnim },
     ],
   };
-  // Boxes on the picture are placed for `pan`; while dragging they move by
-  // the difference, together with the picture.
-  const overlayShift = {
-    transform: [
-      { translateX: Animated.subtract(panAnim.x, pan.x) },
-      { translateY: Animated.subtract(panAnim.y, pan.y) },
-    ],
-  };
+  // Boxes on the picture are placed for the zoom only, and the whole layer
+  // moves with the picture's own place (the same value). Nothing switches
+  // over when a drag ends, so they never blink in the wrong place.
+  const overlayShift = { transform: panAnim.getTranslateTransform() };
   const zoomedRect: VideoContentRect = {
-    x: areaSize.width / 2 + zoom * (contentRect.x - areaSize.width / 2) + pan.x,
-    y:
-      areaSize.height / 2 +
-      zoom * (contentRect.y - areaSize.height / 2) +
-      pan.y,
+    x: areaSize.width / 2 + zoom * (contentRect.x - areaSize.width / 2),
+    y: areaSize.height / 2 + zoom * (contentRect.y - areaSize.height / 2),
     width: contentRect.width * zoom,
     height: contentRect.height * zoom,
   };
@@ -1168,8 +1161,8 @@ export default function VideoPreview({
     };
   })();
   const toZoomed = (r: VideoContentRect): VideoContentRect => ({
-    x: areaSize.width / 2 + zoom * (r.x - areaSize.width / 2) + pan.x,
-    y: areaSize.height / 2 + zoom * (r.y - areaSize.height / 2) + pan.y,
+    x: areaSize.width / 2 + zoom * (r.x - areaSize.width / 2),
+    y: areaSize.height / 2 + zoom * (r.y - areaSize.height / 2),
     width: r.width * zoom,
     height: r.height * zoom,
   });
