@@ -109,7 +109,11 @@ import {
   saveGeminiKey,
   saveMyDefaultPreset,
   saveProjectEdit,
+  updateProjectVideoInfo,
 } from "@/services/database";
+import { createProjectThumbnail } from "@/services/thumbnailService";
+import { isFragmentedMp4, repairVideoIfNeeded } from "@/services/videoRepair";
+import { createProjectDirectory } from "@/services/videoStorage";
 import {
   isAiDubOn,
   applyDefaultEdit,
@@ -220,6 +224,8 @@ export default function EditorScreen() {
 
   const [project, setProject] = useState<VideoProject | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  // Rewriting a streaming (fragmented) MP4 before it can be opened.
+  const [preparingVideo, setPreparingVideo] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Non-destructive edit settings (the original video is never changed).
@@ -284,6 +290,30 @@ export default function EditorScreen() {
 
         if (!savedProject) {
           throw new Error("Project not found.");
+        }
+
+        // A streaming (fragmented) MP4 imported before this fix: the player
+        // can't tell its length, so rewrite it once as a normal MP4.
+        if (await isFragmentedMp4(savedProject.originalUri)) {
+          if (isActive) setPreparingVideo(true);
+          const repaired = await repairVideoIfNeeded(savedProject.originalUri);
+          if (repaired) {
+            const thumbnailUri = savedProject.thumbnailUri
+              ? null
+              : await createProjectThumbnail(
+                  savedProject.originalUri,
+                  createProjectDirectory(savedProject.id),
+                ).catch(() => null);
+            const durationMs = repaired.duration * 1000;
+            await updateProjectVideoInfo(
+              savedProject.id,
+              thumbnailUri,
+              durationMs,
+            ).catch(() => {});
+            if (thumbnailUri) savedProject.thumbnailUri = thumbnailUri;
+            if (durationMs > 0) savedProject.duration = durationMs;
+          }
+          if (isActive) setPreparingVideo(false);
         }
 
         if (isActive) {
@@ -1577,11 +1607,14 @@ export default function EditorScreen() {
       </View>
 
       {isLoading ? (
-        <ActivityIndicator
-          size="large"
-          color={C.primary}
-          style={styles.loader}
-        />
+        <View style={styles.loader}>
+          <ActivityIndicator size="large" color={C.primary} />
+          {preparingVideo && (
+            <Text style={styles.preparingText}>
+              Preparing video… (once, for this video)
+            </Text>
+          )}
+        </View>
       ) : error ? (
         <View style={styles.messageContainer}>
           <Text style={styles.message}>{error}</Text>
@@ -2096,6 +2129,13 @@ const styles = StyleSheet.create({
   },
   loader: {
     flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 12,
+  },
+  preparingText: {
+    color: C.secondaryText,
+    fontSize: 14,
   },
   messageContainer: {
     flex: 1,
