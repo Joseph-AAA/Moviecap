@@ -162,6 +162,8 @@ const PLAYHEAD_TOUCH_WIDTH = 40;
 const PART_HANDLE_TOUCH_WIDTH = 30;
 /** Finger movement (px) still counted as a tap on a strip handle. */
 const TAP_SLOP = 6;
+/** No length from the player after this long: the video can't be opened. */
+const LOAD_TIMEOUT_MS = 20000;
 
 export default function VideoPreview({
   uri,
@@ -218,6 +220,22 @@ export default function VideoPreview({
   });
   const isPlaying = playback.isPlaying;
   const [duration, setDuration] = useState(0);
+  // The player never opened the video (error, or no length after a while):
+  // say so instead of a page that waits forever.
+  const [loadFailed, setLoadFailed] = useState(false);
+  useEventListener(player, "statusChange", ({ status, error }) => {
+    if (status === "error" && durationRef.current <= 0) {
+      console.warn("The video could not be opened:", error?.message);
+      setLoadFailed(true);
+    }
+  });
+  useEffect(() => {
+    if (duration > 0) return;
+    const timer = setTimeout(() => {
+      if (durationRef.current <= 0) setLoadFailed(true);
+    }, LOAD_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [duration]);
 
   const [timelineFrames, setTimelineFrames] = useState<VideoThumbnail[]>([]);
   // Player area size and the video's picture size, to locate the picture
@@ -636,9 +654,6 @@ export default function VideoPreview({
 
   // Set when playback runs off the end of the video (see handlePlayPause).
   const endedRef = useRef(false);
-  // Bumped when a new source of the same length loads (original <-> edited),
-  // so the timeline thumbnails are regenerated from the new picture.
-  const [sourceVersion, setSourceVersion] = useState(0);
   useEventListener(player, "playToEnd", () => {
     endedRef.current = true;
   });
@@ -666,7 +681,8 @@ export default function VideoPreview({
       if (sameLength) {
         player.currentTime = currentTimeRef.current;
         endedRef.current = false;
-        setSourceVersion((v) => v + 1);
+        // The strip pictures stay: effects never move anything in time, so
+        // the original's pictures are right for the edited preview too.
         return;
       }
 
@@ -727,7 +743,7 @@ export default function VideoPreview({
     return () => {
       isActive = false;
     };
-  }, [duration, player, sourceVersion, stripKey]);
+  }, [duration, player, stripKey]);
 
   const formatTime = (seconds: number) => {
     if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
@@ -1205,6 +1221,18 @@ export default function VideoPreview({
             transitions={effectsPreview.transitions}
           />
         )}
+        {loadFailed && duration <= 0 && (
+          <View style={styles.loadFailed} pointerEvents="none">
+            <Text style={styles.loadFailedTitle}>
+              This video can&apos;t be played on this phone
+            </Text>
+            <Text style={styles.loadFailedText}>
+              The file may be damaged or in a format the phone can&apos;t
+              read. Try saving it again (for example as a normal MP4) and
+              import it again.
+            </Text>
+          </View>
+        )}
       </View>
     );
     if (!bg || !mainBox) return video;
@@ -1674,6 +1702,29 @@ function LiveTime({
 }
 
 const styles = StyleSheet.create({
+  loadFailed: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 20,
+    gap: 8,
+    backgroundColor: "rgba(0,0,0,0.75)",
+  },
+  loadFailedTitle: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  loadFailedText: {
+    color: "#D4D4D8",
+    fontSize: 13,
+    textAlign: "center",
+  },
   container: {
     width: "100%",
     backgroundColor: "#000000",

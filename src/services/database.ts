@@ -201,6 +201,29 @@ export async function updateProjectName(
   );
 }
 
+/** After a video file was repaired: its new thumbnail and length (ms). */
+export async function updateProjectVideoInfo(
+  id: string,
+  thumbnailUri: string | null,
+  durationMs: number,
+): Promise<void> {
+  await initializeDatabase();
+  const db = await getDatabase();
+
+  await db.runAsync(
+    `UPDATE projects
+     SET thumbnailUri = COALESCE(?, thumbnailUri),
+         duration = CASE WHEN ? > 0 THEN ? ELSE duration END,
+         updatedAt = ?
+     WHERE id = ?`,
+    thumbnailUri,
+    durationMs,
+    durationMs,
+    new Date().toISOString(),
+    id,
+  );
+}
+
 export async function updateProjectExportedUri(
   id: string,
   exportedUri: string,

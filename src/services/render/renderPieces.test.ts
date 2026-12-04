@@ -12,6 +12,7 @@ import {
 } from "../timeline/editTimeline.ts";
 import {
   buildConcatList,
+  buildCopyJoinArgs,
   buildFinalArgs,
   buildPieceArgs,
   planPieces,
@@ -297,5 +298,64 @@ describe("transition effects", () => {
         assert.match(graph, /xfade=transition=\w+:duration=3:offset=0\[v\]/);
       }
     }
+  });
+});
+
+describe("preview quick join (no second encode)", () => {
+  it("copies the joined pieces and the range's original sound", () => {
+    const args = buildCopyJoinArgs({
+      listPath: "/c/list.txt",
+      inputPath: "/v/in.mp4",
+      outputPath: "/c/out.mp4",
+      rangeStart: 0,
+      duration: 647.2,
+      hasAudio: true,
+    });
+    assert.deepEqual(args, [
+      "-y",
+      "-f",
+      "concat",
+      "-safe",
+      "0",
+      "-i",
+      "/c/list.txt",
+      "-ss",
+      "0",
+      "-t",
+      "647.2",
+      "-i",
+      "/v/in.mp4",
+      "-map",
+      "0:v:0",
+      "-map",
+      "1:a:0",
+      "-c:a",
+      "copy",
+      "-c:v",
+      "copy",
+      "-movflags",
+      "+faststart",
+      "/c/out.mp4",
+    ]);
+  });
+
+  it("a video without sound uses only the pieces", () => {
+    const args = buildCopyJoinArgs({
+      listPath: "l",
+      inputPath: "i",
+      outputPath: "o",
+      rangeStart: 2,
+      duration: 5,
+      hasAudio: false,
+    });
+    assert.equal(args.includes("i"), false);
+    assert.deepEqual(args.slice(-6), [
+      "0:v:0",
+      "-c:v",
+      "copy",
+      "-movflags",
+      "+faststart",
+      "o",
+    ]);
   });
 });

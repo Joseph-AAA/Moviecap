@@ -448,6 +448,48 @@ export function videoCodecArgs(
       ];
 }
 
+/**
+ * Edit-page preview only: join the finished pieces WITHOUT encoding the
+ * picture again (stream copy), plus the original sound of the range (also
+ * copied). Much faster than the final encode; the export never uses it.
+ */
+export function buildCopyJoinArgs(input: {
+  listPath: string;
+  inputPath: string;
+  outputPath: string;
+  rangeStart: number;
+  duration: number;
+  hasAudio: boolean;
+}): string[] {
+  return [
+    "-y",
+    "-f",
+    "concat",
+    "-safe",
+    "0",
+    "-i",
+    input.listPath,
+    ...(input.hasAudio
+      ? [
+          "-ss",
+          num(input.rangeStart, 3),
+          "-t",
+          num(input.duration, 3),
+          "-i",
+          input.inputPath,
+        ]
+      : []),
+    "-map",
+    "0:v:0",
+    ...(input.hasAudio ? ["-map", "1:a:0", "-c:a", "copy"] : []),
+    "-c:v",
+    "copy",
+    "-movflags",
+    "+faststart",
+    input.outputPath,
+  ];
+}
+
 /** Contents of the concat-demuxer list file. */
 export function buildConcatList(piecePaths: string[]): string {
   return (

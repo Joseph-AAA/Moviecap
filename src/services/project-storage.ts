@@ -10,6 +10,7 @@ import {
   saveProject,
 } from "@/services/database";
 import { createProjectThumbnail } from "@/services/thumbnailService";
+import { repairVideoIfNeeded } from "@/services/videoRepair";
 import type { ProjectExport, VideoProject } from "@/types/project";
 import { File } from "expo-file-system";
 
@@ -49,6 +50,10 @@ export async function createVideoProject(
       }
     }
 
+    // 2b. A streaming (fragmented) MP4 has no length and can't be seeked by
+    // the phone's player: rewrite it as a normal MP4 (no quality change).
+    const repaired = await repairVideoIfNeeded(originalFile.uri);
+
     // 3. Generate and permanently store the thumbnail.
     const thumbnailUri = await createProjectThumbnail(
       originalFile.uri,
@@ -63,7 +68,7 @@ export async function createVideoProject(
       name: video.fileName || "Untitled Project",
       originalUri: originalFile.uri,
       thumbnailUri,
-      duration: video.duration ?? 0,
+      duration: (repaired?.duration ?? 0) * 1000 || video.duration || 0, // ms
       fileSize: video.fileSize ?? originalFile.size ?? 0,
       width: video.width || null,
       height: video.height || null,

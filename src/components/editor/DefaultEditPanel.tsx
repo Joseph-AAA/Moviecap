@@ -21,12 +21,6 @@ interface DefaultEditPanelProps {
   canSaveAsMine: boolean;
 }
 
-function formatTimestamp(seconds: number) {
-  const total = Math.floor(seconds);
-  const minutes = Math.floor(total / 60);
-  return `${String(minutes).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
-}
-
 /**
  * Apply / Unapply Default card for the Edit page. It only shows and requests
  * changes; the screen owns saving (so the database stays the single source
@@ -290,54 +284,12 @@ export default function DefaultEditPanel({
       )}
 
       {defaultEdit && timeline && config && (
-        <View style={{ gap: 10 }}>
-          {/* Segment strip: widths proportional to each segment's length. */}
-          <View
-            style={{
-              flexDirection: "row",
-              height: 34,
-              borderRadius: 8,
-              overflow: "hidden",
-              gap: 2,
-            }}
-          >
-            {defaultEdit.segments.map((segment, index) => (
-              <View
-                key={segment.id}
-                style={{
-                  flex: segment.end - segment.start,
-                  backgroundColor: index % 2 === 0 ? C.elevated : "#2F2B3D",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Text
-                  numberOfLines={1}
-                  style={{ color: C.text, fontSize: 10, fontWeight: "600" }}
-                >
-                  {Math.round(segment.end - segment.start)}s
-                </Text>
-              </View>
-            ))}
-          </View>
-
-          <Text style={{ color: C.secondaryText, fontSize: 12 }}>
-            {defaultEdit.segments.length} segments ·{" "}
-            {defaultEdit.transitions.length} transitions · length stays{" "}
-            {formatClipDuration(timeline.outputDuration)}
-          </Text>
-
-          {defaultEdit.freezes.map((freeze) => (
-            <Text
-              key={freeze.id}
-              style={{ color: C.primaryLight, fontSize: 12 }}
-            >
-              ❄ Freeze {formatTimestamp(freeze.sourceTime)}–
-              {formatTimestamp(freeze.sourceTime + freeze.duration)} · zoom to{" "}
-              {freeze.zoomTo}× · audio continues
-            </Text>
-          ))}
-        </View>
+        <Text style={{ color: C.secondaryText, fontSize: 12 }}>
+          {defaultEdit.segments.length} segments ·{" "}
+          {defaultEdit.transitions.length} transitions ·{" "}
+          {defaultEdit.freezes.length} freezes · length stays{" "}
+          {formatClipDuration(timeline.outputDuration)}
+        </Text>
       )}
     </View>
   );

@@ -13,6 +13,7 @@ import MoviecapFfmpeg, {
 import { addProjectExport, getProjectExports } from "@/services/database";
 import {
   buildConcatList,
+  buildCopyJoinArgs,
   buildFinalArgs,
   buildPieceArgs,
   outputFps,
@@ -137,6 +138,27 @@ interface RenderJob {
   /** Render smaller than the source (for quick previews). */
   maxWidth?: number;
   /**
+   * Render with the SHORT side at most this big (for quick previews; a
+   * landscape video stays wide enough to look clear).
+   */
+  maxShortSide?: number;
+  /** At least this video bitrate (a small preview must not turn mushy). */
+  minVideoBitrate?: number;
+  /** Fewer frames per second than the source (for quick previews). */
+  maxFps?: number;
+  /**
+   * Keep finished pieces here and reuse them next time (Edit-page preview):
+   * after a small change only the pieces that changed are made again.
+   */
+  pieceCache?: Directory;
+  /** Pieces made at the same time (Edit-page preview; exports use 1). */
+  parallelPieces?: number;
+  /**
+   * Join the pieces without encoding them again (Edit-page preview only;
+   * falls back to the normal final encode if it fails).
+   */
+  joinWithoutEncoding?: boolean;
+  /**
    * Draw the background (cut, smaller main video over it). Only the real
    * export: the editor shows the background live.
    */
@@ -176,7 +198,9 @@ function startRender(job: RenderJob): RenderHandle {
 
   const jobId = `job-${Date.now()}`;
   const timeline = cropTimeline(buildTimeline(config), range.start, range.end);
-  let sessionId: number | null = null;
+  // FFmpeg runs of this job still going (several while pieces are made in
+  // parallel). Ids arrive with a run's first progress.
+  const sessionIds = new Set<number>();
   let cancelled = false;
 
   // Progress inside the current FFmpeg run (frames rendered so far).
@@ -184,22 +208,38 @@ function startRender(job: RenderJob): RenderHandle {
   let progressSpan = 0;
   let runFrames = 1;
   let fps = 30;
+  // While pieces are made: frames finished, and frames inside each run.
+  let piecePhase = false;
+  let pieceFramesDone = 0;
+  let pieceFramesTotal = 1;
+  const liveFrames = new Map<number, number>();
 
   const subscription = native.addListener("onProgress", (event) => {
     if (event.jobId !== jobId) return;
-    sessionId = event.sessionId;
-    const inRun = Math.min(
-      1,
-      ((event.timeMs / 1000) * fps) / Math.max(1, runFrames),
-    );
+    sessionIds.add(event.sessionId);
+    const framesInRun = (event.timeMs / 1000) * fps;
+    if (piecePhase) {
+      liveFrames.set(event.sessionId, framesInRun);
+      let live = 0;
+      for (const f of liveFrames.values()) live += f;
+      onProgress(
+        Math.min(
+          0.999,
+          Math.min(1, (pieceFramesDone + live) / pieceFramesTotal) *
+            PIECES_SHARE,
+        ),
+      );
+      return;
+    }
+    const inRun = Math.min(1, framesInRun / Math.max(1, runFrames));
     onProgress(Math.min(0.999, progressBase + progressSpan * inRun));
   });
 
   const run = async (args: string[]) => {
     if (cancelled) throw new RenderCancelledError();
-    // A new FFmpeg run: its session id arrives with its first progress.
-    sessionId = null;
-    await native.execute(jobId, args);
+    const result = await native.execute(jobId, args);
+    sessionIds.delete(result.sessionId);
+    liveFrames.delete(result.sessionId);
     if (cancelled) throw new RenderCancelledError();
   };
 
@@ -213,16 +253,28 @@ function startRender(job: RenderJob): RenderHandle {
 
       const inputPath = toFsPath(config.sourceUri);
       const probe = await native.probe(inputPath);
-      const scale =
+      const shortSide = Math.min(probe.width, probe.height);
+      const scale = Math.min(
+        1,
         job.maxWidth && probe.width > job.maxWidth
           ? job.maxWidth / probe.width
-          : 1;
+          : 1,
+        job.maxShortSide && shortSide > job.maxShortSide
+          ? job.maxShortSide / shortSide
+          : 1,
+      );
       const source: SourceInfo = {
         width: even(probe.width * scale),
         height: even(probe.height * scale),
-        frameRate: probe.frameRate,
+        frameRate:
+          job.maxFps && probe.frameRate > job.maxFps
+            ? job.maxFps
+            : probe.frameRate,
         hasAudio: probe.hasAudio,
-        videoBitrate: probe.videoBitrate * scale * scale,
+        videoBitrate: Math.max(
+          probe.videoBitrate * scale * scale,
+          job.minVideoBitrate ?? 0,
+        ),
       };
       fps = outputFps(source);
 
@@ -232,33 +284,122 @@ function startRender(job: RenderJob): RenderHandle {
         throw new Error("The selected range is empty.");
 
       workDir.create({ intermediates: true, idempotent: true });
+      // Where each piece was written (a reused cached piece keeps its place).
+      const piecePaths = new Map<number, string>();
       const piecePath = (i: number) =>
+        piecePaths.get(i) ??
         toFsPath(
           new File(workDir, `piece-${String(i).padStart(4, "0")}.mp4`).uri,
         );
+      const cache = job.pieceCache ?? null;
+      if (cache) {
+        cache.create({ intermediates: true, idempotent: true });
+        newestCacheJob.set(cache.uri, jobId);
+      }
+      // Cached pieces this render uses (the others are removed at the end).
+      const usedCacheFiles = new Set<string>();
 
       const renderAll = async (encoder: VideoEncoder) => {
         if (job.audioOnly) return; // no picture needed
-        let framesDone = 0;
-        for (const piece of pieces) {
-          progressBase = (framesDone / totalFrames) * PIECES_SHARE;
-          progressSpan = (piece.frames / totalFrames) * PIECES_SHARE;
-          runFrames = piece.frames;
-          await run(
-            buildPieceArgs({
-              piece,
-              source,
-              inputPath,
-              outputPath: piecePath(piece.index),
-              encoder,
-              previousPiecePath: piece.transitionIn
-                ? piecePath(piece.transitionIn.fromPiece)
-                : undefined,
-            }),
-          );
-          framesDone += piece.frames;
-          onProgress((framesDone / totalFrames) * PIECES_SHARE);
+        const argsFor = (
+          piece: (typeof pieces)[number],
+          outputPath: string,
+          previousPiecePath?: string,
+        ) =>
+          buildPieceArgs({
+            piece,
+            source,
+            inputPath,
+            outputPath,
+            encoder,
+            previousPiecePath,
+          });
+        // Cache name of each piece: what it is made from (its FFmpeg
+        // command, with the piece before it for a transition).
+        const keys = new Map<number, string>();
+        if (cache) {
+          for (const piece of pieces) {
+            const fromPiece = piece.transitionIn?.fromPiece;
+            keys.set(
+              piece.index,
+              pieceCacheKey(
+                argsFor(
+                  piece,
+                  "OUT",
+                  fromPiece !== undefined
+                    ? `PIECE:${keys.get(fromPiece) ?? "?"}`
+                    : undefined,
+                ),
+              ),
+            );
+          }
         }
+
+        const makePiece = async (piece: (typeof pieces)[number]) => {
+          const fromPiece = piece.transitionIn?.fromPiece;
+          const previous = () =>
+            fromPiece !== undefined ? piecePath(fromPiece) : undefined;
+          const key = keys.get(piece.index);
+          if (cache && key) {
+            const cached = new File(cache, `${key}.mp4`);
+            usedCacheFiles.add(`${key}.mp4`);
+            if (!(cached.exists && cached.size > 0)) {
+              // Written under this render's own name first: a piece cut off
+              // half-way is never reused, and an older preview that is still
+              // stopping never writes into the same file.
+              const partial = new File(cache, `${key}.${jobId}.part.mp4`);
+              await run(argsFor(piece, toFsPath(partial.uri), previous()));
+              if (cached.exists && cached.size > 0) partial.delete();
+              else {
+                if (cached.exists) cached.delete();
+                // move() is ASYNC: wait, or the next piece can't find it.
+                await partial.move(cached);
+              }
+            }
+            piecePaths.set(piece.index, toFsPath(cached.uri));
+          } else {
+            await run(argsFor(piece, piecePath(piece.index), previous()));
+          }
+          pieceFramesDone += piece.frames;
+          onProgress((pieceFramesDone / totalFrames) * PIECES_SHARE);
+        };
+
+        piecePhase = true;
+        pieceFramesDone = 0;
+        pieceFramesTotal = totalFrames;
+        liveFrames.clear();
+        // A few workers take the pieces in order. A transition piece waits
+        // for the piece it fades from (always an earlier one).
+        const finished = new Map<number, Promise<void>>();
+        let next = 0;
+        let failed = false;
+        const worker = async () => {
+          while (!failed && !cancelled && next < pieces.length) {
+            const piece = pieces[next++];
+            const work = (async () => {
+              const fromPiece = piece.transitionIn?.fromPiece;
+              if (fromPiece !== undefined) await finished.get(fromPiece);
+              await makePiece(piece);
+            })();
+            finished.set(piece.index, work);
+            try {
+              await work;
+            } catch (error) {
+              failed = true;
+              throw error;
+            }
+          }
+        };
+        const workers = Math.max(1, Math.min(job.parallelPieces ?? 1, 4));
+        // Wait for EVERY run to stop before failing (the software retry
+        // must not overlap runs still writing).
+        const results = await Promise.allSettled(
+          Array.from({ length: workers }, worker),
+        );
+        piecePhase = false;
+        const failure = results.find((r) => r.status === "rejected");
+        if (failure) throw (failure as PromiseRejectedResult).reason;
+        if (cancelled) throw new RenderCancelledError();
       };
 
       if (job.audioOnly) {
@@ -463,29 +604,70 @@ function startRender(job: RenderJob): RenderHandle {
               end: toOutput(Math.min(range.end, s.end)) - outputStart,
             })),
         });
-      try {
-        if (job.audioOnly) {
-          await run(finalArgs("mpeg4"));
-        } else {
-          await run(finalArgs(encoder));
+      // Preview: the pieces already ARE the picture; just join them and add
+      // the sound. Only when nothing changes the length (commentary pauses
+      // need the full final step).
+      let joined = false;
+      if (
+        job.joinWithoutEncoding &&
+        !job.audioOnly &&
+        Math.abs(finalDuration - timeline.outputDuration) < 0.05
+      ) {
+        try {
+          await run(
+            buildCopyJoinArgs({
+              listPath: toFsPath(listFile.uri),
+              inputPath,
+              outputPath: toFsPath(output.uri),
+              rangeStart: range.start,
+              duration: timeline.outputDuration,
+              hasAudio: source.hasAudio,
+            }),
+          );
+          joined = output.exists && output.size > 0;
+        } catch (error) {
+          if (cancelled || isCancelError(error))
+            throw new RenderCancelledError();
+          console.warn("Quick join failed, encoding instead:", error);
         }
-      } catch (error) {
-        if (
-          cancelled ||
-          isCancelError(error) ||
-          encoder === "mpeg4" ||
-          job.audioOnly
-        )
-          throw error;
-        console.warn(
-          "Hardware encoder failed on the final step, using software:",
-          error,
-        );
-        await run(finalArgs("mpeg4"));
       }
+      if (!joined)
+        try {
+          if (job.audioOnly) {
+            await run(finalArgs("mpeg4"));
+          } else {
+            await run(finalArgs(encoder));
+          }
+        } catch (error) {
+          if (
+            cancelled ||
+            isCancelError(error) ||
+            encoder === "mpeg4" ||
+            job.audioOnly
+          )
+            throw error;
+          console.warn(
+            "Hardware encoder failed on the final step, using software:",
+            error,
+          );
+          await run(finalArgs("mpeg4"));
+        }
 
       if (!output.exists || output.size === 0) {
         throw new Error("Rendering finished but no video was written.");
+      }
+
+      // Keep only the pieces of this edit (older edits' pieces go). Only the
+      // newest preview tidies: a newer one may be using other pieces.
+      if (cache && newestCacheJob.get(cache.uri) === jobId) {
+        try {
+          for (const item of cache.list()) {
+            if (item instanceof File && !usedCacheFiles.has(item.name))
+              item.delete();
+          }
+        } catch (cleanupError) {
+          console.warn("Could not tidy the preview pieces:", cleanupError);
+        }
       }
 
       await job.afterSuccess?.(finalDuration);
@@ -515,10 +697,10 @@ function startRender(job: RenderJob): RenderHandle {
     done,
     cancel: () => {
       cancelled = true;
-      // Only OUR run. Never cancel(null): that stops ALL FFmpeg work on the
-      // phone (an export, the voice, the recap). Without an id yet, the
-      // run stops at the next step (checked after every run).
-      if (sessionId !== null) native.cancel(sessionId);
+      // Only OUR runs. Never cancel(null): that stops ALL FFmpeg work on the
+      // phone (an export, the voice, the recap). A run without an id yet
+      // stops at the next step (checked after every run).
+      for (const id of sessionIds) native.cancel(id);
     },
   };
 }
@@ -610,7 +792,32 @@ export function renderProjectAudio(
   return handle;
 }
 
-const EDITED_PREVIEW_MAX_WIDTH = 480;
+/**
+ * Edit-page preview only (the export is always full size): short side 360 px
+ * (640×360 landscape, 360×640 portrait), never below 600 kb/s.
+ */
+const EDITED_PREVIEW_SHORT_SIDE = 360;
+const EDITED_PREVIEW_MIN_BITRATE = 600_000;
+const EDITED_PREVIEW_MAX_FPS = 24;
+/** Preview pieces made at the same time (small pieces: start-up dominates). */
+const EDITED_PREVIEW_PARALLEL = 3;
+
+/** The newest render using each piece cache (only it may tidy the cache). */
+const newestCacheJob = new Map<string, string>();
+
+/** Name for a cached preview piece: a hash of the command that makes it. */
+function pieceCacheKey(args: string[]): string {
+  const text = args.join("");
+  // Two different 32-bit hashes together: no clashes in practice.
+  let a = 5381;
+  let b = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = ((a << 5) + a + c) | 0;
+    b = Math.imul(b ^ c, 0x01000193);
+  }
+  return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+}
 
 /** Short stable hash of what affects the picture (not timestamps). */
 function editFingerprint(config: EditConfig): string {
@@ -633,7 +840,7 @@ function editFingerprint(config: EditConfig): string {
 }
 
 /**
- * The whole edited video, rendered small (480 px wide) for the Edit page
+ * The whole edited video, rendered small (short side 360 px, max 24 fps) for the Edit page
  * player, so effects are seen exactly as exported without exporting.
  * Effects never change timing, so it lines up 1:1 with the original.
  * Cached per project + edit: reopening an unchanged edit is instant.
@@ -656,9 +863,12 @@ export function renderEditedPreview(
       onProgress(1);
       return { done: Promise.resolve(output.uri), cancel: () => {} };
     }
-    // Only one preview per project: remove previews of older edits.
-    if (folder.exists) folder.delete();
+    // Only one preview per project: remove previews of older edits (the
+    // reusable pieces stay, in "pieces").
     folder.create({ intermediates: true, idempotent: true });
+    for (const item of folder.list()) {
+      if (item instanceof File) item.delete();
+    }
   } catch (error) {
     console.warn("Could not prepare the preview folder:", error);
   }
@@ -668,7 +878,12 @@ export function renderEditedPreview(
     range: { start: 0, end: config.sourceDuration },
     output: partial,
     onProgress,
-    maxWidth: EDITED_PREVIEW_MAX_WIDTH,
+    maxShortSide: EDITED_PREVIEW_SHORT_SIDE,
+    minVideoBitrate: EDITED_PREVIEW_MIN_BITRATE,
+    maxFps: EDITED_PREVIEW_MAX_FPS,
+    parallelPieces: EDITED_PREVIEW_PARALLEL,
+    joinWithoutEncoding: true,
+    pieceCache: new Directory(folder, "pieces"),
     // move() updates `partial` to point at the final name, which startRender
     // then returns.
     afterSuccess: () => partial.move(output),
