@@ -103,11 +103,12 @@ export const ALL_TRANSITION_KINDS: TransitionKind[] = [
 export const LONG_VIDEO_SECONDS = 60;
 
 /**
- * Apply Default pattern (decided with the user, Dec 2026), the same for
- * every video length:
- *   ❄ zoom-in freeze 3 s at 0:03, then wait 2 s, 🌊 wave 3 s, wait 2 s,
- *   freeze 3 s, ... (freeze 0:03, wave 0:08, freeze 0:13, wave 0:18, ...).
- * As many as fit the video; one that doesn't fit before the end is left out.
+ * Apply Default pattern (decided with the user, Dec 2026), for every video
+ * length: the first effect at 0:03, then one every 2 s effect + 2 s wait
+ * (0:03, 0:07, 0:11 …). Each one is randomly a 🌊 wave (2 s) or a ❄ zoom-in
+ * freeze (2 s), but never two freezes in a row and at most two waves in a
+ * row. As many as fit the video; one that doesn't fit before the end is
+ * left out.
  */
 export const DEFAULT_PATTERN = {
   /** Before the first effect. */
@@ -115,20 +116,44 @@ export const DEFAULT_PATTERN = {
   /** Between effects. */
   wait: 2,
   transitionKind: "wave" as TransitionKind,
-  transitionSeconds: 3,
-  freezeSeconds: 3,
-  /** Effects in one round, in order. */
-  round: ["freeze", "transition"] as const,
+  transitionSeconds: 2,
+  freezeSeconds: 2,
+  /** At most this many waves in a row (then a freeze). */
+  maxWavesInRow: 2,
 };
 
 /**
- * Build the complete Default Edit for a video from a seed. Deterministic:
- * the same seed always gives the same edit (so reopening never changes it).
- *
- * An effect is placed at every `step` seconds (6, 12, 18 … or 15, 30, 45 …).
- * Each one is randomly a transition or a freeze. A freeze that wouldn't
- * fit before the end becomes a transition; nothing is placed in the last
- * MIN_CUT_EDGE_DISTANCE seconds.
+ * The kind of each effect, picked at random from `random` (seeded): never
+ * two freezes in a row, at most `maxWaves` waves in a row.
+ */
+export function pickDefaultKinds(
+  count: number,
+  random: () => number,
+  maxWaves = DEFAULT_PATTERN.maxWavesInRow,
+): ("freeze" | "transition")[] {
+  const kinds: ("freeze" | "transition")[] = [];
+  let waves = 0;
+  for (let i = 0; i < count; i++) {
+    const previous = kinds[i - 1];
+    const kind =
+      previous === "freeze"
+        ? "transition"
+        : waves >= maxWaves
+          ? "freeze"
+          : random() < 0.5
+            ? "freeze"
+            : "transition";
+    waves = kind === "transition" ? waves + 1 : 0;
+    kinds.push(kind);
+  }
+  return kinds;
+}
+
+/**
+ * Build the complete Default Edit for a video from a seed (DEFAULT_PATTERN).
+ * Deterministic: the same seed always gives the same edit (so reopening
+ * never changes it); Apply Default again uses a new seed (a new order).
+ * Nothing is placed in the last MIN_CUT_EDGE_DISTANCE seconds.
  */
 export function generateDefaultEdit(
   duration: number,
@@ -140,9 +165,20 @@ export function generateDefaultEdit(
   const freezes: FreezeEffect[] = [];
   const last = duration - MIN_CUT_EDGE_DISTANCE;
 
+  // Waves and freezes are the same length, so the effect times are fixed; only the
+  // kinds are random.
+  const slots = Math.max(
+    0,
+    Math.floor(
+      (last - p.firstWait - Math.max(p.freezeSeconds, p.transitionSeconds)) /
+        (Math.max(p.freezeSeconds, p.transitionSeconds) + p.wait),
+    ) + 1,
+  );
+  const kinds = pickDefaultKinds(slots + 1, createRandom(seed));
+
   let at = p.firstWait;
   for (let index = 1; ; index++) {
-    const kind = p.round[(index - 1) % p.round.length];
+    const kind = kinds[index - 1] ?? "transition";
     const length = kind === "freeze" ? p.freezeSeconds : p.transitionSeconds;
     // Stop when the effect wouldn't fit (whole) before the end.
     if (at + length > last) break;

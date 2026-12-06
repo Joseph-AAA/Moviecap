@@ -23,7 +23,9 @@ import {
   listTransitionSlots,
   removeCustomTransition,
   setCustomTransition,
+  DEFAULT_PATTERN,
   generateDefaultEdit,
+  pickDefaultKinds,
   mapSourceToOutput,
   parseEditConfig,
   resolveTransitions,
@@ -36,43 +38,54 @@ function config(duration: number): EditConfig {
   return createEmptyEditConfig("file:///video.mp4", duration, NOW);
 }
 
-describe("Apply Default pattern (freeze 0:03, then 2 s gaps: wave 3 s, freeze 3 s, ...)", () => {
-  const plan = (duration: number) => {
-    const edit = generateDefaultEdit(duration, 1, NOW);
+describe("Apply Default pattern (0:03, then every 4 s: random wave / freeze, 2 s each)", () => {
+  const plan = (duration: number, seed = 1) => {
+    const edit = generateDefaultEdit(duration, seed, NOW);
     return [
-      ...edit.transitions.map((t) => `wave@${t.at}/${t.duration}:${t.kind}`),
-      ...edit.freezes.map((f) => `freeze@${f.sourceTime}/${f.duration}`),
-    ].sort((a, b) => Number(a.split("@")[1].split("/")[0]) - Number(b.split("@")[1].split("/")[0]));
+      ...edit.transitions.map((t) => ({ at: t.at, kind: "wave", len: t.duration })),
+      ...edit.freezes.map((f) => ({ at: f.sourceTime, kind: "freeze", len: f.duration })),
+    ].sort((a, b) => a.at - b.at);
   };
 
-  it("30 s video: freeze 0:03, wave 0:08, freeze 0:13, wave 0:18, freeze 0:23", () => {
-    assert.deepEqual(plan(30), [
-      "freeze@3/3",
-      "wave@8/3:wave",
-      "freeze@13/3",
-      "wave@18/3:wave",
-      "freeze@23/3",
-      // A wave at 0:28 would end at 0:31: past the end, left out.
+  it("effects at 0:03, 0:07, 0:11 … each 2 s long (2 s normal between), as many as fit", () => {
+    assert.deepEqual(plan(30).map((e) => e.at), [3, 7, 11, 15, 19, 23, 27]);
+    plan(30).forEach((e) => assert.equal(e.len, 2));
+    assert.equal(plan(10).length, 2); // 0:07 + 2 s = 9 <= 9.5
+    assert.equal(plan(6).length, 1); // 0:03 + 2 s = 5 <= 5.5
+    assert.equal(plan(5).length, 0);
+    assert.equal(plan(60).length, 14);
+  });
+
+  it("never two freezes in a row, never more than two waves in a row", () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const kinds = plan(300, seed).map((e) => e.kind).join(",");
+      assert.ok(!kinds.includes("freeze,freeze"), `seed ${seed}: ${kinds}`);
+      assert.ok(!kinds.includes("wave,wave,wave"), `seed ${seed}: ${kinds}`);
+    }
+  });
+
+  it("random per video: different seeds give different orders", () => {
+    const orders = new Set(
+      [1, 2, 3, 4, 5, 6, 7, 8].map((seed) =>
+        plan(120, seed).map((e) => e.kind[0]).join(""),
+      ),
+    );
+    assert.ok(orders.size > 1);
+  });
+
+  it("pickDefaultKinds follows the rules for any random numbers", () => {
+    assert.deepEqual(pickDefaultKinds(5, () => 0), [
+      "freeze", "transition", "freeze", "transition", "freeze",
+    ]);
+    assert.deepEqual(pickDefaultKinds(6, () => 0.9), [
+      "transition", "transition", "freeze", "transition", "transition", "freeze",
     ]);
   });
 
-  it("as many as fit: an effect that doesn't fit before the end is left out", () => {
-    assert.deepEqual(plan(10), ["freeze@3/3"]); // wave 0:08-0:11 > 9.5
-    assert.deepEqual(plan(6), []); // 0:03 + 3 s > 5.5
-    assert.equal(plan(11.5).length, 2);
-    assert.equal(plan(60).length, 11);
-  });
-
-  it("freezes zoom in; the same for every seed (a fixed pattern)", () => {
-    const edit = generateDefaultEdit(180, 7, NOW);
-    edit.freezes.forEach((f) => assert.ok(f.zoomTo > f.zoomFrom));
-    assert.deepEqual(plan(180), (() => {
-      const other = generateDefaultEdit(180, 99, NOW);
-      return [
-        ...other.transitions.map((t) => `wave@${t.at}/${t.duration}:${t.kind}`),
-        ...other.freezes.map((f) => `freeze@${f.sourceTime}/${f.duration}`),
-      ].sort((a, b) => Number(a.split("@")[1].split("/")[0]) - Number(b.split("@")[1].split("/")[0]));
-    })());
+  it("freezes zoom in", () => {
+    generateDefaultEdit(180, 7, NOW).freezes.forEach((f) =>
+      assert.ok(f.zoomTo > f.zoomFrom),
+    );
   });
 
   it("segments cover the whole video and the edit is reproducible from its seed", () => {
@@ -150,11 +163,13 @@ describe("buildTimeline", () => {
         if (i > 0) assert.equal(item.sourceStart, timeline.items[i - 1].sourceEnd);
       });
 
-      // Each freeze item replaces exactly its 3 s stretch.
+      // Each freeze item replaces exactly its stretch (DEFAULT_PATTERN length).
       const freezeItems = timeline.items.filter((item) => item.type === "freeze");
       assert.equal(freezeItems.length, applied.defaultEdit!.freezes.length);
       freezeItems.forEach((item) =>
-        assert.ok(Math.abs(item.sourceEnd - item.sourceStart - 3) < 0.001),
+        assert.ok(
+          Math.abs(item.sourceEnd - item.sourceStart - DEFAULT_PATTERN.freezeSeconds) < 0.001,
+        ),
       );
     }
   });

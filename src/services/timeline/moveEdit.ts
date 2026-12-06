@@ -1,0 +1,224 @@
+/**
+ * ✋ Move a part: long-press a part on the strip and drop it between two
+ * other parts. The main video FILE is saved again with the parts in the new
+ * order (see moveArgs / moveParts), so every time in the edit is a time on
+ * that new file. This file changes the edit to match:
+ * - each part keeps its id, mirror, sound, shortened ends...; only its
+ *   place changes;
+ * - everything that starts inside a part goes with that part (subtitles,
+ *   voice lines, blur, text, logos, video layers, transitions, freezes);
+ * - something that starts inside a part but runs past its end is cut at
+ *   the part's end (it would hang over the wrong scene), except a layer
+ *   that lasts until the video's end: that one stays as it is;
+ * - your own audio (music) and the background stay: they belong to the
+ *   whole video.
+ * Pure (no React Native imports) so it runs in `npm test`.
+ */
+import type {
+  DubTrack,
+  EditConfig,
+  FreezeEffect,
+  Segment,
+  TransitionEffect,
+  VideoPart,
+} from "../../types/edit.ts";
+import { partIndexAt, partsOf } from "./parts.ts";
+
+const round = (v: number) => Math.round(v * 1000) / 1000;
+const same = (a: number, b: number) => Math.abs(a - b) < 0.0005;
+/** "Until the end" (a layer ending this close to the video's end). */
+const END_SLACK = 0.05;
+
+/** The parts after moving `partId` to place `toIndex` (0 = first). */
+export interface PartMove {
+  /** The new parts, in the new order, with their times on the new file. */
+  parts: VideoPart[];
+  /**
+   * The stretches of the CURRENT file to write, in the new order (parts
+   * that stay next to each other are one stretch).
+   */
+  pieces: { start: number; end: number }[];
+}
+
+/**
+ * Move a part. `toIndex` is its place in the new order (0 = first). null:
+ * nothing to move (one part, unknown part, or the same place).
+ */
+export function planPartMove(
+  config: EditConfig,
+  partId: string,
+  toIndex: number,
+): PartMove | null {
+  const parts = partsOf(config);
+  const from = parts.findIndex((p) => p.id === partId);
+  if (parts.length < 2 || from === -1) return null;
+  const to = Math.max(0, Math.min(parts.length - 1, Math.round(toIndex)));
+  if (to === from) return null;
+
+  const order = parts.filter((p) => p.id !== partId);
+  order.splice(to, 0, parts[from]);
+
+  const pieces: { start: number; end: number }[] = [];
+  for (const p of order) {
+    const last = pieces[pieces.length - 1];
+    if (last && same(last.end, p.start)) last.end = p.end;
+    else pieces.push({ start: p.start, end: p.end });
+  }
+
+  const videoEnd = parts[parts.length - 1].end;
+  let t = 0;
+  const moved = order.map((p, i) => {
+    const start = round(t);
+    t += p.end - p.start;
+    const end = i === order.length - 1 ? videoEnd : round(t);
+    return { ...p, start, end };
+  });
+  return { parts: moved, pieces };
+}
+
+/**
+ * Moves times from one order of parts to another (parts matched by id; a
+ * part missing from `to` stays where it is).
+ */
+export function partMapper(
+  from: VideoPart[],
+  to: VideoPart[],
+  duration: number,
+) {
+  const shift = from.map((p) => {
+    const there = to.find((q) => q.id === p.id);
+    return there ? there.start - p.start : 0;
+  });
+  const point = (t: number) => {
+    const i = partIndexAt(from, t);
+    return i === -1 ? t : round(t + shift[i]);
+  };
+  /** null: keep it as it is (a layer lasting until the end). */
+  const range = (
+    start: number,
+    end: number,
+    untilEndStays: boolean,
+  ): { start: number; end: number } | null => {
+    const i = partIndexAt(from, start);
+    if (i === -1) return { start, end };
+    const j = Math.max(i, partIndexAt(from, Math.max(start, end - 0.0005)));
+    // Next-door parts that moved by the same amount move as one.
+    let k = i;
+    while (k < j && same(shift[k + 1], shift[i])) k++;
+    if (k === j) return { start: round(start + shift[i]), end: round(end + shift[i]) };
+    if (untilEndStays && end >= duration - END_SLACK) return null;
+    return {
+      start: round(start + shift[i]),
+      end: round(Math.min(end, from[k].end) + shift[i]),
+    };
+  };
+  return { point, range };
+}
+
+type Mapper = ReturnType<typeof partMapper>;
+
+function moveLayers<T extends { start: number; end: number }>(
+  items: T[] | undefined,
+  map: Mapper,
+): T[] | undefined {
+  return items?.map((item) => {
+    const r = map.range(item.start, item.end, true);
+    return r ? { ...item, ...r } : item;
+  });
+}
+
+function moveTransitions(items: TransitionEffect[], map: Mapper) {
+  return items.map((t) => ({ ...t, at: map.point(t.at) }));
+}
+
+function moveFreezes(items: FreezeEffect[], map: Mapper) {
+  return items.map((f) => {
+    const r = map.range(f.sourceTime, f.sourceTime + f.duration, false);
+    return r
+      ? { ...f, sourceTime: r.start, duration: round(r.end - r.start) }
+      : f;
+  });
+}
+
+/** Default cut points move with their parts; the pieces are rebuilt in order. */
+function moveSegments(
+  segments: Segment[],
+  map: Mapper,
+  duration: number,
+): Segment[] {
+  const starts = segments
+    .map((s) => ({ id: s.id, start: s.start <= 0.0005 ? 0 : map.point(s.start) }))
+    .sort((a, b) => a.start - b.start)
+    .filter((s, i, all) => i === 0 || !same(s.start, all[i - 1].start));
+  if (starts.length > 0) starts[0].start = 0;
+  return starts.map((s, i) => ({
+    id: s.id,
+    start: s.start,
+    end: i + 1 < starts.length ? starts[i + 1].start : duration,
+  }));
+}
+
+/** AI Dub lines (shown and deleted) go with their parts; never "stay". */
+export function moveDub(dub: DubTrack, map: Mapper): DubTrack {
+  const lines = <T extends { start: number; end: number }>(items: T[]) =>
+    items.map((s) => ({ ...s, ...(map.range(s.start, s.end, false) ?? {}) }));
+  return {
+    ...dub,
+    segments: lines(dub.segments).sort((a, b) => a.start - b.start),
+    deleted: dub.deleted ? lines(dub.deleted) : dub.deleted,
+  };
+}
+
+/**
+ * The edit once the main video is saved again with `parts` (from
+ * planPartMove) as the new file `uri`.
+ */
+export function applyPartMove(
+  config: EditConfig,
+  parts: VideoPart[],
+  uri: string,
+): EditConfig {
+  const duration = config.sourceDuration;
+  const map = partMapper(partsOf(config), parts, duration);
+  const def = config.defaultEdit;
+  return {
+    ...config,
+    sourceUri: uri,
+    parts,
+    defaultEdit: def
+      ? {
+          ...def,
+          segments: moveSegments(def.segments, map, duration),
+          transitions: moveTransitions(def.transitions, map),
+          freezes: moveFreezes(def.freezes, map),
+        }
+      : def,
+    custom: {
+      ...config.custom,
+      transitions: moveTransitions(config.custom.transitions, map),
+      freezes: moveFreezes(config.custom.freezes, map),
+      blurs: moveLayers(config.custom.blurs, map) ?? [],
+      texts: moveLayers(config.custom.texts, map),
+      images: moveLayers(config.custom.images, map),
+      videos: moveLayers(config.custom.videos, map),
+      // audios: your music stays where it is.
+    },
+    dub: config.dub ? moveDub(config.dub, map) : config.dub,
+  };
+}
+
+/**
+ * ↶ Undo / ↷ Redo of a change of the main video file: AI Dub is not part
+ * of Undo (it keeps its own), so its lines are moved to match the parts of
+ * the edit being restored.
+ */
+export function dubForParts(
+  dub: DubTrack,
+  current: EditConfig,
+  target: EditConfig,
+): DubTrack {
+  return moveDub(
+    dub,
+    partMapper(partsOf(current), partsOf(target), current.sourceDuration),
+  );
+}

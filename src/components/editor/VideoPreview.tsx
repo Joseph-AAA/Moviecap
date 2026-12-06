@@ -19,6 +19,7 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  Vibration,
   View,
   type TextStyle,
 } from "react-native";
@@ -91,6 +92,11 @@ interface VideoPreviewProps {
   /** A part's blue handle was moved to source time `time` (on release). */
   onPartEdge?: (partId: string, side: "start" | "end", time: number) => void;
   /**
+   * ✋ A part was long-pressed on the strip and dropped at place `toIndex`
+   * (0 = first) among the parts.
+   */
+  onMovePart?: (partId: string, toIndex: number) => void;
+  /**
    * ⇋ Mirror: parts shown flipped left <-> right (source times). Only the
    * main picture flips; the background and everything on top stay normal.
    */
@@ -162,6 +168,10 @@ const PLAYHEAD_TOUCH_WIDTH = 40;
 const PART_HANDLE_TOUCH_WIDTH = 30;
 /** Finger movement (px) still counted as a tap on a strip handle. */
 const TAP_SLOP = 6;
+/** Hold a finger this long on a part (without sliding) to pick it up. */
+const LONG_PRESS_MS = 450;
+/** A picked-up part is drawn at least this wide (pixels), even a tiny one. */
+const LIFTED_MIN_WIDTH = 64;
 /** No length from the player after this long: the video can't be opened. */
 const LOAD_TIMEOUT_MS = 20000;
 
@@ -177,6 +187,7 @@ export default function VideoPreview({
   aboveTimeline,
   parts,
   onPartEdge,
+  onMovePart,
   mirrored,
   partVolumes,
   belowTimeline,
@@ -392,11 +403,13 @@ export default function VideoPreview({
   const removedRef = useRef<{ start: number; end: number }[]>([]);
   const stripRef = useRef<StripMap>({ spans: [], total: 0 });
   const onPartEdgeRef = useRef(onPartEdge);
+  const onMovePartRef = useRef(onMovePart);
   useEffect(() => {
     partsRef.current = parts ?? [];
     removedRef.current = removed;
     stripRef.current = strip;
     onPartEdgeRef.current = onPartEdge;
+    onMovePartRef.current = onMovePart;
   });
   const edgeDragRef = useRef<{
     part: VideoPart;
@@ -778,9 +791,110 @@ export default function VideoPreview({
     return stripToSource(map, position * map.total);
   };
 
+  // ✋ Long-press a part on the strip (finger still), then drag it: it
+  // lifts, a yellow line shows where it will go, and letting go there
+  // moves it (onMovePart). Reads only refs (used by the strip responder).
+  const [partMove, setPartMove] = useState<{
+    id: string;
+    from: number;
+    to: number;
+    /** Finger place on the strip (0..1). */
+    x: number;
+  } | null>(null);
+  const partMoveRef = useRef<typeof partMove>(null);
+  // The strip's width in pixels (the picked-up part is drawn in pixels).
+  const [stripWidth, setStripWidth] = useState(0);
+  const longPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopLongPress = () => {
+    if (longPressRef.current) clearTimeout(longPressRef.current);
+    longPressRef.current = null;
+  };
+  const updatePartMove = (next: typeof partMove) => {
+    partMoveRef.current = next;
+    setPartMove(next);
+  };
+  /** Where a part dropped at finger place `x` (0..1) goes: its new index. */
+  const dropIndexAt = (id: string, x: number) => {
+    const map = stripRef.current;
+    const place = x * map.total;
+    const others = partsRef.current.filter((p) => p.id !== id);
+    return others.filter((p) => {
+      const span = keptSpan(p);
+      const middle =
+        (sourceToStrip(map, span.from) + sourceToStrip(map, span.to)) / 2;
+      return middle < place;
+    }).length;
+  };
+  /** Finger page X -> place on the strip (0..1). */
+  const stripFraction = (pageX: number) =>
+    Math.max(
+      0,
+      Math.min(
+        1,
+        (pageX - stripPageXRef.current) / Math.max(timelineWidthRef.current, 1),
+      ),
+    );
+  /** Pick up part `index` (finger at page X `pageX`). */
+  const startPartMove = (index: number, pageX: number) => {
+    const list = partsRef.current;
+    if (!timelineWidthRef.current || list.length < 2 || !onMovePartRef.current)
+      return;
+    const part = list[index];
+    if (!part || part.deleted) return;
+    // The touch was a scrub or a handle drag until now: stop it (and stay
+    // paused). A handle that moved a little goes back.
+    edgeDragRef.current = null;
+    setEdgeDrag(null);
+    wasPlayingRef.current = false;
+    if (draggingRef.current) finishDrag();
+    Vibration.vibrate(30);
+    const x = stripFraction(pageX);
+    updatePartMove({ id: part.id, from: index, to: dropIndexAt(part.id, x), x });
+  };
+  /**
+   * Hold the finger still for LONG_PRESS_MS to pick up a part. `which`
+   * says which part (asked when the time is up).
+   */
+  const armLongPress = (which: () => number, pageX: number) => {
+    stopLongPress();
+    if (partsRef.current.length < 2 || !onMovePartRef.current) return;
+    longPressRef.current = setTimeout(() => {
+      longPressRef.current = null;
+      startPartMove(which(), pageX);
+    }, LONG_PRESS_MS);
+  };
+  /** The part's selected part = the one under the playhead. */
+  const selectedPartIndex = () =>
+    partIndexAt(partsRef.current, currentTimeRef.current);
+  /**
+   * While a part is picked up: follow the finger. True = this touch is
+   * moving a part (the responder does nothing else).
+   */
+  const followPartMove = (moveX: number) => {
+    const moving = partMoveRef.current;
+    if (!moving) return false;
+    const x = stripFraction(moveX);
+    updatePartMove({ ...moving, x, to: dropIndexAt(moving.id, x) });
+    return true;
+  };
+  /** Finger up: drop the picked-up part. True = a part was being moved. */
+  const dropPartMove = () => {
+    stopLongPress();
+    const moving = partMoveRef.current;
+    if (!moving) return false;
+    updatePartMove(null);
+    if (moving.to !== moving.from) onMovePartRef.current?.(moving.id, moving.to);
+    return true;
+  };
+  const cancelPartMove = () => {
+    stopLongPress();
+    updatePartMove(null);
+  };
+
   // Touch the thumbnail strip anywhere and slide: the white ball follows
-  // the finger at once (a tap alone jumps there). Created once; the
-  // handlers read the latest values from refs.
+  // the finger at once (a tap alone jumps there). Hold the finger still on
+  // a part to pick it up and move it. Created once; the handlers read the
+  // latest values from refs.
   const stripTouchXRef = useRef(0);
   // eslint-disable-next-line react-hooks/refs
   const [stripResponder] = useState(() =>
@@ -793,22 +907,33 @@ export default function VideoPreview({
         stripTouchXRef.current = event.nativeEvent.locationX;
         pauseForDrag();
         lastDragSeekRef.current = 0;
-        dragPlayheadTo(timeFromTimelineX(stripTouchXRef.current));
+        const time = timeFromTimelineX(stripTouchXRef.current);
+        dragPlayheadTo(time);
+        armLongPress(
+          () => partIndexAt(partsRef.current, time),
+          event.nativeEvent.pageX,
+        );
       },
       onPanResponderMove: (_, gesture) => {
+        if (followPartMove(gesture.moveX)) return;
+        // The finger slides: a scrub, not a long-press.
+        if (!isTap(gesture)) stopLongPress();
         if (!draggingRef.current) return;
         dragPlayheadTo(timeFromTimelineX(stripTouchXRef.current + gesture.dx));
       },
       onPanResponderRelease: (_, gesture) => {
+        if (dropPartMove()) return;
         if (!draggingRef.current) return;
         setPlayheadTime(timeFromTimelineX(stripTouchXRef.current + gesture.dx));
         finishDrag();
       },
       onPanResponderTerminate: () => {
+        cancelPartMove();
         if (draggingRef.current) finishDrag();
       },
     }),
   );
+  useEffect(() => () => stopLongPress(), []);
 
   const updateTrimStart = (time: number) => {
     const maxStart = Math.max(0, trimEndRef.current - MIN_TRIM_DURATION);
@@ -958,19 +1083,27 @@ export default function VideoPreview({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: () => true,
         onPanResponderTerminationRequest: () => false,
-        onPanResponderGrant: () => {
+        onPanResponderGrant: (event) => {
           pauseForDrag();
           playheadDragStartTimeRef.current = currentTimeRef.current;
           beginStripDrag(currentTimeRef.current);
+          // Hold still on the white line: pick up the selected part.
+          armLongPress(selectedPartIndex, event.nativeEvent.pageX);
         },
         onPanResponderMove: (_, gestureState) => {
+          if (followPartMove(gestureState.moveX)) return;
+          if (!isTap(gestureState)) stopLongPress();
           dragPlayheadTo(stripDragTime(gestureState.dx));
         },
         onPanResponderRelease: (_, gestureState) => {
+          if (dropPartMove()) return;
           setPlayheadTime(stripDragTime(gestureState.dx));
           finishDrag();
         },
-        onPanResponderTerminate: finishDrag,
+        onPanResponderTerminate: () => {
+          cancelPartMove();
+          finishDrag();
+        },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
@@ -997,8 +1130,12 @@ export default function VideoPreview({
           secondsPerWidth: stripRef.current.total || durationRef.current,
         };
         pauseForDrag();
+        // Hold still on a blue handle: pick up the selected part.
+        armLongPress(selectedPartIndex, event.nativeEvent.pageX);
       },
       onPanResponderMove: (_, gestureState) => {
+        if (followPartMove(gestureState.moveX)) return;
+        if (!isTap(gestureState)) stopLongPress();
         const drag = edgeDragRef.current;
         if (!drag) return;
         const span = keptSpan(drag.part);
@@ -1024,6 +1161,7 @@ export default function VideoPreview({
         );
       },
       onPanResponderRelease: (_, gestureState) => {
+        if (dropPartMove()) return;
         const drag = edgeDragRef.current;
         edgeDragRef.current = null;
         const tap = isTap(gestureState);
@@ -1035,6 +1173,7 @@ export default function VideoPreview({
         finishDrag();
       },
       onPanResponderTerminate: () => {
+        cancelPartMove();
         edgeDragRef.current = null;
         setEdgeDrag(null);
         finishDrag();
@@ -1449,6 +1588,7 @@ export default function VideoPreview({
             onLayout={(event) => {
               const width = event.nativeEvent.layout.width;
               timelineWidthRef.current = width;
+              setStripWidth(width);
               viewportRef.current?.measureInWindow((x) => {
                 stripPageXRef.current = x;
               });
@@ -1544,6 +1684,67 @@ export default function VideoPreview({
                     ]}
                   />
                 ))}
+
+            {/* ✋ A part being moved: its place dimmed, the part following
+                the finger, and a yellow line where it will go. */}
+            {partMove &&
+              (() => {
+                const part = shownParts.find((p) => p.id === partMove.id);
+                if (!part) return null;
+                const span = keptSpan(part);
+                const from = onStrip(span.from);
+                const width = Math.max(0.005, onStrip(span.to) - from);
+                const others = shownParts.filter((p) => p.id !== part.id);
+                const before = others[partMove.to - 1];
+                const drop =
+                  partMove.to === 0
+                    ? 0
+                    : before
+                      ? onStrip(keptSpan(before).to)
+                      : 1;
+                // Picked up = zoomed in: at least LIFTED_MIN_WIDTH pixels wide,
+                // under the finger, inside the strip.
+                const W = Math.max(stripWidth, 1);
+                const liftedWidth = Math.min(
+                  W,
+                  Math.max(LIFTED_MIN_WIDTH, width * W),
+                );
+                const liftedLeft = Math.max(
+                  0,
+                  Math.min(W - liftedWidth, partMove.x * W - liftedWidth / 2),
+                );
+                const number =
+                  shownParts.filter((p) => !p.deleted).indexOf(part) + 1;
+                return (
+                  <>
+                    <View
+                      pointerEvents="none"
+                      style={[
+                        styles.moveHole,
+                        { left: `${from * 100}%`, width: `${width * 100}%` },
+                      ]}
+                    />
+                    {partMove.to !== partMove.from && (
+                      <View
+                        pointerEvents="none"
+                        style={[styles.dropLine, { left: `${drop * 100}%` }]}
+                      />
+                    )}
+                    <View
+                      pointerEvents="none"
+                      style={[
+                        styles.movingPart,
+                        { left: liftedLeft, width: liftedWidth },
+                      ]}
+                    >
+                      <Text style={styles.movingHand}>✋</Text>
+                      <Text style={styles.movingLabel} numberOfLines={1}>
+                        Part {number}
+                      </Text>
+                    </View>
+                  </>
+                );
+              })()}
 
             {/* Left trim handle: independent touch target */}
             <View
@@ -1963,6 +2164,36 @@ const styles = StyleSheet.create({
     backgroundColor: "#38BDF8",
     alignItems: "center",
     justifyContent: "center",
+  },
+  moveHole: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    backgroundColor: "rgba(0,0,0,0.6)",
+  },
+  movingPart: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    zIndex: 8,
+    borderWidth: 3,
+    borderRadius: 6,
+    borderColor: "#FBBF24",
+    backgroundColor: "rgba(251,191,36,0.45)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  movingHand: { fontSize: 20 },
+  movingLabel: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
+  dropLine: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    width: 4,
+    marginLeft: -2,
+    zIndex: 7,
+    borderRadius: 2,
+    backgroundColor: "#FBBF24",
   },
   splitLine: {
     position: "absolute",

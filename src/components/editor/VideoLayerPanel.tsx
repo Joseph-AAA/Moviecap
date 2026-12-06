@@ -35,6 +35,7 @@ export default function VideoLayerPanel({
   adjustId,
   onAdjust,
   onDraggingChange,
+  onJoinToEnd,
 }: {
   videos: VideoLayer[];
   selectedId: string | null;
@@ -51,6 +52,8 @@ export default function VideoLayerPanel({
   adjustId?: string | null;
   onAdjust?: (id: string | null) => void;
   onDraggingChange?: (dragging: boolean) => void;
+  /** ➕ Join this clip to the end of the main video (it becomes longer). */
+  onJoinToEnd?: (id: string) => void;
 }) {
   const selected = videos.find((v) => v.id === selectedId) ?? null;
 
@@ -157,6 +160,19 @@ export default function VideoLayerPanel({
               </Text>
             </Pressable>
           )}
+          {onJoinToEnd && (
+            <Pressable
+              onPress={() => onJoinToEnd(selected.id)}
+              disabled={disabled}
+              style={[styles.joinButton, disabled && { opacity: 0.5 }]}
+              accessibilityLabel="Join this video to the end of the main video"
+            >
+              <Text style={styles.joinText}>➕ Join to end of main video</Text>
+              <Text style={styles.joinHint}>
+                The main video becomes longer: this clip plays after it.
+              </Text>
+            </Pressable>
+          )}
           <View style={styles.footer}>
             <Pressable onPress={() => onDelete(selected.id)} hitSlop={6}>
               <Text style={styles.delete}>Delete</Text>
@@ -172,6 +188,17 @@ export default function VideoLayerPanel({
 }
 
 const styles = StyleSheet.create({
+  joinButton: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#C084FC",
+    backgroundColor: "rgba(192,132,252,0.12)",
+    gap: 2,
+  },
+  joinText: { color: "#E9D5FF", fontSize: 14, fontWeight: "700" },
+  joinHint: { color: C.secondaryText, fontSize: 12 },
   starButton: {
     alignSelf: "flex-start",
     paddingHorizontal: 12,
