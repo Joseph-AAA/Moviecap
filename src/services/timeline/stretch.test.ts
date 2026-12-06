@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  END_HOLD_BEFORE,
+  endHoldSeconds,
   outputDuration,
   outputToSource,
   partsInRange,
@@ -100,6 +102,31 @@ describe("planning the voice", () => {
     // Still too long: the next line waits instead of overlapping.
     const firstEnd = plan.placements[0].at + 10 / 1.15;
     assert.ok(plan.placements[1].at >= firstEnd);
+  });
+
+  it("a voice too long for the end of the video: the video holds near its end", () => {
+    // 2 s of video left, a 6 s voice: slowed to 60% (1.85 s -> 3.08 s) and
+    // spoken 1.15x (5.22 s) is still 2.13 s too long.
+    const plan = planVoice([{ start: 8, seconds: 6 }], 10);
+    const hold = plan.slowParts.find((p) => p.endHold);
+    assert.ok(hold, "an end hold");
+    assert.equal(hold.pause, true);
+    close(hold.start, 10 - END_HOLD_BEFORE);
+    // The slowed part stops where the hold starts (no overlap).
+    const slow = plan.slowParts.find((p) => !p.pause)!;
+    close(slow.end, hold.start);
+    // The voice ends before the (longer) video does.
+    const voiceEnd = plan.placements[0].at + 6 / plan.placements[0].speed;
+    assert.ok(voiceEnd <= plan.outputDuration, `${voiceEnd} <= ${plan.outputDuration}`);
+  });
+
+  it("no end hold when the voice fits", () => {
+    const plan = planVoice([{ start: 8, seconds: 1.5 }], 10);
+    assert.equal(plan.slowParts.length, 0);
+    assert.equal(endHoldSeconds(1.5, 2), 0);
+    // Fits after slowing: still no hold.
+    assert.equal(endHoldSeconds(2.5, 2), 0);
+    assert.ok(endHoldSeconds(6, 2) > 2);
   });
 });
 

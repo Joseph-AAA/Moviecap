@@ -28,10 +28,17 @@ import {
   cropTimeline,
 } from "@/services/timeline/editTimeline";
 import { backgroundUri } from "@/services/backgroundAsset";
+import {
+  beginRenderJob,
+  endRenderJob,
+  exportStarted,
+  isFileInUse,
+  isRenderJobRunning,
+} from "@/services/render/activeRenders";
 import { buildBackgroundLoopList } from "@/services/timeline/background";
 import { partsInRange, sourceToOutput } from "@/services/timeline/stretch";
 import { createProjectDirectory } from "@/services/videoStorage";
-import type { EditConfig } from "@/types/edit";
+import type { EditConfig, LogoBorder, LogoCrop, LogoShape } from "@/types/edit";
 
 export { isRenderingAvailable };
 
@@ -78,7 +85,12 @@ function even(value: number): number {
 async function cleanUpRenderLeftovers(projectId: string): Promise<void> {
   try {
     for (const item of new Directory(Paths.cache).list()) {
-      if (item instanceof Directory && item.name.startsWith("render-job-"))
+      // Never the folder of a render still running (e.g. the preview).
+      if (
+        item instanceof Directory &&
+        item.name.startsWith("render-job-") &&
+        !isRenderJobRunning(item.name.slice("render-".length))
+      )
         item.delete();
     }
 
@@ -93,7 +105,8 @@ async function cleanUpRenderLeftovers(projectId: string): Promise<void> {
       if (
         item instanceof File &&
         /^edit-\d+\.mp4$/.test(item.name) &&
-        !recorded.has(item.name)
+        !recorded.has(item.name) &&
+        !isFileInUse(item.uri)
       ) {
         item.delete();
       }
@@ -120,11 +133,18 @@ export interface LayerImageInput extends SubtitleImageInput {
   y: number;
   width: number;
   opacity?: number;
+  /** Image logos: own height / width, ▢ / ◯ shape and border. */
+  aspect?: number;
+  shape?: LogoShape;
+  border?: LogoBorder | null;
+  crop?: LogoCrop;
   /** Made only for this export (deleted after it); images are NOT. */
   temporary?: boolean;
 }
 
 interface RenderJob {
+  /** The project rendered (its folder is kept while this runs). */
+  projectId?: string;
   /** Only the sound (.m4a): no pieces, no picture work. */
   audioOnly?: boolean;
   /** Burmese subtitles to burn in (drawn on top of everything). */
@@ -196,7 +216,7 @@ function startRender(job: RenderJob): RenderHandle {
     };
   }
 
-  const jobId = `job-${Date.now()}`;
+  const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const timeline = cropTimeline(buildTimeline(config), range.start, range.end);
   // FFmpeg runs of this job still going (several while pieces are made in
   // parallel). Ids arrive with a run's first progress.
@@ -245,6 +265,15 @@ function startRender(job: RenderJob): RenderHandle {
 
   const done = (async () => {
     const workDir = new Directory(Paths.cache, `render-${jobId}`);
+    // Everything this job reads and writes: deletes elsewhere wait for it
+    // (see activeRenders.ts), so changes made during the export are safe.
+    beginRenderJob(jobId, job.projectId ?? null, {
+      config,
+      subtitles: job.subtitles,
+      layers: job.layers,
+      output: output.uri,
+      workDir: workDir.uri,
+    });
 
     try {
       if (timeline.items.length === 0)
@@ -284,6 +313,15 @@ function startRender(job: RenderJob): RenderHandle {
         throw new Error("The selected range is empty.");
 
       workDir.create({ intermediates: true, idempotent: true });
+      // The voice can be made again while this runs ("Apply changes"
+      // deletes the old track file): the export uses its own copy.
+      const startVoice = activeDub(config)?.voice ?? null;
+      let voicePath: string | null = null;
+      if (startVoice) {
+        const copy = new File(workDir, "voice.m4a");
+        await new File(startVoice.trackUri).copy(copy);
+        voicePath = toFsPath(copy.uri);
+      }
       // Where each piece was written (a reused cached piece keeps its place).
       const piecePaths = new Map<number, string>();
       const piecePath = (i: number) =>
@@ -535,7 +573,7 @@ function startRender(job: RenderJob): RenderHandle {
           blurs: config.custom.blurs,
           dub: dubVoice
             ? {
-                path: toFsPath(dubVoice.trackUri),
+                path: voicePath ?? toFsPath(dubVoice.trackUri),
                 originalVolume: config.audio.originalVolume,
                 voiceVolume: config.audio.dubVolume,
               }
@@ -577,6 +615,10 @@ function startRender(job: RenderJob): RenderHandle {
                 width: v.width,
                 volume: v.volume,
                 hasAudio: v.hasAudio,
+                aspect: v.aspect,
+                shape: v.shape,
+                border: v.border,
+                crop: v.crop,
               };
             }),
           layers: (job.layers ?? [])
@@ -587,6 +629,10 @@ function startRender(job: RenderJob): RenderHandle {
               y: l.y,
               width: l.width,
               opacity: l.opacity,
+              aspect: l.aspect,
+              shape: l.shape,
+              border: l.border,
+              crop: l.crop,
               start: Math.max(
                 0,
                 toOutput(Math.max(l.start, range.start)) - outputStart,
@@ -690,6 +736,7 @@ function startRender(job: RenderJob): RenderHandle {
       } catch (cleanupError) {
         console.warn("Could not remove render pieces:", cleanupError);
       }
+      endRenderJob(jobId);
     }
   })();
 
@@ -725,6 +772,7 @@ export function renderProjectEdit(
     `edit-${Date.now()}.mp4`,
   );
   const handle = startRender({
+    projectId,
     config,
     range,
     subtitles,
@@ -748,9 +796,16 @@ export function renderProjectEdit(
   });
   // Keep going when the app is left or the screen turns off (new app builds).
   keepExportAlive(true);
+  const ended = exportStarted();
   handle.done.then(
-    () => keepExportAlive(false),
-    () => keepExportAlive(false),
+    () => {
+      ended();
+      keepExportAlive(false);
+    },
+    () => {
+      ended();
+      keepExportAlive(false);
+    },
   );
   return handle;
 }
@@ -774,6 +829,7 @@ export function renderProjectAudio(
   folder.create({ intermediates: true, idempotent: true });
   const output = new File(folder, `audio-${Date.now()}.m4a`);
   const handle = startRender({
+    projectId,
     audioOnly: true,
     withParts: true,
     config,
@@ -785,9 +841,16 @@ export function renderProjectAudio(
     },
   });
   keepExportAlive(true);
+  const ended = exportStarted();
   handle.done.then(
-    () => keepExportAlive(false),
-    () => keepExportAlive(false),
+    () => {
+      ended();
+      keepExportAlive(false);
+    },
+    () => {
+      ended();
+      keepExportAlive(false);
+    },
   );
   return handle;
 }
@@ -867,13 +930,16 @@ export function renderEditedPreview(
     // reusable pieces stay, in "pieces").
     folder.create({ intermediates: true, idempotent: true });
     for (const item of folder.list()) {
-      if (item instanceof File) item.delete();
+      // Not a file an older preview is still writing (it is cancelled or
+      // finishes on its own; its own clean-up removes it).
+      if (item instanceof File && !isFileInUse(item.uri)) item.delete();
     }
   } catch (error) {
     console.warn("Could not prepare the preview folder:", error);
   }
 
   return startRender({
+    projectId,
     config,
     range: { start: 0, end: config.sourceDuration },
     output: partial,

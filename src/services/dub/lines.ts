@@ -4,6 +4,7 @@
  */
 
 import type { DubSegment, DubVoiceLine } from "../../types/edit.ts";
+import { endHoldSeconds, MAX_VOICE_SPEEDUP, MIN_VIDEO_SPEED } from "../timeline/stretch.ts";
 import { voiceForLine } from "./geminiTts.ts";
 
 /** Shortest line allowed (seconds). */
@@ -101,6 +102,111 @@ export function addCommentary(
       freeze: round(Math.min(8, Math.max(2, length))),
     },
   ].sort((a, b) => a.start - b.start);
+}
+
+/** Speaking speed used to guess a voice's length (characters per second). */
+const CHARS_PER_SECOND = { burmese: 13, other: 15 };
+const MYANMAR = /[က-႟ꩠ-ꩿ]/;
+
+/** About how many seconds the voice of `text` lasts (a guess for hints). */
+export function speakSeconds(text: string): number {
+  const t = text.trim().replace(/\s+/g, " ");
+  if (!t) return 0;
+  const rate = MYANMAR.test(t) ? CHARS_PER_SECOND.burmese : CHARS_PER_SECOND.other;
+  return Math.round((t.length / rate + 0.3) * 10) / 10;
+}
+
+/** Length chosen by "Auto" for a typed line: its voice plus a little. */
+export function autoLineSeconds(text: string): number {
+  const s = speakSeconds(text);
+  return Math.min(10, Math.max(2, Math.ceil((s + 0.4) * 2) / 2));
+}
+
+export type TypedFit =
+  /** The voice fits in the line's time. */
+  | { kind: "fits"; voice: number }
+  /** Fits because that part of the video plays a little slower. */
+  | { kind: "slows"; voice: number }
+  /** At the end of the video: the last picture stays `hold` s. */
+  | { kind: "holds"; voice: number; hold: number }
+  /** Too long before the next line: later voices start late. */
+  | { kind: "pushes"; voice: number; nextAt: number };
+
+/**
+ * Where a typed line goes and whether its voice fits (same rules as the
+ * voice step: slow the video, then speed the voice up a little, then hold
+ * the end of the video, or else the next line waits).
+ */
+export function typedLinePlan(
+  segments: DubSegment[],
+  at: number,
+  text: string,
+  length: number,
+  duration: number,
+): { start: number; end: number; fit: TypedFit } {
+  const start = round(Math.max(0, Math.min(at, duration - MIN_LINE_SECONDS)));
+  // A line starting right here counts as the next one (no gap left).
+  const next = segments.find((s) => s.start > start - 0.001);
+  const limit = Math.min(duration, next?.start ?? duration);
+  const end = round(
+    Math.max(start + MIN_LINE_SECONDS, Math.min(start + length, limit)),
+  );
+  const voice = speakSeconds(text);
+  // The voice may use the time until the next line (as in planVoice).
+  const slot = limit - start - 0.15;
+  let fit: TypedFit;
+  if (voice <= slot) fit = { kind: "fits", voice };
+  else if (voice / MAX_VOICE_SPEEDUP <= slot / MIN_VIDEO_SPEED)
+    fit = { kind: "slows", voice };
+  else if (!next)
+    fit = { kind: "holds", voice, hold: endHoldSeconds(voice, limit - start) };
+  else fit = { kind: "pushes", voice, nextAt: next.start };
+  return { start, end, fit };
+}
+
+/**
+ * Where "✏️ Add Subtitle here" starts at the playhead `at`: never exactly on
+ * another line's start (both would show at once): then after that line.
+ */
+export function typedStartAt(segments: DubSegment[], at: number): number {
+  const hit = segments.find((s) => !s.freeze && Math.abs(s.start - at) < 0.05);
+  return hit ? hit.end : at;
+}
+
+/**
+ * ✏️ A typed subtitle from `start` to `end`. A line playing at that moment
+ * now ends there (like a commentary); a line starting inside the new one
+ * starts after it (if it stays long enough), so two never show at once.
+ */
+export function addTypedLine(
+  segments: DubSegment[],
+  start: number,
+  end: number,
+  text: string,
+  id: string,
+): DubSegment[] {
+  const cut = segments.map((s) => {
+    if (s.freeze) return s;
+    if (s.start < start && s.end > start)
+      return { ...s, end: Math.max(round(s.start + MIN_LINE_SECONDS), start) };
+    if (s.start >= start - 0.001 && s.start < end && s.end - end >= MIN_LINE_SECONDS)
+      return { ...s, start: round(end) };
+    return s;
+  });
+  return [
+    ...cut,
+    { id, start: round(start), end: round(end), original: "", text: text.trim(), typed: true },
+  ].sort((a, b) => a.start - b.start);
+}
+
+/** New AI lines plus the lines the user typed (kept when translating again). */
+export function keepTypedLines(
+  fresh: DubSegment[],
+  old: DubSegment[] | undefined,
+): DubSegment[] {
+  const typed = (old ?? []).filter((s) => s.typed);
+  if (typed.length === 0) return fresh;
+  return [...fresh, ...typed].sort((a, b) => a.start - b.start);
 }
 
 /** Delete a line but keep it in the track's "deleted" list (restorable). */

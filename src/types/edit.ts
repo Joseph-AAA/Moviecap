@@ -143,6 +143,27 @@ export interface TextLayer {
  * width as FRACTIONS of the picture; the height follows the image's own
  * shape (never stretched). Times are source times.
  */
+/** Logo cut-out: the whole picture, or its middle as a square / circle. */
+export type LogoShape = "original" | "square" | "circle";
+
+/** A border drawn INSIDE the logo's size (thickness = part of its width). */
+export interface LogoBorder {
+  size: "thin" | "medium" | "thick";
+  /** "#RRGGBB" */
+  color: string;
+}
+
+/**
+ * Which part of the picture a ▢ / ◯ logo shows: `zoom` 1 = the biggest
+ * square that fits, 2 = half as wide, ...; `x` / `y` 0..1 = where that
+ * square sits (0 = left / top, 0.5 = middle, 1 = right / bottom).
+ */
+export interface LogoCrop {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
 export interface ImageLayer {
   id: string;
   /** Shown as "Image N". */
@@ -158,6 +179,12 @@ export interface ImageLayer {
   uri: string;
   /** 0..1 (1 = fully visible). */
   opacity: number;
+  /** Missing = "original" (older projects). */
+  shape?: LogoShape;
+  /** Missing / null = no border. */
+  border?: LogoBorder | null;
+  /** Part shown by a ▢ / ◯ shape (missing = the middle, no zoom). */
+  crop?: LogoCrop;
 }
 
 /**
@@ -207,6 +234,12 @@ export interface VideoLayer {
   /** Its sound, 0..1 (0 = muted, the default). */
   volume: number;
   hasAudio: boolean;
+  /** Missing = "original" (older projects). */
+  shape?: LogoShape;
+  /** Missing / null = no border. */
+  border?: LogoBorder | null;
+  /** Part shown by a ▢ / ◯ shape (missing = the middle, no zoom). */
+  crop?: LogoCrop;
 }
 
 export type FrameStyle = "neon" | "gold";
@@ -308,6 +341,11 @@ export interface DubSegment {
    * voice (Charon / Aoede / Leda) even when one voice is chosen for all.
    */
   speakerFixed?: boolean;
+  /**
+   * ✏️ Typed by the user ("Add Subtitle"), in any language. Kept when the
+   * video is translated again; spoken as written (no translation).
+   */
+  typed?: boolean;
 }
 
 /** The AI's listening + translation result for the whole source video. */

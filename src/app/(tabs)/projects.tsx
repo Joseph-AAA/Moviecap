@@ -16,6 +16,7 @@ import RenameProjectModal from "@/components/projects/RenameProjectModal";
 import { MovieCapColors as C } from "@/constants/theme";
 import { getProjects, updateProjectName } from "@/services/database";
 import { removeVideoProject } from "@/services/project-storage";
+import { isProjectRendering } from "@/services/render/activeRenders";
 import { projectsStyles as styles } from "@/styles/projects.styles";
 import type { VideoProject } from "@/types/project";
 
@@ -115,6 +116,14 @@ export default function ProjectsScreen() {
 
   // Ask for confirmation before deleting.
   const handleDelete = (project: VideoProject) => {
+    // Its export (or preview) is still running and needs the files.
+    if (isProjectRendering(project.id)) {
+      Alert.alert(
+        "Still exporting",
+        `"${project.name}" is exporting right now. Delete it after the export has finished.`,
+      );
+      return;
+    }
     Alert.alert(
       "Delete Project",
       `Are you sure you want to delete "${project.name}"? This will permanently remove its video and thumbnail from your device.`,

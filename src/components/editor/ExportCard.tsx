@@ -12,6 +12,10 @@ import {
 
 import { MovieCapColors as C } from "@/constants/theme";
 import { keepExportAlive } from "../../../modules/moviecap-ffmpeg";
+import {
+  exportStarted,
+  isExportRunning,
+} from "@/services/render/activeRenders";
 import { exportTrimmedRange } from "@/services/render/exportTrim";
 import {
   saveClipToGallery,
@@ -257,6 +261,7 @@ export default function ExportCard({
   };
 
   const exportQuick = async () => {
+    const ended = exportStarted();
     try {
       setIsTrimming(true);
       keepExportAlive(true);
@@ -270,6 +275,7 @@ export default function ExportCard({
         error instanceof Error ? error.message : "Could not export your video.",
       );
     } finally {
+      ended();
       keepExportAlive(false);
       setIsTrimming(false);
     }
@@ -334,6 +340,14 @@ export default function ExportCard({
 
   const onExport = () => {
     if (isBusy) return;
+    // An export started earlier (e.g. before leaving this page) still runs.
+    if (isExportRunning()) {
+      Alert.alert(
+        "Another export is running",
+        "Wait until it has finished (see the notification), then export again.",
+      );
+      return;
+    }
     if (length < MIN_EXPORT_SECONDS) {
       Alert.alert("Selection too short", "Please select at least 0.5 seconds.");
       return;
