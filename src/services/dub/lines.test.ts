@@ -5,7 +5,13 @@ import { describe, it } from "node:test";
 
 import type { DubSegment } from "../../types/edit.ts";
 import {
+  addTypedLine,
+  autoLineSeconds,
   deleteLine,
+  keepTypedLines,
+  speakSeconds,
+  typedLinePlan,
+  typedStartAt,
   hasVoiceChanges,
   lineAt,
   removeSegment,
@@ -246,5 +252,81 @@ describe("subtitles as text", () => {
       { start: 0, end: 12 },
     );
     assert.equal(text, "ပထမ စာကြောင်း\nဒုတိယ");
+  });
+});
+
+describe("✏️ typed subtitles", () => {
+  it("guesses the voice length from the text (Burmese a little slower)", () => {
+    assert.equal(speakSeconds("   "), 0);
+    assert.equal(speakSeconds("a".repeat(30)), 2.3);
+    assert.equal(speakSeconds("က".repeat(26)), 2.3);
+    assert.equal(autoLineSeconds("hi"), 2);
+    assert.equal(autoLineSeconds("a".repeat(300)), 10);
+  });
+
+  it("is added at the playhead, marked typed; a line playing there is cut", () => {
+    const out = addTypedLine(lines, 2, 3.5, "  Hello  ", "t1");
+    assert.deepEqual(
+      out.map((s) => [s.id, s.start, s.end]),
+      [
+        ["a", 1, 2],
+        ["t1", 2, 3.5],
+        ["b", 4, 6],
+        ["c", 7, 9],
+      ],
+    );
+    const typed = out.find((s) => s.id === "t1")!;
+    assert.equal(typed.text, "Hello");
+    assert.equal(typed.typed, true);
+  });
+
+  it("stops before the next line and inside the video", () => {
+    assert.equal(typedLinePlan(lines, 3, "hi", 5, 20).end, 4);
+    assert.equal(typedLinePlan([], 18.5, "hi", 3, 20).end, 20);
+  });
+
+  it("says what happens to a long voice", () => {
+    // 2.3 s voice, 3 s free: fits.
+    assert.equal(typedLinePlan([], 0, "a".repeat(30), 3, 20).fit.kind, "fits");
+    // 2.3 s voice, 2 s before the next line: the video slows a little.
+    assert.equal(
+      typedLinePlan([seg("n", 2, 3)], 0, "a".repeat(30), 2, 20).fit.kind,
+      "slows",
+    );
+    // Way too long before the next line: later voices start late.
+    const pushed = typedLinePlan([seg("n", 2, 3)], 0, "a".repeat(150), 2, 20);
+    assert.equal(pushed.fit.kind, "pushes");
+    // Way too long at the end of the video: the end holds still.
+    const held = typedLinePlan([], 19, "a".repeat(150), 3, 20);
+    assert.equal(held.fit.kind, "holds");
+    assert.ok(held.fit.kind === "holds" && held.fit.hold > 5);
+  });
+
+  it("never starts on top of another line; add after a line with no gap", () => {
+    // Playhead on line b's start (just tapped): the new line goes after b.
+    assert.equal(typedStartAt(lines, 4), 6);
+    assert.equal(typedStartAt(lines, 5), 5);
+    // After a, b starts right away: no room (warned), b moves a little later.
+    const touching = [seg("a", 1, 3), seg("b", 3, 6)];
+    const plan = typedLinePlan(touching, 3, "hello there", 3, 20);
+    assert.equal(plan.fit.kind, "pushes");
+    const out = addTypedLine(touching, plan.start, plan.end, "hello there", "t");
+    assert.deepEqual(
+      out.map((s) => [s.id, s.start, s.end]),
+      [
+        ["a", 1, 3],
+        ["t", 3, 3.3],
+        ["b", 3.3, 6],
+      ],
+    );
+  });
+
+  it("typed lines are kept when the video is translated again", () => {
+    const typed = { ...seg("t", 5, 6, "Mine"), typed: true };
+    const out = keepTypedLines([seg("x", 1, 2), seg("y", 8, 9)], [
+      seg("old", 1, 2),
+      typed,
+    ]);
+    assert.deepEqual(out.map((s) => s.id), ["x", "t", "y"]);
   });
 });

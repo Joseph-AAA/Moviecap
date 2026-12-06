@@ -19,6 +19,11 @@ export interface SlowPart {
    * length while the narrator comments; the movie's sound is silent then.
    */
   pause?: boolean;
+  /**
+   * The hold near the end of the video so the last voice can finish (a
+   * `pause` too: one frame held, the movie's sound silent).
+   */
+  endHold?: boolean;
 }
 
 /** Source length a freeze holds (one frame): its speed = this / length. */
@@ -33,6 +38,13 @@ export function pausePart(at: number, length: number): SlowPart {
     pause: true,
   };
 }
+
+/** The end hold sits this far before the video's end (the preview's
+ * time updates come every 0.1 s, so a hold on the very last frame could be
+ * missed). */
+export const END_HOLD_BEFORE = 0.3;
+/** Extra stillness after the last voice ends, before the video finishes. */
+export const END_HOLD_TAIL = 0.3;
 
 /** Never slower than this (so it doesn't look like slow-motion). */
 export const MIN_VIDEO_SPEED = 0.6;
@@ -190,16 +202,60 @@ export function planVoice(
     }
   });
 
-  const placements: { at: number; speed: number }[] = [];
-  let free = 0;
-  lines.forEach((line, i) => {
-    const at = Math.max(sourceToOutput(line.start, slowParts), free);
-    placements.push({ at: round(at), speed: voiceSpeeds[i] });
-    free = at + line.seconds / voiceSpeeds[i] + gap;
-  });
+  const place = () => {
+    const placements: { at: number; speed: number }[] = [];
+    let free = 0;
+    lines.forEach((line, i) => {
+      const at = Math.max(sourceToOutput(line.start, slowParts), free);
+      placements.push({ at: round(at), speed: voiceSpeeds[i] });
+      free = at + line.seconds / voiceSpeeds[i] + gap;
+    });
+    return { placements, voiceEnd: free - gap };
+  };
+  let { placements, voiceEnd } = place();
+
+  // The last voice still goes past the end of the video: the video holds
+  // a picture near its end (like a commentary freeze) until it finishes,
+  // instead of the voice being cut.
+  if (voiceEnd > outputDuration(duration, slowParts) + 0.05) {
+    const holdAt = round(Math.max(0, duration - END_HOLD_BEFORE));
+    const free = !slowParts.some(
+      (p) => p.pause && p.end > holdAt && p.start < holdAt + PAUSE_SOURCE,
+    );
+    if (free && holdAt > 0) {
+      // A slowed part over that moment now ends there (parts never overlap).
+      for (let i = slowParts.length - 1; i >= 0; i--) {
+        const p = slowParts[i];
+        if (p.pause || p.end <= holdAt) continue;
+        if (p.start >= holdAt - 0.001) slowParts.splice(i, 1);
+        else slowParts[i] = { ...p, end: holdAt };
+      }
+      ({ placements, voiceEnd } = place());
+      const over = voiceEnd - outputDuration(duration, slowParts);
+      if (over > 0) {
+        slowParts.push({
+          ...pausePart(holdAt, over + END_HOLD_TAIL + PAUSE_SOURCE),
+          endHold: true,
+        });
+      }
+    }
+  }
   return {
     slowParts,
     placements,
     outputDuration: round(outputDuration(duration, slowParts)),
   };
+}
+
+/**
+ * How long the video must hold still at its end for a voice of `seconds`
+ * starting at source time `start` with `room` s of video left (0 = none):
+ * after slowing to MIN_VIDEO_SPEED and speeding the voice up to
+ * MAX_VOICE_SPEEDUP. Matches planVoice (for hints while typing).
+ */
+export function endHoldSeconds(seconds: number, room: number, gap = 0.15) {
+  const slot = Math.max(0, room - gap);
+  if (seconds <= slot) return 0;
+  const left = seconds / MAX_VOICE_SPEEDUP - slot / MIN_VIDEO_SPEED;
+  return left > 0 ? round(left + END_HOLD_TAIL) : 0;
 }

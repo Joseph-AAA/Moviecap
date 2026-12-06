@@ -1,5 +1,6 @@
 import { Directory, File, Paths } from "expo-file-system";
 
+import { deleteWhenFree } from "@/services/render/activeRenders";
 import MoviecapFfmpeg from "../../../modules/moviecap-ffmpeg";
 import {
   base64ToBytes,
@@ -658,11 +659,10 @@ export function makeBurmeseVoice(
           item.uri !== output.uri &&
           item.name.startsWith("voice-")
         ) {
-          try {
-            item.delete();
-          } catch {
-            // ignore
-          }
+          // An export still using the old track: deleted when it is done.
+          deleteWhenFree(item.uri, () => {
+            if (item.exists) item.delete();
+          });
         }
       }
       for (const item of piecesDir.list()) {

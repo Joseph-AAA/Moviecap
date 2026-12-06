@@ -33,6 +33,9 @@ import type {
   Box,
   FrameSettings,
   FreezeEffect,
+  LogoBorder,
+  LogoCrop,
+  LogoShape,
   Timeline,
   TransitionKind,
   ZoomDirection,
@@ -40,6 +43,7 @@ import type {
 import { buildBlurFilter } from "../timeline/blur.ts";
 import { buildBackgroundFilter } from "../timeline/background.ts";
 import { buildFrameFilter } from "../timeline/frame.ts";
+import { buildLogoFilter, hasLogoStyle } from "../timeline/logoShape.ts";
 import {
   buildMirrorFilter,
   buildOriginalVolumeFilter,
@@ -552,6 +556,11 @@ export interface FinalArgsInput {
     width: number;
     /** 0..1 (missing = fully visible). */
     opacity?: number;
+    /** Image logos: own height / width, shape and border (see logoShape). */
+    aspect?: number;
+    shape?: LogoShape;
+    border?: LogoBorder | null;
+    crop?: LogoCrop;
   }[];
   /**
    * Your own audio: play `length` s of the file from `offset`, starting at
@@ -610,6 +619,11 @@ export interface FinalArgsInput {
     width: number;
     volume: number;
     hasAudio: boolean;
+    /** Own height / width, shape and border (see logoShape). */
+    aspect?: number;
+    shape?: LogoShape;
+    border?: LogoBorder | null;
+    crop?: LogoCrop;
   }[];
   /** Bottom edge of the subtitles as a fraction of the height (default 0.95). */
   subtitleBottomY?: number;
@@ -860,9 +874,28 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
           `vv${i}`,
           i === videos.length - 1 && !hasLayers && !hasFrame && !hasSubtitles,
         );
+        if (hasLogoStyle(v.shape, v.border)) {
+          // ▢ / ◯ shape and border first, then its clock.
+          graphParts.push(
+            ...buildLogoFilter({
+              id: `pv${i}`,
+              inputLabel: `${videoIndexes[i]}:v`,
+              outputLabel: `pq${i}`,
+              width: source.width * v.width,
+              aspect: v.aspect ?? 1,
+              shape: v.shape,
+              border: v.border,
+              crop: v.crop,
+            }),
+            `[pq${i}]setpts=PTS-STARTPTS+${num(v.at)}/TB[pip${i}]`,
+          );
+        } else {
+          graphParts.push(
+            `[${videoIndexes[i]}:v]scale=${even(source.width * v.width)}:-2,` +
+              `setpts=PTS-STARTPTS+${num(v.at)}/TB[pip${i}]`,
+          );
+        }
         graphParts.push(
-          `[${videoIndexes[i]}:v]scale=${even(source.width * v.width)}:-2,` +
-            `setpts=PTS-STARTPTS+${num(v.at)}/TB[pip${i}]`,
           `[${videoLabel}][pip${i}]overlay=x=main_w*${num(v.x)}:y=main_h*${num(v.y)}:` +
             `eof_action=pass:enable='between(t,${num(v.at)},${num(v.at + v.length)})'[${label}]`,
         );
@@ -876,12 +909,35 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
           `vl${i}`,
           i === layers.length - 1 && !hasFrame && !hasSubtitles,
         );
+        const faded = l.opacity !== undefined && l.opacity < 1;
+        if (hasLogoStyle(l.shape, l.border)) {
+          // ▢ / ◯ shape and border (already RGBA), then the opacity.
+          graphParts.push(
+            ...buildLogoFilter({
+              id: `pl${i}`,
+              inputLabel: `${layerIndexes[i]}:v`,
+              outputLabel: faded ? `lq${i}` : `lay${i}`,
+              width: source.width * l.width,
+              aspect: l.aspect ?? 1,
+              shape: l.shape,
+              border: l.border,
+              crop: l.crop,
+            }),
+          );
+          if (faded)
+            graphParts.push(
+              `[lq${i}]colorchannelmixer=aa=${num(l.opacity!)}[lay${i}]`,
+            );
+        } else {
+          graphParts.push(
+            `[${layerIndexes[i]}:v]scale=${even(source.width * l.width)}:-1` +
+              (faded
+                ? `,format=rgba,colorchannelmixer=aa=${num(l.opacity!)}`
+                : "") +
+              `[lay${i}]`,
+          );
+        }
         graphParts.push(
-          `[${layerIndexes[i]}:v]scale=${even(source.width * l.width)}:-1` +
-            (l.opacity !== undefined && l.opacity < 1
-              ? `,format=rgba,colorchannelmixer=aa=${num(l.opacity)}`
-              : "") +
-            `[lay${i}]`,
           `[${videoLabel}][lay${i}]overlay=x=main_w*${num(l.x)}:y=main_h*${num(l.y)}:` +
             `enable='between(t,${num(l.start)},${num(l.end)})'[${label}]`,
         );

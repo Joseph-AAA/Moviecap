@@ -56,6 +56,10 @@ interface DubPanelProps {
   onRestoreLine: (id: string) => void;
   /** Open "Add commentary here" (video freezes while the narrator comments). */
   onAddCommentary?: () => void;
+  /** Open "✏️ Add Subtitle" (type a line in any language at the playhead). */
+  onAddSubtitle?: () => void;
+  /** "＋ Add after" on a line: a typed subtitle right after that line. */
+  onAddAfter?: (id: string) => void;
   /** Burn the Burmese subtitles into the exported video. */
   burnIn: boolean;
   onBurnInChange: (value: boolean) => void;
@@ -161,6 +165,8 @@ export default function DubPanel({
   undoLineId,
   onRestoreLine,
   onAddCommentary,
+  onAddSubtitle,
+  onAddAfter,
   editedIds,
   burnIn,
   onBurnInChange,
@@ -199,7 +205,7 @@ export default function DubPanel({
     if (dub && dub.segments.length > 0) {
       Alert.alert(
         "Translate again?",
-        "The current Burmese lines (and any changes you made) will be replaced.",
+        "The current Burmese lines (and any changes you made) will be replaced. Subtitles you typed yourself are kept.",
         [
           { text: "Cancel", style: "cancel" },
           { text: "Make new lines", style: "destructive", onPress: begin },
@@ -355,15 +361,20 @@ export default function DubPanel({
 
           {error && !busy && <Text style={styles.error}>{error}</Text>}
 
+          {!busy && !dub && onAddSubtitle && (
+            <AddSubtitleButton onPress={onAddSubtitle} disabled={disabled} />
+          )}
+
           {dub && !busy && (
             <>
               <Text style={styles.meta}>
-                Heard: {dub.sourceLanguage} · {dub.segments.length} lines · tap
-                a line to watch it
+                {dub.sourceLanguage ? `Heard: ${dub.sourceLanguage} · ` : ""}
+                {dub.segments.length} lines · tap a line to watch it
               </Text>
               {dub.segments.length === 0 ? (
                 <Text style={styles.hint}>
-                  No speech was found in this video.
+                  No speech was found in this video. You can add your own
+                  subtitles below.
                 </Text>
               ) : (
                 <ScrollView style={styles.list} nestedScrollEnabled>
@@ -380,18 +391,31 @@ export default function DubPanel({
                             {s.freeze
                               ? `⏸ ${formatTime(s.start)} · freeze ${s.freeze} s · comment`
                               : `${SPEAKER_LABELS[s.speaker ?? "man"].icon}  ${formatTime(s.start)} – ${formatTime(s.end)}`}
+                            {s.typed ? "  ·  ✏️ typed" : ""}
                             {editedIds.has(s.id)
                               ? "  ·  ✎ edited, voice not updated"
                               : ""}
                           </Text>
-                          <Pressable
-                            onPress={() => onEditLine(s.id)}
-                            hitSlop={8}
-                            style={styles.editButton}
-                            accessibilityLabel="Edit this line"
-                          >
-                            <Text style={styles.editText}>✎ Edit</Text>
-                          </Pressable>
+                          <View style={styles.lineButtons}>
+                            {onAddAfter && (
+                              <Pressable
+                                onPress={() => onAddAfter(s.id)}
+                                hitSlop={8}
+                                style={styles.editButton}
+                                accessibilityLabel="Add a subtitle after this line"
+                              >
+                                <Text style={styles.editText}>＋ Add after</Text>
+                              </Pressable>
+                            )}
+                            <Pressable
+                              onPress={() => onEditLine(s.id)}
+                              hitSlop={8}
+                              style={styles.editButton}
+                              accessibilityLabel="Edit this line"
+                            >
+                              <Text style={styles.editText}>✎ Edit</Text>
+                            </Pressable>
+                          </View>
                         </View>
                         <Text style={styles.lineText}>{s.text}</Text>
                         {s.original ? (
@@ -401,6 +425,12 @@ export default function DubPanel({
                     );
                   })}
                 </ScrollView>
+              )}
+              {onAddSubtitle && (
+                <AddSubtitleButton
+                  onPress={onAddSubtitle}
+                  disabled={disabled}
+                />
               )}
               {onAddCommentary && dub.segments.length > 0 && (
                 <Pressable
@@ -593,7 +623,29 @@ function KeyModal({
   );
 }
 
+function AddSubtitleButton({
+  onPress,
+  disabled,
+}: {
+  onPress: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      style={[styles.commentButton, disabled && { opacity: 0.5 }]}
+      accessibilityLabel="Add a subtitle at the playhead"
+    >
+      <Text style={styles.commentText}>
+        ✏️ Add Subtitle here (any language)
+      </Text>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
+  lineButtons: { flexDirection: "row", gap: 6 },
   card: {
     backgroundColor: C.card,
     borderRadius: 14,

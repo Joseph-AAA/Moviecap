@@ -39,6 +39,11 @@ interface DubVoiceSectionProps {
   pending: { total: number; respeak: number };
   /** Update the voice for the edited lines only. */
   onApplyChanges: () => void;
+  /**
+   * Lines without a voice yet that the user typed (✏️ Add Subtitle), when
+   * there is no voice at all: the first voice is offered as "Apply changes".
+   */
+  typedCount?: number;
   onCancel: () => void;
   /** Speak one line with this voice; resolves with a playable file URI. */
   onTry: (voiceName: string) => Promise<string>;
@@ -62,6 +67,7 @@ export default function DubVoiceSection({
   onMake,
   pending,
   onApplyChanges,
+  typedCount = 0,
   onCancel,
   onTry,
   onVolume,
@@ -99,8 +105,23 @@ export default function DubVoiceSection({
     }
   };
 
+  // Only typed lines and no voice yet: the first voice reads as "Apply changes".
+  const typedFirst = !voice && typedCount > 0;
   const apply = () => {
     tryPlayer.pause();
+    if (typedFirst) {
+      Alert.alert(
+        "Make the voice for your subtitles?",
+        `Your ${typedCount === 1 ? "line is" : `${typedCount} lines are`} spoken as written` +
+          (chosen === AUTO_VOICE ? "" : ` by “${chosen}”`) +
+          ". The text is sent to Google Gemini.",
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Apply changes", onPress: () => onMake(chosen) },
+        ],
+      );
+      return;
+    }
     Alert.alert(
       "Apply the Burmese voice?",
       (chosen === AUTO_VOICE
@@ -192,9 +213,20 @@ export default function DubVoiceSection({
               disabled={disabled}
               style={[styles.makeButton, disabled && { opacity: 0.5 }]}
             >
-              <Text style={styles.makeText}>🗣 Apply Burmese voice</Text>
+              <Text style={styles.makeText}>
+                {typedFirst
+                  ? `🗣 Apply changes (${typedCount} ${typedCount === 1 ? "line" : "lines"})`
+                  : "🗣 Apply Burmese voice"}
+              </Text>
             </Pressable>
           </View>
+          {typedFirst && (
+            <Text style={styles.meta}>
+              {typedCount} new {typedCount === 1 ? "voice" : "voices"} · pick
+              a voice above, then Apply changes. No voice needed? Skip
+              it: your subtitles still show.
+            </Text>
+          )}
           {changing && (
             <Pressable onPress={() => setChanging(false)} hitSlop={6}>
               <Text style={styles.meta}>

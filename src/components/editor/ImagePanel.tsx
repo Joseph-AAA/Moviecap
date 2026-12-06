@@ -6,6 +6,7 @@ import {
   View,
 } from "react-native";
 
+import LogoStylePicker from "@/components/editor/LogoStylePicker";
 import { MovieCapColors as C } from "@/constants/theme";
 import { imageName } from "@/services/timeline/layers";
 import type { ImageLayer } from "@/types/edit";
@@ -31,6 +32,8 @@ export default function ImagePanel({
   onDelete,
   onDone,
   onSetDefault,
+  adjustId,
+  onAdjust,
 }: {
   images: ImageLayer[];
   selectedId: string | null;
@@ -44,6 +47,9 @@ export default function ImagePanel({
   onDone: () => void;
   /** Save the picked item as a default for every NEW video. */
   onSetDefault?: (id: string) => void;
+  /** The logo in "✋ Move picture inside" mode (null = none). */
+  adjustId?: string | null;
+  onAdjust?: (id: string | null) => void;
 }) {
   const selected = images.find((i) => i.id === selectedId) ?? null;
 
@@ -96,6 +102,15 @@ export default function ImagePanel({
               );
             })}
           </View>
+          <LogoStylePicker
+            shape={selected.shape}
+            border={selected.border}
+            crop={selected.crop}
+            adjusting={adjustId === selected.id}
+            onAdjustChange={(on) => onAdjust?.(on ? selected.id : null)}
+            accent="#4ADE80"
+            onChange={(patch) => onChange(selected.id, patch)}
+          />
           <Text style={styles.hint}>
             On the video: drag to move · corner = size. On LAYERS: drag the bar
             to change when it shows.

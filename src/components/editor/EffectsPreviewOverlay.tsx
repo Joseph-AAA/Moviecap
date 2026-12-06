@@ -2,7 +2,7 @@ import { useEventListener } from "expo";
 import { Image } from "expo-image";
 import type { VideoPlayer, VideoThumbnail } from "expo-video";
 import { useEffect, useRef, useState } from "react";
-import { Animated, Easing, StyleSheet, Text, View } from "react-native";
+import { Animated, Easing, StyleSheet, View } from "react-native";
 
 import type { FreezeEffect } from "@/types/edit";
 
@@ -29,7 +29,9 @@ function easeInOut(p: number): number {
 
 function zoomAt(freeze: FreezeEffect, time: number): number {
   const progress = (time - freeze.sourceTime) / freeze.duration;
-  return freeze.zoomFrom + (freeze.zoomTo - freeze.zoomFrom) * easeInOut(progress);
+  return (
+    freeze.zoomFrom + (freeze.zoomTo - freeze.zoomFrom) * easeInOut(progress)
+  );
 }
 
 /**
@@ -107,7 +109,9 @@ export default function EffectsPreviewOverlay({
     // Which freeze (if any) covers the playhead right now.
     const freeze =
       freezes.find(
-        (f) => currentTime >= f.sourceTime && currentTime < f.sourceTime + f.duration,
+        (f) =>
+          currentTime >= f.sourceTime &&
+          currentTime < f.sourceTime + f.duration,
       ) ?? null;
 
     if ((freeze?.id ?? null) !== activeFreezeIdRef.current) {
@@ -144,22 +148,23 @@ export default function EffectsPreviewOverlay({
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
       <Animated.View
-        style={[StyleSheet.absoluteFill, { backgroundColor: "#000", opacity: dip }]}
+        style={[
+          StyleSheet.absoluteFill,
+          { backgroundColor: "#000", opacity: dip },
+        ]}
       />
 
       {activeFreeze && frame && (
         <View style={[StyleSheet.absoluteFill, styles.freezeContainer]}>
-          <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ scale }] }]}>
+          <Animated.View
+            style={[StyleSheet.absoluteFill, { transform: [{ scale }] }]}
+          >
             <Image
               source={frame}
               style={StyleSheet.absoluteFill}
               contentFit="contain"
             />
           </Animated.View>
-
-          <View style={styles.badge}>
-            <Text style={styles.badgeText}>❄ Freeze preview · audio continues</Text>
-          </View>
         </View>
       )}
     </View>
@@ -170,19 +175,5 @@ const styles = StyleSheet.create({
   freezeContainer: {
     backgroundColor: "#000",
     overflow: "hidden",
-  },
-  badge: {
-    position: "absolute",
-    top: 8,
-    left: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    backgroundColor: "rgba(0,0,0,0.6)",
-  },
-  badgeText: {
-    color: "#fff",
-    fontSize: 11,
-    fontWeight: "600",
   },
 });

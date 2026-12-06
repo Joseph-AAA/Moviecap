@@ -15,7 +15,13 @@ import {
   LAYER_COLORS,
   MIN_IMAGE_WIDTH,
 } from "@/services/timeline/layers";
-import type { ImageLayer } from "@/types/edit";
+import {
+  borderPixels,
+  cropLayout,
+  logoAspect,
+  panCrop,
+} from "@/services/timeline/logoShape";
+import type { ImageLayer, LogoCrop } from "@/types/edit";
 
 type Patch = Pick<ImageLayer, "x" | "y" | "width">;
 type Grip = "scale";
@@ -42,6 +48,8 @@ export default function ImageOverlay({
   isPlaying,
   onSelect,
   onCommit,
+  onCrop,
+  adjustId,
   onDelete,
   onDraggingChange,
 }: {
@@ -52,6 +60,10 @@ export default function ImageOverlay({
   isPlaying: boolean;
   onSelect: (id: string | null) => void;
   onCommit: (id: string, patch: Patch) => void;
+  /** ✋ The part shown inside a ▢ / ◯ logo was dragged. */
+  onCrop?: (id: string, crop: LogoCrop) => void;
+  /** This logo is in "✋ Move picture inside" mode: drags move the picture. */
+  adjustId?: string | null;
   onDelete: (id: string) => void;
   onDraggingChange?: (dragging: boolean) => void;
 }) {
@@ -80,6 +92,8 @@ export default function ImageOverlay({
           isEditing={i.id === selectedId && !isPlaying}
           onSelect={onSelect}
           onCommit={onCommit}
+          onCrop={onCrop}
+          adjusting={i.id === adjustId && i.id === selectedId}
           onDelete={onDelete}
           onDraggingChange={onDraggingChange}
         />
@@ -95,6 +109,8 @@ function ImageItem({
   isEditing,
   onSelect,
   onCommit,
+  onCrop,
+  adjusting,
   onDelete,
   onDraggingChange,
 }: {
@@ -104,16 +120,43 @@ function ImageItem({
   isEditing: boolean;
   onSelect: (id: string | null) => void;
   onCommit: (id: string, patch: Patch) => void;
+  onCrop?: (id: string, crop: LogoCrop) => void;
+  adjusting: boolean;
   onDelete: (id: string) => void;
   onDraggingChange?: (dragging: boolean) => void;
 }) {
+  // ✋ The picture inside the shape while it is dragged.
+  const [cropDrag, setCropDrag] = useState<LogoCrop | null>(null);
   const [drag, setDrag] = useState<Patch | null>(null);
   const box = drag ?? layer;
 
-  const latest = useRef({ layer, rect, onSelect, onCommit, onDraggingChange });
-  useEffect(() => {
-    latest.current = { layer, rect, onSelect, onCommit, onDraggingChange };
+  const latest = useRef({
+    layer,
+    rect,
+    onSelect,
+    onCommit,
+    onCrop,
+    adjusting,
+    onDraggingChange,
   });
+  useEffect(() => {
+    latest.current = {
+      layer,
+      rect,
+      onSelect,
+      onCommit,
+      onCrop,
+      adjusting,
+      onDraggingChange,
+    };
+  });
+  const cropStartRef = useRef<LogoCrop | null>(null);
+  const cropCurrentRef = useRef<LogoCrop | null>(null);
+  // Inside size (px) of the ▢ / ◯ box: the picture is moved within it.
+  const innerSize = (l: ImageLayer, r: VideoContentRect) => {
+    const w = l.width * r.width;
+    return Math.max(1, w - 2 * borderPixels(w, l.border));
+  };
   const startRef = useRef<Patch>(layer);
   const currentRef = useRef<Patch>(layer);
 
@@ -142,6 +185,13 @@ function ImageItem({
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: () => {
         const { layer: l } = latest.current;
+        if (latest.current.adjusting) {
+          // ✋ Move the picture inside the shape (the logo stays put).
+          cropStartRef.current = l.crop ?? null;
+          cropCurrentRef.current = l.crop ?? null;
+          latest.current.onDraggingChange?.(true);
+          return;
+        }
         movingRef.current = true;
         startPosRef.current = placeOf(l, latest.current.rect);
         startRef.current = { x: l.x, y: l.y, width: l.width };
@@ -150,6 +200,19 @@ function ImageItem({
       },
       onPanResponderMove: (_, g) => {
         const r = latest.current.rect;
+        if (latest.current.adjusting) {
+          const l = latest.current.layer;
+          const next = panCrop(
+            cropStartRef.current,
+            l.aspect,
+            innerSize(l, r),
+            g.dx,
+            g.dy,
+          );
+          cropCurrentRef.current = next;
+          setCropDrag(next);
+          return;
+        }
         const s = startRef.current;
         const x = clamp(s.x + g.dx / Math.max(1, r.width), 0, 1 - s.width);
         const y = clamp(s.y + g.dy / Math.max(1, r.height), 0, 0.97);
@@ -161,6 +224,13 @@ function ImageItem({
       },
       onPanResponderRelease: (_, g) => {
         const { layer: l } = latest.current;
+        if (latest.current.adjusting) {
+          if (cropCurrentRef.current)
+            latest.current.onCrop?.(l.id, cropCurrentRef.current);
+          setCropDrag(null);
+          latest.current.onDraggingChange?.(false);
+          return;
+        }
         const tap = Math.abs(g.dx) < TAP_SLOP && Math.abs(g.dy) < TAP_SLOP;
         // Only a tap shows the border and × (a drag just moves it).
         movingRef.current = false;
@@ -173,6 +243,7 @@ function ImageItem({
         latest.current.onDraggingChange?.(false);
       },
       onPanResponderTerminate: () => {
+        setCropDrag(null);
         movingRef.current = false;
         pos.setValue(placeOf(latest.current.layer, latest.current.rect));
         latest.current.onDraggingChange?.(false);
@@ -224,8 +295,10 @@ function ImageItem({
   const left = EDGE;
   const top = EDGE;
   const width = box.width * rect.width;
-  // The image keeps its own shape (the export scales it the same way).
-  const height = width * layer.aspect;
+  // Its own shape, or a ▢ / ◯ cut from the middle (the export does the same).
+  const height = width * logoAspect(layer.aspect, layer.shape);
+  const cut = layer.shape === "square" || layer.shape === "circle";
+  const ring = borderPixels(width, layer.border);
   const color = LAYER_COLORS.image;
 
   return (
@@ -240,15 +313,40 @@ function ImageItem({
         style={{ position: "absolute", left, top, width, height }}
         pointerEvents="box-none"
       >
-        <Image
-          source={{ uri: layer.uri }}
+        <View
           style={{
             width,
             height,
             opacity: layer.opacity * (isActive ? 1 : 0.45),
+            overflow: "hidden",
+            borderRadius: layer.shape === "circle" ? width / 2 : 0,
+            // Inside the logo's size, like the export.
+            borderWidth: ring,
+            borderColor: layer.border?.color ?? "transparent",
           }}
-          resizeMode="stretch"
-        />
+        >
+          {cut ? (
+            // The chosen part fills the box; the rest is clipped.
+            <Image
+              source={{ uri: layer.uri }}
+              style={{
+                position: "absolute",
+                ...cropLayout(
+                  layer.aspect,
+                  Math.max(1, width - 2 * ring),
+                  cropDrag ?? layer.crop,
+                ),
+              }}
+              resizeMode="stretch"
+            />
+          ) : (
+            <Image
+              source={{ uri: layer.uri }}
+              style={{ flex: 1, width: "100%" }}
+              resizeMode="stretch"
+            />
+          )}
+        </View>
         {/* One touch area (never swapped mid-drag): touch and slide. */}
         {(isActive || isEditing) && (
           <View

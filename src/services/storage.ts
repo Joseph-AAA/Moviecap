@@ -1,6 +1,7 @@
 import { Directory, File, Paths } from "expo-file-system";
 
 import { getProjects } from "@/services/database";
+import { isFileInUse } from "@/services/render/activeRenders";
 
 /**
  * What MovieCap keeps on the phone, and tidying up what it no longer needs.
@@ -56,6 +57,8 @@ const sizeOf = (item: File | Directory) =>
   (item instanceof Directory ? item.size : item.size) ?? 0;
 
 function remove(item: File | Directory): number {
+  // Never what a running export or preview reads or writes right now.
+  if (isFileInUse(item.uri)) return 0;
   const size = sizeOf(item);
   try {
     item.delete();

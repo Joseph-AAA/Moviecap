@@ -12,6 +12,8 @@ import LayersTimeline, {
 } from "@/components/editor/LayersTimeline";
 import AudioLayersPlayback from "@/components/editor/AudioLayersPlayback";
 import AudioPanel from "@/components/editor/AudioPanel";
+import AddSubtitleModal from "@/components/editor/AddSubtitleModal";
+import { deleteWhenFree } from "@/services/render/activeRenders";
 import CommentaryModal from "@/components/editor/CommentaryModal";
 import { reuseSameVideoDub } from "@/services/dub/sameVideoStore";
 
@@ -48,6 +50,9 @@ import {
 import { groupIntoParts, timeParts } from "@/services/dub/subtitleStyle";
 import {
   addCommentary,
+  addTypedLine,
+  keepTypedLines,
+  typedStartAt,
   deleteLine,
   restoreLine,
   updateSegment,
@@ -372,6 +377,10 @@ export default function EditorScreen() {
   // background, so quick drags are never dropped (updateEdit above skips
   // changes made while a save is running, which suits buttons, not drags).
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+  // ✋ "Move picture inside" for the selected ▢ / ◯ logo: drags on the video
+  // move the picture inside its shape. Ends when another layer is picked.
+  const [logoAdjustId, setLogoAdjustId] = useState<string | null>(null);
+  if (logoAdjustId && logoAdjustId !== selectedLayerId) setLogoAdjustId(null);
   const latestEditRef = useRef<EditConfig | null>(null);
   useEffect(() => {
     latestEditRef.current = editConfig;
@@ -404,7 +413,9 @@ export default function EditorScreen() {
     () => () => {
       const used = JSON.stringify(latestEditRef.current ?? {});
       for (const uri of trashRef.current) {
-        if (!used.includes(uri)) deleteLayerFile(uri);
+        // A running export may still need it: deleted once it is done.
+        if (!used.includes(uri))
+          deleteWhenFree(uri, () => deleteLayerFile(uri));
       }
       trashRef.current = [];
     },
@@ -909,7 +920,14 @@ export default function EditorScreen() {
     dubHandleRef.current = handle;
     handle.done
       .then((track) => {
-        editNow((base) => ({ ...base, dub: track }));
+        // Subtitles the user typed (✏️ Add Subtitle) are kept.
+        editNow((base) => ({
+          ...base,
+          dub: {
+            ...track,
+            segments: keepTypedLines(track.segments, base.dub?.segments),
+          },
+        }));
         // Auto-dub: go straight on to the default Burmese voice.
         if (options.thenVoice && track.segments.length > 0) {
           makeVoiceRef.current?.(DEFAULT_VOICE, track.segments);
@@ -1244,6 +1262,32 @@ export default function EditorScreen() {
         : base,
     );
   };
+  // "✏️ Add Subtitle here": a line typed in any language at the playhead
+  // (then "Apply changes" gives it a voice, spoken as written).
+  const [subtitleAt, setSubtitleAt] = useState<number | null>(null);
+  const handleAddSubtitle = (text: string, start: number, end: number) => {
+    setSubtitleAt(null);
+    const id = `typed-${Date.now().toString(36)}`;
+    editNow((base) => ({
+      ...base,
+      dub: base.dub
+        ? {
+            ...base.dub,
+            segments: addTypedLine(base.dub.segments, start, end, text, id),
+          }
+        : {
+            // No AI lines yet (e.g. a video without speech).
+            sourceLanguage: "",
+            segments: addTypedLine([], start, end, text, id),
+            model: "typed",
+            generatedAt: new Date().toISOString(),
+          },
+    }));
+  };
+  const typedFirstCount =
+    dub && !voiceTrack && dub.segments.every((s) => s.typed)
+      ? dub.segments.length
+      : 0;
   const handleRestoreLine = (id: string) => {
     setUndoLineId(null);
     editNow((base) =>
@@ -1328,6 +1372,15 @@ export default function EditorScreen() {
   const images = editConfig?.custom.images ?? [];
   const audios = editConfig?.custom.audios ?? [];
   const videos = editConfig?.custom.videos ?? [];
+  // ✋ mode only matters for a logo with a ▢ / ◯ shape.
+  const adjustedLogo = logoAdjustId
+    ? (images.find((i) => i.id === logoAdjustId) ??
+      videos.find((v) => v.id === logoAdjustId))
+    : undefined;
+  const shapedAdjustId =
+    adjustedLogo?.shape && adjustedLogo.shape !== "original"
+      ? logoAdjustId
+      : null;
   const background = editConfig?.background;
   const layerBars: TimelineBar[] = [
     ...(background?.enabled && background.source
@@ -1394,6 +1447,10 @@ export default function EditorScreen() {
             width: i.width,
             opacity: i.opacity,
             uri: i.uri,
+            aspect: i.aspect,
+            shape: i.shape,
+            border: i.border,
+            crop: i.crop,
           }));
           if (texts.length === 0) return imageLayers;
           const maker = layerMakerRef.current;
@@ -1721,6 +1778,10 @@ export default function EditorScreen() {
                       onCommit={(videoId, box) =>
                         handleChangeVideo(videoId, box)
                       }
+                      adjustId={shapedAdjustId}
+                      onCrop={(videoId, crop) =>
+                        handleChangeVideo(videoId, { crop })
+                      }
                       onDelete={handleDeleteVideo}
                       onDraggingChange={handleDraggingChange}
                     />
@@ -1732,6 +1793,10 @@ export default function EditorScreen() {
                       selectedId={selectedLayerId}
                       onSelect={setSelectedLayerId}
                       onCommit={handleChangeImage}
+                      adjustId={shapedAdjustId}
+                      onCrop={(imageId, crop) =>
+                        handleChangeImage(imageId, { crop })
+                      }
                       onDelete={handleDeleteImage}
                       onDraggingChange={handleDraggingChange}
                     />
@@ -1925,6 +1990,8 @@ export default function EditorScreen() {
 
               <ImagePanel
                 onSetDefault={(id) => handleSetDefault("image", id)}
+                adjustId={logoAdjustId}
+                onAdjust={setLogoAdjustId}
                 images={images}
                 selectedId={selectedLayerId}
                 disabled={!videoDuration}
@@ -1977,6 +2044,8 @@ export default function EditorScreen() {
 
               <VideoLayerPanel
                 onSetDefault={(id) => handleSetDefault("video", id)}
+                adjustId={logoAdjustId}
+                onAdjust={setLogoAdjustId}
                 videos={videos}
                 selectedId={selectedLayerId}
                 disabled={!videoDuration}
@@ -2012,6 +2081,15 @@ export default function EditorScreen() {
                 undoLineId={undoLineId}
                 onRestoreLine={handleRestoreLine}
                 onAddCommentary={() => setCommentAt(playheadRef.current)}
+                onAddSubtitle={() =>
+                  setSubtitleAt(
+                    typedStartAt(dub?.segments ?? [], playheadRef.current),
+                  )
+                }
+                onAddAfter={(lineId) => {
+                  const line = dub?.segments.find((l) => l.id === lineId);
+                  if (line) setSubtitleAt(line.end);
+                }}
                 burnIn={burnIn}
                 onBurnInChange={setBurnIn}
                 look={look}
@@ -2030,6 +2108,7 @@ export default function EditorScreen() {
                   }
                   pending={pendingVoice}
                   onApplyChanges={handleApplyChanges}
+                  typedCount={typedFirstCount}
                   onCancel={handleCancelVoice}
                   onTry={handleTryVoice}
                   onVolume={handleVolume}
@@ -2061,6 +2140,14 @@ export default function EditorScreen() {
       ) : null}
       <SubtitleImageMaker ref={subtitleMakerRef} />
       <LayerImageMaker ref={layerMakerRef} />
+      <AddSubtitleModal
+        at={subtitleAt}
+        atLabel={formatClock(subtitleAt ?? 0)}
+        segments={dub?.segments ?? []}
+        duration={videoDuration ?? 0}
+        onClose={() => setSubtitleAt(null)}
+        onAdd={handleAddSubtitle}
+      />
       <CommentaryModal
         visible={commentAt !== null}
         atLabel={formatClock(commentAt ?? 0)}

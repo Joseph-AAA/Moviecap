@@ -10,6 +10,7 @@ import { VolumeSlider } from "@/components/editor/DubVoiceSection";
 import { MovieCapColors as C } from "@/constants/theme";
 import { videoName } from "@/services/timeline/layers";
 import type { VideoLayer } from "@/types/edit";
+import LogoStylePicker from "@/components/editor/LogoStylePicker";
 
 const formatSeconds = (s: number) => {
   const m = Math.floor(s / 60);
@@ -31,6 +32,8 @@ export default function VideoLayerPanel({
   onDelete,
   onDone,
   onSetDefault,
+  adjustId,
+  onAdjust,
   onDraggingChange,
 }: {
   videos: VideoLayer[];
@@ -44,6 +47,9 @@ export default function VideoLayerPanel({
   onDone: () => void;
   /** Save the picked item as a default for every NEW video. */
   onSetDefault?: (id: string) => void;
+  /** The logo in "✋ Move picture inside" mode (null = none). */
+  adjustId?: string | null;
+  onAdjust?: (id: string | null) => void;
   onDraggingChange?: (dragging: boolean) => void;
 }) {
   const selected = videos.find((v) => v.id === selectedId) ?? null;
@@ -127,6 +133,15 @@ export default function VideoLayerPanel({
               of {formatSeconds(selected.fileDuration)}
             </Text>
           </View>
+          <LogoStylePicker
+            shape={selected.shape}
+            border={selected.border}
+            crop={selected.crop}
+            adjusting={adjustId === selected.id}
+            onAdjustChange={(on) => onAdjust?.(on ? selected.id : null)}
+            accent="#C084FC"
+            onChange={(patch) => onChange(selected.id, patch, true)}
+          />
           <Text style={styles.hint}>
             On the video: drag to move · corner = size. On LAYERS: drag the
             purple bar to change when it plays.
