@@ -224,6 +224,32 @@ export async function updateProjectVideoInfo(
   );
 }
 
+/**
+ * The project's main video file changed (➕ Join to end, or Undo of it):
+ * its file and length.
+ */
+export async function updateProjectSource(
+  id: string,
+  originalUri: string,
+  durationMs: number,
+): Promise<void> {
+  await initializeDatabase();
+  const db = await getDatabase();
+
+  await db.runAsync(
+    `UPDATE projects
+     SET originalUri = ?,
+         duration = CASE WHEN ? > 0 THEN ? ELSE duration END,
+         updatedAt = ?
+     WHERE id = ?`,
+    originalUri,
+    durationMs,
+    durationMs,
+    new Date().toISOString(),
+    id,
+  );
+}
+
 export async function updateProjectExportedUri(
   id: string,
   exportedUri: string,

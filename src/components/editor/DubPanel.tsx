@@ -1,3 +1,4 @@
+import GeminiCostInfo from "@/components/editor/GeminiCostInfo";
 import { useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
@@ -560,9 +561,14 @@ function KeyModal({
         <Pressable style={styles.sheet} onPress={() => {}}>
           <Text style={styles.sheetTitle}>Your free Gemini key</Text>
           <Text style={styles.sheetText}>
-            1. Open Google AI Studio and sign in with your Google account.{"\n"}
-            2. Tap “Create API key” and copy it.{"\n"}
-            3. Paste it here. It is saved only on this phone.
+            It is free and takes about 2 minutes. No card is needed.{"\n"}
+            {"\n"}
+            1. Tap “Open Google AI Studio” below.{"\n"}
+            2. Sign in with your Google (Gmail) account.{"\n"}
+            3. Tap “Create API key”, then copy the key (it starts with
+            AIza…).{"\n"}
+            4. Come back here, paste it and tap Save. It is saved only on this
+            phone.
           </Text>
           <Pressable
             onPress={() => void Linking.openURL(KEY_PAGE)}
@@ -570,6 +576,7 @@ function KeyModal({
           >
             <Text style={styles.openButtonText}>Open Google AI Studio ↗</Text>
           </Pressable>
+          <GeminiCostInfo />
           <TextInput
             value={value}
             onChangeText={setValue}

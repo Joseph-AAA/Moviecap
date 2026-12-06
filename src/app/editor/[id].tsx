@@ -12,9 +12,18 @@ import LayersTimeline, {
 } from "@/components/editor/LayersTimeline";
 import AudioLayersPlayback from "@/components/editor/AudioLayersPlayback";
 import AudioPanel from "@/components/editor/AudioPanel";
+import { File } from "expo-file-system";
 import AddSubtitleModal from "@/components/editor/AddSubtitleModal";
 import { deleteWhenFree } from "@/services/render/activeRenders";
 import CommentaryModal from "@/components/editor/CommentaryModal";
+import JoinProgressModal from "@/components/editor/JoinProgressModal";
+import {
+  JoinCancelledError,
+  joinClipToMain,
+  reorderMain,
+} from "@/services/joinVideo";
+import { joinClipAtEnd } from "@/services/timeline/joinEdit";
+import { applyPartMove, planPartMove } from "@/services/timeline/moveEdit";
 import { reuseSameVideoDub } from "@/services/dub/sameVideoStore";
 
 import FrameOverlay from "@/components/editor/FrameOverlay";
@@ -114,6 +123,7 @@ import {
   saveGeminiKey,
   saveMyDefaultPreset,
   saveProjectEdit,
+  updateProjectSource,
   updateProjectVideoInfo,
 } from "@/services/database";
 import { createProjectThumbnail } from "@/services/thumbnailService";
@@ -236,6 +246,28 @@ export default function EditorScreen() {
   // Non-destructive edit settings (the original video is never changed).
   const [editConfig, setEditConfig] = useState<EditConfig | null>(null);
   const [videoDuration, setVideoDuration] = useState(0);
+  // The main video file: the edit's (➕ Join to end makes a new one; ↶ Undo
+  // goes back), else the project's own original.
+  const editSourceUri = editConfig?.sourceUri;
+  const editSourceDuration = editConfig?.sourceDuration ?? 0;
+  const mainUri = useMemo(() => {
+    const original = project?.originalUri ?? "";
+    if (!editSourceUri || !original) return original;
+    const plain = (u: string) => decodeURI(u.replace(/^file:\/\//, ""));
+    if (plain(editSourceUri) === plain(original)) return original;
+    try {
+      return new File(editSourceUri).exists ? editSourceUri : original;
+    } catch {
+      return original;
+    }
+  }, [editSourceUri, project?.originalUri]);
+  // A different main file: its length until the player reports it.
+  const [seenMainUri, setSeenMainUri] = useState(mainUri);
+  if (mainUri !== seenMainUri) {
+    setSeenMainUri(mainUri);
+    if (seenMainUri && editSourceDuration > 0)
+      setVideoDuration(editSourceDuration);
+  }
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   // Trim selection reported by the preview; the one Export button uses it.
@@ -623,6 +655,162 @@ export default function EditorScreen() {
     if (old) trashLater(old.uri);
   };
 
+  // ---- ➕ Join a video layer to the END of the main video: a new main file
+  // (main + clip) is written once; the edit points at it (so ↶ Undo goes
+  // back to the old file, which is kept until leaving the page).
+  const [joinProgress, setJoinProgress] = useState<number | null>(null);
+  const [joinTitle, setJoinTitle] = useState("Joining videos…");
+  const joinCancelRef = useRef<(() => void) | null>(null);
+  const handleJoinToEnd = (videoId: string) => {
+    const config = latestEditRef.current;
+    const layer = config?.custom.videos?.find((v) => v.id === videoId);
+    if (!project || !layer || !videoDuration) return;
+    if (!isRenderingAvailable()) {
+      Alert.alert(
+        "Not available",
+        "Joining videos needs the latest MovieCap app build.",
+      );
+      return;
+    }
+    const length = Math.max(0.1, layer.end - layer.start);
+    Alert.alert(
+      "Join to end of main video?",
+      `“${layer.name}” (${length.toFixed(1)} s) plays after the main video, ` +
+        `which becomes about ${(videoDuration + length).toFixed(1)} s long. ` +
+        "Your subtitles, voice and effects stay where they are. The whole video " +
+        "is saved again once, which can take a while for long videos. " +
+        "↶ Undo brings the old video back.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Join",
+          onPress: () => {
+            setJoinTitle("Joining videos…");
+            setJoinProgress(0);
+            const job = joinClipToMain(
+              project.id,
+              mainUri,
+              {
+                uri: layer.uri,
+                offset: layer.offset,
+                length,
+                hasAudio: layer.hasAudio,
+              },
+              setJoinProgress,
+            );
+            joinCancelRef.current = job.cancel;
+            job.done
+              .then(({ uri, duration }) => {
+                editNow((base) =>
+                  joinClipAtEnd(base, {
+                    uri,
+                    duration,
+                    layerId: layer.id,
+                    partId: `part-j${Date.now().toString(36)}`,
+                  }),
+                );
+                setSelectedLayerId(null);
+                setVideoDuration(duration);
+                // Kept for ↶ Undo; removed on leaving if no longer used.
+                trashLater(mainUri);
+                trashLater(layer.uri);
+                trashLater(uri);
+              })
+              .catch((err) => {
+                if (err instanceof JoinCancelledError) return;
+                console.warn("Join failed:", err);
+                Alert.alert(
+                  "Could not join the videos",
+                  err instanceof Error ? err.message : String(err),
+                );
+              })
+              .finally(() => {
+                joinCancelRef.current = null;
+                setJoinProgress(null);
+              });
+          },
+        },
+      ],
+    );
+  };
+  // ✋ Move a part (long-press it on the strip, drop it between two other
+  // parts): the main video is saved again in the new order, then everything
+  // that starts inside a part goes with it (moveEdit). ↶ Undo goes back to
+  // the old file, which is kept until leaving the page.
+  const handleMovePart = (partId: string, toIndex: number) => {
+    const config = latestEditRef.current;
+    if (!project || !config || !videoDuration) return;
+    const current = { ...config, sourceDuration: videoDuration };
+    const move = planPartMove(current, partId, toIndex);
+    if (!move) return;
+    if (!isRenderingAvailable()) {
+      Alert.alert(
+        "Not available",
+        "Moving parts needs the latest MovieCap app build.",
+      );
+      return;
+    }
+    const number = partsOf(current).findIndex((p) => p.id === partId) + 1;
+    Alert.alert(
+      `Move part ${number} here?`,
+      "Its subtitles, voice, text, logos and effects go with it. Music stays " +
+        "where it is. The whole video is saved again once, which can take a " +
+        "while for long videos. ↶ Undo puts it back.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Move",
+          onPress: () => {
+            setJoinTitle("Moving parts…");
+            setJoinProgress(0);
+            const job = reorderMain(
+              project.id,
+              mainUri,
+              move.pieces,
+              setJoinProgress,
+            );
+            joinCancelRef.current = job.cancel;
+            job.done
+              .then(({ uri }) => {
+                editNow((base) => applyPartMove(base, move.parts, uri));
+                const moved = move.parts.find((p) => p.id === partId);
+                if (moved) setSeekRequest({ time: moved.start, key: Date.now() });
+                // Kept for ↶ Undo; removed on leaving if no longer used.
+                trashLater(mainUri);
+                trashLater(uri);
+              })
+              .catch((err) => {
+                if (err instanceof JoinCancelledError) return;
+                console.warn("Move part failed:", err);
+                Alert.alert(
+                  "Could not move the part",
+                  err instanceof Error ? err.message : String(err),
+                );
+              })
+              .finally(() => {
+                joinCancelRef.current = null;
+                setJoinProgress(null);
+              });
+          },
+        },
+      ],
+    );
+  };
+
+  // The main video file in the edit changed (a join, or ↶ Undo / ↷ Redo of
+  // one): remember it for the project (list, other screens).
+  const savedMainRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!project || !mainUri) return;
+    // The file the project record points at (first time: its own original).
+    savedMainRef.current ??= project.originalUri;
+    if (mainUri === savedMainRef.current) return;
+    savedMainRef.current = mainUri;
+    updateProjectSource(project.id, mainUri, editSourceDuration * 1000).catch(
+      (err) => console.warn("Could not save the main video:", err),
+    );
+  }, [mainUri, editSourceDuration, project]);
+
   // ---- Background behind a cut, smaller video.
   // While a box is dragged on the preview it follows the finger here; it
   // is saved on release.
@@ -911,7 +1099,7 @@ export default function EditorScreen() {
     setDubError(null);
     setDubStage("audio");
     const handle = transcribeToBurmese(
-      project.originalUri,
+      mainUri,
       videoDuration,
       geminiKey,
       setDubStage,
@@ -1298,6 +1486,28 @@ export default function EditorScreen() {
     if (!voiceTrack) return;
     handleMakeVoice(voiceTrack.name, undefined, { existing: voiceTrack });
   };
+  // ✋ A part was moved (or ↶ Undo / ↷ Redo of a move): the voice lines
+  // only changed place, so the voice track is placed again by itself (the
+  // saved line pieces are reused: nothing is sent to Gemini).
+  const placedMainRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!mainUri) return;
+    const before = placedMainRef.current;
+    placedMainRef.current = mainUri;
+    if (!before || before === mainUri) return;
+    if (
+      !changes ||
+      changes.respeak.length > 0 ||
+      changes.moved.length === 0 ||
+      voiceProgress
+    )
+      return;
+    // Started just after this screen update (not inside it).
+    const timer = setTimeout(handleApplyChanges, 0);
+    return () => clearTimeout(timer);
+    // Only when the main video file changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mainUri]);
 
   // Long lines are shown in parts of at most two lines, one after another,
   // with the line's time shared by how much text each part has. The voice
@@ -1712,8 +1922,8 @@ export default function EditorScreen() {
             >
               {/* key resets the player for another project's video */}
               <VideoPreview
-                key={project.originalUri}
-                uri={showingEdited ? editedPreview.uri! : project.originalUri}
+                key={mainUri}
+                uri={showingEdited ? editedPreview.uri! : mainUri}
                 onTrimChange={handleTrimChange}
                 onDraggingChange={handleDraggingChange}
                 onDurationLoaded={setVideoDuration}
@@ -1863,6 +2073,7 @@ export default function EditorScreen() {
                 )}
                 parts={parts.length > 1 ? parts : undefined}
                 onPartEdge={handlePartEdge}
+                onMovePart={handleMovePart}
                 mirrored={mirrored}
                 // (The effects preview has the plain original sound too.)
                 partVolumes={partVolumes}
@@ -1927,7 +2138,7 @@ export default function EditorScreen() {
               {videoDuration > 0 && trimRange.end > trimRange.start && (
                 <ExportCard
                   projectId={project.id}
-                  sourceUri={project.originalUri}
+                  sourceUri={mainUri}
                   config={editConfig}
                   range={trimRange}
                   videoDuration={videoDuration}
@@ -2055,6 +2266,7 @@ export default function EditorScreen() {
                 onDelete={handleDeleteVideo}
                 onDone={() => setSelectedLayerId(null)}
                 onDraggingChange={handleDraggingChange}
+                onJoinToEnd={handleJoinToEnd}
               />
 
               <DubPanel
@@ -2147,6 +2359,11 @@ export default function EditorScreen() {
         duration={videoDuration ?? 0}
         onClose={() => setSubtitleAt(null)}
         onAdd={handleAddSubtitle}
+      />
+      <JoinProgressModal
+        title={joinTitle}
+        progress={joinProgress}
+        onCancel={() => joinCancelRef.current?.()}
       />
       <CommentaryModal
         visible={commentAt !== null}

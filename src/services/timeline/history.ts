@@ -1,5 +1,7 @@
 import type { EditConfig } from "@/types/edit";
 
+import { dubForParts } from "./moveEdit.ts";
+
 /** How many steps ↶ Undo remembers. */
 export const MAX_UNDO_STEPS = 30;
 /** Changes closer together than this are one step (e.g. setup on open). */
@@ -47,11 +49,17 @@ export function recordChange(
   };
 }
 
-/** AI Dub always stays as it is now. */
+/**
+ * AI Dub always stays as it is now. Only when the main video file changes
+ * back (✋ a moved part) do its lines go back with their parts.
+ */
 function keepDub(target: EditConfig, current: EditConfig): EditConfig {
   return {
     ...target,
-    dub: current.dub,
+    dub:
+      current.dub && target.sourceUri !== current.sourceUri
+        ? dubForParts(current.dub, current, target)
+        : current.dub,
     aiDubEnabled: current.aiDubEnabled,
   };
 }
