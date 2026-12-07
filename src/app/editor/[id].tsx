@@ -23,7 +23,7 @@ import {
   reorderMain,
 } from "@/services/joinVideo";
 import { joinClipAtEnd } from "@/services/timeline/joinEdit";
-import { applyPartMove, planPartMove } from "@/services/timeline/moveEdit";
+import { applyPartMove, linesPulledApart, planPartMove } from "@/services/timeline/moveEdit";
 import { reuseSameVideoDub } from "@/services/dub/sameVideoStore";
 
 import FrameOverlay from "@/components/editor/FrameOverlay";
@@ -751,11 +751,18 @@ export default function EditorScreen() {
       return;
     }
     const number = partsOf(current).findIndex((p) => p.id === partId) + 1;
+    const apart = linesPulledApart(current, move.parts);
     Alert.alert(
       `Move part ${number} here?`,
       "Its subtitles, voice, text, logos and effects go with it. Music stays " +
         "where it is. The whole video is saved again once, which can take a " +
-        "while for long videos. ↶ Undo puts it back.",
+        "while for long videos. ↶ Undo puts it back." +
+        (apart > 0
+          ? `\n\n⚠ ${apart === 1 ? "1 subtitle is" : `${apart} subtitles are`} ` +
+            "spoken across a split. It goes with the part where most of it " +
+            "is, so the other part may have no voice there. Better: split " +
+            "between two subtitles."
+          : ""),
       [
         { text: "Cancel", style: "cancel" },
         {

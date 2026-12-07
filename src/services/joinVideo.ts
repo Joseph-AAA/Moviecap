@@ -1,6 +1,7 @@
 import { File, FileMode } from "expo-file-system";
 
 import MoviecapFfmpeg from "../../modules/moviecap-ffmpeg";
+import { exportStarted } from "@/services/render/activeRenders";
 import { buildJoinArgs, buildMoveArgs } from "@/services/render/joinArgs";
 import { codecInMoov, findMoov } from "@/services/render/mp4Codec";
 import { createProjectDirectory } from "@/services/videoStorage";
@@ -107,6 +108,9 @@ function rewriteMain(
     `original.${tag[0]}${Date.now()}.mp4`,
   );
 
+  // Uses the phone's video chip like an export: a preview that lost it
+  // waits until this is done (see usePlayerRepair).
+  const ended = exportStarted();
   const done = (async () => {
     try {
       const main = await native.probe(toFsPath(mainUri));
@@ -164,6 +168,7 @@ function rewriteMain(
       }
       throw cancelled ? new JoinCancelledError() : error;
     } finally {
+      ended();
       subscription.remove();
     }
   })();
