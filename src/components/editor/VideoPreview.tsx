@@ -27,6 +27,7 @@ import {
 import BackgroundLayer from "@/components/editor/BackgroundLayer";
 import { liveBlur } from "@/components/editor/liveBlur";
 import { useDubPlayback } from "@/components/editor/useDubPlayback";
+import { usePlayerRepair } from "@/components/editor/usePlayerRepair";
 import EffectsPreviewOverlay, {
   type PreviewTransition,
 } from "@/components/editor/EffectsPreviewOverlay";
@@ -41,6 +42,7 @@ import {
   stripToSource,
   type StripMap,
 } from "@/services/timeline/parts";
+import { isExportRunning } from "@/services/render/activeRenders";
 import type { BackgroundSettings, FreezeEffect, VideoPart } from "@/types/edit";
 import { playableUri } from "@/utils/playableUri";
 
@@ -575,11 +577,26 @@ export default function VideoPreview({
     };
   }, [player]);
 
+  // The phone took the video chip away (e.g. for an export): the player is
+  // loaded again at the same place. Until then it reports 0: ignored.
+  const reloadingRef = useRef(false);
+  const playerRepair = usePlayerRepair(player, videoUri, {
+    onReload: () => {
+      reloadingRef.current = true;
+    },
+    onReady: () => {
+      reloadingRef.current = false;
+      settleUntilRef.current = clockMs() + 500;
+      player.currentTime = currentTimeRef.current;
+    },
+  });
+
   // Watchdog: after a speed change (slowed parts) Android's player can stay
   // "playing" while its time stands still. Time not moving for a while
   // while playing: a tiny jump to the same place gets it going again.
   const stallRef = useRef({ time: -1, since: 0 });
   useEventListener(player, "timeUpdate", ({ currentTime: time }) => {
+    if (reloadingRef.current || player.status === "error") return;
     if (player.playing && player.status === "readyToPlay") {
       const now = Date.now();
       const stall = stallRef.current;
@@ -1209,6 +1226,11 @@ export default function VideoPreview({
       setPlayheadTime(trimStartRef.current);
     }
 
+    // The player failed: load it again, or wait for the export to finish.
+    if (player.status === "error") {
+      playerRepair.repair();
+      if (isExportRunning()) return;
+    }
     playback.playTogether();
   };
 
@@ -1359,6 +1381,13 @@ export default function VideoPreview({
             freezes={effectsPreview.freezes}
             transitions={effectsPreview.transitions}
           />
+        )}
+        {playerRepair.waiting && (
+          <View style={styles.loadFailed} pointerEvents="none">
+            <Text style={styles.loadFailedTitle}>
+              The video comes back when the export is finished
+            </Text>
+          </View>
         )}
         {loadFailed && duration <= 0 && (
           <View style={styles.loadFailed} pointerEvents="none">

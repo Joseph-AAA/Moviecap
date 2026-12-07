@@ -71,6 +71,11 @@ export function isRenderJobRunning(jobId: string): boolean {
   return jobs.has(jobId);
 }
 
+/** Anything is being rendered now: an export or the effects preview. */
+export function isAnyRenderRunning(): boolean {
+  return jobs.size > 0 || isExportRunning();
+}
+
 /** A render of this project is running (don't delete the project now). */
 export function isProjectRendering(projectId: string): boolean {
   for (const job of jobs.values()) {

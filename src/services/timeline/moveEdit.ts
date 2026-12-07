@@ -5,8 +5,10 @@
  * that new file. This file changes the edit to match:
  * - each part keeps its id, mirror, sound, shortened ends...; only its
  *   place changes;
- * - everything that starts inside a part goes with that part (subtitles,
- *   voice lines, blur, text, logos, video layers, transitions, freezes);
+ * - everything that starts inside a part goes with that part (blur, text,
+ *   logos, video layers, transitions, freezes);
+ * - a subtitle / voice line goes with the part where MOST of it is (one
+ *   that starts just before a split belongs to the part after it);
  * - something that starts inside a part but runs past its end is cut at
  *   the part's end (it would hang over the wrong scene), except a layer
  *   that lasts until the video's end: that one stays as it is;
@@ -112,7 +114,26 @@ export function partMapper(
       end: round(Math.min(end, from[k].end) + shift[i]),
     };
   };
-  return { point, range };
+  /** The whole of it goes where most of it is; `left`: seconds cut off. */
+  const most = (start: number, end: number) => {
+    let best = { start, end };
+    let bestLength = -1;
+    for (let i = 0; i < from.length; ) {
+      // Next-door parts that moved by the same amount are one.
+      let k = i;
+      while (k + 1 < from.length && same(shift[k + 1], shift[i])) k++;
+      // Before the first / after the last part counts as that part.
+      const a = i === 0 ? start : Math.max(start, from[i].start);
+      const b = k === from.length - 1 ? end : Math.min(end, from[k].end);
+      if (b - a > bestLength + 0.0005) {
+        bestLength = b - a;
+        best = { start: round(a + shift[i]), end: round(b + shift[i]) };
+      }
+      i = k + 1;
+    }
+    return { ...best, left: Math.max(0, round(end - start - bestLength)) };
+  };
+  return { point, range, most };
 }
 
 type Mapper = ReturnType<typeof partMapper>;
@@ -158,15 +179,35 @@ function moveSegments(
   }));
 }
 
-/** AI Dub lines (shown and deleted) go with their parts; never "stay". */
+/** AI Dub lines (shown and deleted) go with the part most of them is in. */
 export function moveDub(dub: DubTrack, map: Mapper): DubTrack {
   const lines = <T extends { start: number; end: number }>(items: T[]) =>
-    items.map((s) => ({ ...s, ...(map.range(s.start, s.end, false) ?? {}) }));
+    items.map((s) => {
+      const { start, end } = map.most(s.start, s.end);
+      return { ...s, start, end };
+    });
   return {
     ...dub,
     segments: lines(dub.segments).sort((a, b) => a.start - b.start),
     deleted: dub.deleted ? lines(dub.deleted) : dub.deleted,
   };
+}
+
+/** Ignore a line reaching this little (s) into another part. */
+const SMALL_CUT = 0.8;
+
+/**
+ * How many lines are spoken across a split that this move pulls apart: they
+ * can't be in both places, so one of the parts has no voice there.
+ */
+export function linesPulledApart(
+  config: EditConfig,
+  parts: VideoPart[],
+): number {
+  const map = partMapper(partsOf(config), parts, config.sourceDuration);
+  return (config.dub?.segments ?? []).filter(
+    (s) => map.most(s.start, s.end).left >= SMALL_CUT,
+  ).length;
 }
 
 /**
@@ -210,15 +251,42 @@ export function applyPartMove(
 /**
  * ↶ Undo / ↷ Redo of a change of the main video file: AI Dub is not part
  * of Undo (it keeps its own), so its lines are moved to match the parts of
- * the edit being restored.
+ * the edit being restored. A line the move had cut (it crossed a split) and
+ * that wasn't changed since gets its full time back.
  */
 export function dubForParts(
   dub: DubTrack,
   current: EditConfig,
   target: EditConfig,
 ): DubTrack {
-  return moveDub(
+  const back = moveDub(
     dub,
     partMapper(partsOf(current), partsOf(target), current.sourceDuration),
   );
+  if (!target.dub) return back;
+  // What the move made of the lines of the edit being restored.
+  const there = moveDub(
+    target.dub,
+    partMapper(partsOf(target), partsOf(current), current.sourceDuration),
+  );
+  const list = (d: DubTrack) => [...d.segments, ...(d.deleted ?? [])];
+  const now = new Map(list(dub).map((s) => [s.id, s]));
+  const made = new Map(list(there).map((s) => [s.id, s]));
+  const full = new Map(list(target.dub).map((s) => [s.id, s]));
+  const restore = <T extends { id: string; start: number; end: number }>(
+    items: T[],
+  ) =>
+    items.map((s) => {
+      const a = now.get(s.id);
+      const b = made.get(s.id);
+      const f = full.get(s.id);
+      return a && b && f && same(a.start, b.start) && same(a.end, b.end)
+        ? { ...s, start: f.start, end: f.end }
+        : s;
+    });
+  return {
+    ...back,
+    segments: restore(back.segments).sort((a, b) => a.start - b.start),
+    deleted: back.deleted ? restore(back.deleted) : back.deleted,
+  };
 }

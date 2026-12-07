@@ -9,6 +9,7 @@ import { useVideoPlayer, VideoView } from "expo-video";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 
+import { usePlayerRepair } from "@/components/editor/usePlayerRepair";
 import type { VideoContentRect } from "@/components/editor/VideoPreview";
 import { backgroundUri } from "@/services/backgroundAsset";
 import { loopPart } from "@/services/timeline/background";
@@ -124,6 +125,13 @@ function BackgroundVideo({
       : Math.max(0.1, source.fileDuration - from);
     return from + (Math.max(0, currentTime - source.start) % part);
   };
+
+  usePlayerRepair(player, uri, {
+    onReady: () => {
+      player.currentTime = expected();
+      if (isPlaying) player.play();
+    },
+  });
 
   useEffect(() => {
     player.playbackRate = speed;

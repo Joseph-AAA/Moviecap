@@ -12,7 +12,7 @@ import type {
 } from "../../types/edit.ts";
 import { createEmptyEditConfig } from "./editTimeline.ts";
 import { redo, undo, emptyHistory, recordChange } from "./history.ts";
-import { applyPartMove, planPartMove } from "./moveEdit.ts";
+import { applyPartMove, linesPulledApart, planPartMove } from "./moveEdit.ts";
 
 const NOW = new Date("2026-12-07T00:00:00Z");
 const text = (id: string, start: number, end: number) =>
@@ -115,10 +115,47 @@ describe("✋ move a part: everything goes with its part", () => {
     const at = (id: string) => after.dub!.segments.find((s) => s.id === id)!;
     assert.deepEqual([at("a").start, at("a").end], [2, 4]);
     assert.deepEqual([at("c").start, at("c").end], [16, 19]);
-    // Starts in B, ran into C: moves with B, cut at B's end.
+    // Half in B, half in C: moves with B, cut at B's end.
     assert.deepEqual([at("x").start, at("x").end], [29, 30]);
     assert.deepEqual(after.dub!.segments.map((s) => s.id), ["a", "c", "x"]);
     assert.deepEqual([after.dub!.deleted![0].start, after.dub!.deleted![0].end], [13, 14]);
+  });
+
+  it("a line that starts just before a split goes with the part after it", () => {
+    // Split twice, middle part to the end; the last line starts 0.18 s
+    // before the second split (seen on the phone: part 3 was silent).
+    const c: EditConfig = {
+      ...before,
+      dub: { ...before.dub!, segments: [line("b", 12, 19), line("last", 19.82, 29)], deleted: [] },
+    };
+    const m = planPartMove(c, "B", 2)!;
+    const moved = applyPartMove(c, m.parts, "file:///n.mp4");
+    assert.deepEqual(
+      moved.dub!.segments.map((s) => [s.id, s.start, s.end]),
+      [["last", 10, 19], ["b", 22, 29]],
+    );
+    assert.equal(linesPulledApart(c, m.parts), 0);
+    // Undo: the full time is back; a line changed since keeps its change.
+    const history = recordChange(emptyHistory(), c, moved, 1);
+    assert.deepEqual(undo(history, moved)!.config.dub!.segments, c.dub!.segments);
+    const changed = {
+      ...moved,
+      dub: { ...moved.dub!, segments: [line("last", 10, 15), line("b", 22, 29)] },
+    };
+    assert.deepEqual(
+      undo(history, changed)!.config.dub!.segments.map((s) => [s.id, s.start, s.end]),
+      [["b", 12, 19], ["last", 20, 25]],
+    );
+  });
+
+  it("warns about a line spoken across a split that is pulled apart", () => {
+    const c: EditConfig = {
+      ...before,
+      dub: { ...before.dub!, segments: [line("long", 14, 28)] },
+    };
+    assert.equal(linesPulledApart(c, planPartMove(c, "B", 2)!.parts), 1);
+    // B and C stay together: nothing is pulled apart.
+    assert.equal(linesPulledApart(c, planPartMove(c, "A", 2)!.parts), 0);
   });
 
   it("effects and layers move; long ones are cut at the part's end", () => {
@@ -167,7 +204,7 @@ describe("✋ move a part: everything goes with its part", () => {
     assert.equal(back.config.sourceUri, before.sourceUri);
     assert.deepEqual(
       back.config.dub!.segments.map((s) => [s.id, s.start, s.end]),
-      [["a", 2, 4], ["x", 19, 20], ["c", 26, 29]],
+      [["a", 2, 4], ["x", 19, 21], ["c", 26, 29]],
     );
     const again = redo(back.history, back.config)!;
     assert.equal(again.config.sourceUri, after.sourceUri);

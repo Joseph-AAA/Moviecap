@@ -429,7 +429,15 @@ export function useDubPlayback(
     const began = Date.now();
     startTimerRef.current = setInterval(() => {
       const waited = Date.now() - began;
-      const ready = player.status !== "loading" && voice.status !== "loading";
+      // The video player failed and is being loaded again (see
+      // usePlayerRepair): never start the voice without the picture.
+      const broken = player.status === "error";
+      if (broken && waited > 2000) {
+        cancelStart();
+        return;
+      }
+      const ready =
+        !broken && player.status !== "loading" && voice.status !== "loading";
       // At least a moment (a jump reports "loading" a little later), at
       // most 2 s (never stuck waiting).
       if ((ready && waited >= 150) || waited > 2000) {

@@ -3,6 +3,7 @@ import { useVideoPlayer, VideoView } from "expo-video";
 import { useEffect, useRef, useState } from "react";
 import { PanResponder, Pressable, StyleSheet, Text, View } from "react-native";
 
+import { usePlayerRepair } from "@/components/editor/usePlayerRepair";
 import type { VideoContentRect } from "@/components/editor/VideoPreview";
 import {
   LAYER_COLORS,
@@ -159,6 +160,12 @@ function ImageItem({
     player.playbackRate = speed;
   }, [player, speed]);
   const shouldPlay = isPlaying && isActive;
+  usePlayerRepair(player, layer.uri, {
+    onReady: () => {
+      player.currentTime = fileTime;
+      if (shouldPlay) player.play();
+    },
+  });
   useEffect(() => {
     player.currentTime = fileTime;
     if (shouldPlay) player.play();
