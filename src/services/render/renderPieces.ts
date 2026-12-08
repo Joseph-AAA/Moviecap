@@ -49,6 +49,8 @@ import {
   buildOriginalVolumeFilter,
 } from "../timeline/parts.ts";
 import {
+  cutRanges,
+  freezeZoomFilter,
   outputDuration,
   setptsExpression,
   sourceToOutput,
@@ -638,6 +640,50 @@ export interface FinalArgsInput {
 }
 
 /**
+ * The original sound of a video with slowed, held or cut parts, stretch by
+ * stretch. `silent` > 0: that many (output) seconds of silence. Silent: a
+ * freeze, anything slower than atempo's 0.5 limit (it would crash the
+ * phone's FFmpeg), and stretches where the sound is off (`volumes` 0, as
+ * OUTPUT times). Silent neighbours are one; cut stretches are left out.
+ */
+export function soundRanges(
+  parts: SlowPart[],
+  duration: number,
+  volumes: { start: number; end: number; volume: number | null }[],
+): { start: number; end: number; speed: number; silent: number }[] {
+  const off: { start: number; end: number }[] = [];
+  for (const v of [...volumes].sort((a, b) => a.start - b.start)) {
+    if (v.volume !== 0) continue;
+    const last = off[off.length - 1];
+    if (last && v.start - last.end < 0.01) last.end = Math.max(last.end, v.end);
+    else off.push({ start: v.start, end: v.end });
+  }
+  const ranges: ReturnType<typeof soundRanges> = [];
+  for (const r of timeRanges(parts, duration)) {
+    if (r.cut) continue;
+    const length = (r.end - r.start) / r.speed;
+    const at = sourceToOutput(r.start, parts);
+    const silent =
+      r.pause ||
+      r.speed < 0.5 ||
+      off.some((o) => at >= o.start - 0.01 && at + length <= o.end + 0.01);
+    const last = ranges[ranges.length - 1];
+    if (silent && last && last.silent > 0) {
+      last.end = r.end;
+      last.silent += length;
+    } else {
+      ranges.push({
+        start: r.start,
+        end: r.end,
+        speed: r.speed,
+        silent: silent ? length : 0,
+      });
+    }
+  }
+  return ranges;
+}
+
+/**
  * Join the pieces (re-encoding the video ONCE, so the file has a single
  * consistent H.264 header), apply any blur regions, and add the original
  * audio for the same range.
@@ -655,7 +701,7 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
     dub,
   } = input;
   const slowParts = (input.slowParts ?? []).filter(
-    (p) => p.end > p.start && p.speed < 1,
+    (p) => p.end > p.start && (p.cut || p.speed < 1),
   );
   // The exported length: the range, plus what the slowed parts add.
   const outDuration = slowParts.length
@@ -672,20 +718,24 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
 
   // Original sound: one input for the range, or (with slowed parts) one per
   // normal/slowed stretch so each can be slowed separately (no buffering).
+  // Silent stretches (freezes, parts without 🔊 Sound) read nothing: a video
+  // cut to its voice has hundreds of short stretches.
   const audioRanges = hasAudio
     ? slowParts.length
-      ? timeRanges(slowParts, duration)
-      : [{ start: 0, end: duration, speed: 1 }]
+      ? soundRanges(slowParts, duration, input.partVolumes ?? [])
+      : [{ start: 0, end: duration, speed: 1, silent: 0 }]
     : [];
   const audioIndexes = audioRanges.map((r) =>
-    addInput([
-      "-ss",
-      num(rangeStart + r.start),
-      "-t",
-      num(r.end - r.start),
-      "-i",
-      inputPath,
-    ]),
+    r.silent > 0
+      ? -1
+      : addInput([
+          "-ss",
+          num(rangeStart + r.start),
+          "-t",
+          num(r.end - r.start),
+          "-i",
+          inputPath,
+        ]),
   );
   const dubIndex = dub
     ? addInput([
@@ -814,27 +864,38 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
           !hasFrame &&
           !hasSubtitles,
       );
-      // Commentary freezes: the held frame slowly zooms in (only those few
-      // seconds are scaled, so exports stay fast).
-      const pauses = slowParts.filter((p) => p.pause);
-      const retimed = pauses.length ? "vretime" : label;
-      graphParts.push(
-        `[${videoLabel}]setpts='${setptsExpression(slowParts)}',fps=${num(outputFps(source))}[${retimed}]`,
+      // ✂ Cut to voice: the frames of cut stretches are dropped first.
+      const cuts = cutRanges(slowParts);
+      const drop = cuts.length
+        ? `select='not(${cuts
+            .map(
+              (r) =>
+                `gte(t,${num(r.start - 0.001)})*lt(t,${num(r.end - 0.001)})`,
+            )
+            .join("+")})',`
+        : "";
+      // A freeze just before a cut to the end has no later frame to last
+      // until: the last frame is repeated up to the full length.
+      const fill = cuts.length
+        ? `,tpad=stop_mode=clone:stop_duration=${num(
+            1 +
+              slowParts.reduce(
+                (n, p) =>
+                  p.pause ? Math.max(n, (p.end - p.start) / p.speed) : n,
+                0,
+              ),
+          )},trim=duration=${num(outDuration)}`
+        : "";
+      // Freezes: the held frame slowly zooms in.
+      const zoom = freezeZoomFilter(
+        slowParts,
+        even(source.width),
+        even(source.height),
       );
-      let current = retimed;
-      pauses.forEach((p, i) => {
-        const at = sourceToOutput(p.start, slowParts);
-        const length = (p.end - p.start) / p.speed;
-        const out = i === pauses.length - 1 ? label : `vz${i}`;
-        graphParts.push(
-          `[${current}]split[zm${i}][zs${i}]`,
-          `[zs${i}]trim=start=${num(at)}:duration=${num(length)},setpts=PTS-STARTPTS,` +
-            `scale=w='trunc(iw*(1+0.12*t/${num(length)})/2)*2':h=-2:eval=frame,` +
-            `crop=${even(source.width)}:${even(source.height)},setpts=PTS+${num(at)}/TB[zz${i}]`,
-          `[zm${i}][zz${i}]overlay=eof_action=pass:enable='between(t,${num(at)},${num(at + length)})'[${out}]`,
-        );
-        current = out;
-      });
+      graphParts.push(
+        `[${videoLabel}]${drop}setpts='${setptsExpression(slowParts)}',fps=${num(outputFps(source))}${fill}` +
+          `${zoom ? `,${zoom}` : ""}[${label}]`,
+      );
       videoLabel = label;
     }
     if (background) {
@@ -996,10 +1057,8 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
       // A commentary freeze: the movie's sound is silent while it holds.
       const fit = `aresample=${AUDIO_RATE},aformat=channel_layouts=stereo`;
       graphParts.push(
-        // A freeze (or anything slower than atempo's 0.5 limit, which would
-        // crash the phone's FFmpeg) is silent.
-        r.pause || r.speed < 0.5
-          ? `aevalsrc=0|0:s=${AUDIO_RATE}:d=${num((r.end - r.start) / r.speed)},aformat=channel_layouts=stereo[ar${k}]`
+        r.silent > 0
+          ? `aevalsrc=0|0:s=${AUDIO_RATE}:d=${num(r.silent)},aformat=channel_layouts=stereo[ar${k}]`
           : `[${audioIndexes[k]}:a]${fit},${r.speed < 1 ? `atempo=${num(r.speed)}` : "anull"}[ar${k}]`,
       );
     });

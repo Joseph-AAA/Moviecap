@@ -14,6 +14,7 @@ import {
   View,
 } from "react-native";
 
+import { useIsPlayingLine } from "@/components/editor/playingLine";
 import { MovieCapColors as C } from "@/constants/theme";
 import type { RecapOptions } from "@/services/dub/gemini";
 import { SPEAKER_LABELS } from "@/services/dub/geminiTts";
@@ -40,8 +41,6 @@ interface DubPanelProps {
   stage: TranscribeStage | null;
   error: string | null;
   disabled?: boolean;
-  /** Line under the playhead (highlighted). */
-  currentTime: number;
   /** Start: translate the dialogue, or (recap) write a story narration. */
   onStart: (recap?: RecapOptions) => void;
   onCancel: () => void;
@@ -147,6 +146,26 @@ const formatTime = (seconds: number) => {
   return `${m}:${s.toFixed(1).padStart(4, "0")}`;
 };
 
+/** One line in the list; highlights itself while it plays. */
+function LineRow({
+  start,
+  end,
+  onPress,
+  children,
+}: {
+  start: number;
+  end: number;
+  onPress: () => void;
+  children: ReactNode;
+}) {
+  const isNow = useIsPlayingLine(start, end);
+  return (
+    <Pressable onPress={onPress} style={[styles.line, isNow && styles.lineNow]}>
+      {children}
+    </Pressable>
+  );
+}
+
 /**
  * AI DUB (step 1): listen to the video and translate it into Burmese with
  * the user's own free Gemini key. Shows the timed lines it made.
@@ -157,7 +176,6 @@ export default function DubPanel({
   stage,
   error,
   disabled,
-  currentTime,
   onStart,
   onCancel,
   onSaveKey,
@@ -380,12 +398,12 @@ export default function DubPanel({
               ) : (
                 <ScrollView style={styles.list} nestedScrollEnabled>
                   {dub.segments.map((s) => {
-                    const isNow = currentTime >= s.start && currentTime < s.end;
                     return (
-                      <Pressable
+                      <LineRow
                         key={s.id}
                         onPress={() => onSeek(s.start)}
-                        style={[styles.line, isNow && styles.lineNow]}
+                        start={s.start}
+                        end={s.end}
                       >
                         <View style={styles.lineHeader}>
                           <Text style={styles.lineTime}>
@@ -405,7 +423,9 @@ export default function DubPanel({
                                 style={styles.editButton}
                                 accessibilityLabel="Add a subtitle after this line"
                               >
-                                <Text style={styles.editText}>＋ Add after</Text>
+                                <Text style={styles.editText}>
+                                  ＋ Add after
+                                </Text>
                               </Pressable>
                             )}
                             <Pressable
@@ -422,7 +442,7 @@ export default function DubPanel({
                         {s.original ? (
                           <Text style={styles.lineOriginal}>{s.original}</Text>
                         ) : null}
-                      </Pressable>
+                      </LineRow>
                     );
                   })}
                 </ScrollView>
@@ -565,8 +585,8 @@ function KeyModal({
             {"\n"}
             1. Tap “Open Google AI Studio” below.{"\n"}
             2. Sign in with your Google (Gmail) account.{"\n"}
-            3. Tap “Create API key”, then copy the key (it starts with
-            AIza…).{"\n"}
+            3. Tap “Create API key”, then copy the key (it starts with AIza…).
+            {"\n"}
             4. Come back here, paste it and tap Save. It is saved only on this
             phone.
           </Text>

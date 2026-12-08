@@ -24,6 +24,7 @@ import {
 } from "@/services/dub/geminiTts";
 import { createProjectDirectory } from "@/services/videoStorage";
 import { voiceChanges } from "@/services/dub/lines";
+import { planCutVoice } from "@/services/timeline/cutPlan";
 import { planVoice } from "@/services/timeline/stretch";
 import {
   groupLines,
@@ -31,7 +32,12 @@ import {
   RequestPacer,
   splitAtPauses,
 } from "@/services/dub/voiceBatch";
-import type { DubSegment, DubVoice, DubVoiceLine } from "@/types/edit";
+import type {
+  CutSettings,
+  DubSegment,
+  DubVoice,
+  DubVoiceLine,
+} from "@/types/edit";
 
 export class VoiceCancelledError extends Error {
   constructor() {
@@ -365,6 +371,8 @@ export function makeBurmeseVoice(
   keepSpareIds: string[] = [],
   /** What it is waiting for right now (null: nothing). */
   onStatus?: (status: string | null) => void,
+  /** ✂ Cut to voice (null: the whole video stays). */
+  cut: CutSettings | null = null,
 ): VoiceHandle {
   const abort = new AbortController();
 
@@ -598,14 +606,15 @@ export function makeBurmeseVoice(
       }
       // Voice at normal speed: where a line is too long, that part of the
       // VIDEO is slowed instead (never below 60%; voice at most 1.15x).
-      const plan = planVoice(
-        ordered.map(({ segment, pcm }) => ({
-          start: segment.start,
-          seconds: pcm.samples.length / pcm.sampleRate,
-          freeze: segment.freeze,
-        })),
-        duration,
-      );
+      const spokenLines = ordered.map(({ segment, pcm }) => ({
+        start: segment.start,
+        end: segment.end,
+        seconds: pcm.samples.length / pcm.sampleRate,
+        freeze: segment.freeze,
+      }));
+      // ✂ Cut to voice: the video is also cut where nothing is said.
+      const cutPlan = cut ? planCutVoice(spokenLines, duration, cut) : null;
+      const plan = cutPlan ?? planVoice(spokenLines, duration);
       const placed: { start: number; samples: Int16Array }[] = [];
       for (let i = 0; i < ordered.length; i++) {
         const ready = await preparePiece(
@@ -684,6 +693,12 @@ export function makeBurmeseVoice(
         generatedAt: new Date().toISOString(),
         lines: pieces,
         slowParts: plan.slowParts,
+        cut,
+        spoken: cutPlan
+          ? Object.fromEntries(
+              ordered.map(({ segment }, i) => [segment.id, cutPlan.spoken[i]]),
+            )
+          : undefined,
         spare,
       };
     } finally {

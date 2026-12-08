@@ -24,7 +24,18 @@ export interface SlowPart {
    * `pause` too: one frame held, the movie's sound silent).
    */
   endHold?: boolean;
+  /**
+   * ✂ Cut to voice: this stretch is left out (it takes no time in the
+   * output). Its `speed` is CUT_SPEED.
+   */
+  cut?: boolean;
 }
+
+/** The "speed" of a cut stretch (a number, so it can be saved as JSON). */
+export const CUT_SPEED = 1000000;
+
+/** Output seconds per source second in a part (0 = cut out). */
+const stretchOf = (p: SlowPart) => (p.cut ? 0 : 1 / p.speed);
 
 /** Source length a freeze holds (one frame): its speed = this / length. */
 export const PAUSE_SOURCE = 0.04;
@@ -37,6 +48,17 @@ export function pausePart(at: number, length: number): SlowPart {
     speed: PAUSE_SOURCE / Math.max(PAUSE_SOURCE * 2, length),
     pause: true,
   };
+}
+
+/**
+ * The source time `seconds` (output) after a freeze started. The picture
+ * stands still, but subtitles and layers go on: without this, one that
+ * starts during the freeze would never be shown in the preview.
+ */
+export function heldTime(part: SlowPart, seconds: number): number {
+  const length = (part.end - part.start) / part.speed;
+  const share = Math.min(0.999, Math.max(0, seconds / length));
+  return part.start + share * (part.end - part.start);
 }
 
 /** The end hold sits this far before the video's end (the preview's
@@ -58,7 +80,7 @@ function extraUntil(parts: SlowPart[], t: number): number {
   let extra = 0;
   for (const p of parts) {
     const covered = Math.min(Math.max(t - p.start, 0), p.end - p.start);
-    extra += covered * (1 / p.speed - 1);
+    extra += covered * (stretchOf(p) - 1);
   }
   return extra;
 }
@@ -73,7 +95,31 @@ export function outputDuration(duration: number, parts: SlowPart[]): number {
 
 /** Playback speed at source time `t` (1 outside slowed parts). */
 export function speedAt(t: number, parts: SlowPart[]): number {
-  return parts.find((p) => t >= p.start && t < p.end)?.speed ?? 1;
+  return parts.find((p) => !p.cut && t >= p.start && t < p.end)?.speed ?? 1;
+}
+
+/** The stretches that are cut out (✂ Cut to voice), as source times. */
+export function cutRanges(
+  parts: SlowPart[] | null | undefined,
+): { start: number; end: number }[] {
+  return (parts ?? [])
+    .filter((p) => p.cut)
+    .map((p) => ({ start: p.start, end: p.end }));
+}
+
+/**
+ * How much of your own clip (music, video on top) plays between two source
+ * times: the same length, or (✂ Cut to voice) as long as that stretch lasts
+ * in the finished video, so the music plays on without jumps.
+ */
+export function clipTime(
+  parts: SlowPart[] | null | undefined,
+  from: number,
+  to: number,
+): number {
+  return parts?.some((p) => p.cut)
+    ? sourceToOutput(to, parts) - sourceToOutput(from, parts)
+    : to - from;
 }
 
 /** Inverse of sourceToOutput. */
@@ -85,12 +131,66 @@ export function outputToSource(o: number, parts: SlowPart[]): number {
     if (o <= output + (p.start - source)) return source + (o - output);
     output += p.start - source;
     source = p.start;
-    const stretched = (p.end - p.start) / p.speed;
+    const stretched = (p.end - p.start) * stretchOf(p);
     if (o <= output + stretched) return source + (o - output) * p.speed;
     output += stretched;
     source = p.end;
   }
   return source + (o - output);
+}
+
+/**
+ * The bars run on the FINISHED video's clock: they go on during a
+ * freeze and don't jump at a cut. `spans` is the kept video (source times;
+ * empty = all of it). Seconds of finished video before source time `t`.
+ */
+export function playedSeconds(
+  t: number,
+  parts: SlowPart[],
+  spans: { from: number; to: number }[],
+): number {
+  if (spans.length === 0) return sourceToOutput(t, parts);
+  let played = 0;
+  for (const s of spans) {
+    if (t <= s.from) break;
+    played +=
+      sourceToOutput(Math.min(t, s.to), parts) - sourceToOutput(s.from, parts);
+  }
+  return played;
+}
+
+/** Inverse of playedSeconds (a place on a bar -> source time). */
+export function playedToSource(
+  seconds: number,
+  parts: SlowPart[],
+  spans: { from: number; to: number }[],
+): number {
+  if (spans.length === 0) return outputToSource(seconds, parts);
+  let left = Math.max(0, seconds);
+  for (const s of spans) {
+    const from = sourceToOutput(s.from, parts);
+    const length = sourceToOutput(s.to, parts) - from;
+    // (A join goes to the next kept piece.)
+    if (left < length)
+      return Math.min(
+        s.to,
+        Math.max(s.from, outputToSource(from + left, parts)),
+      );
+    left -= length;
+  }
+  return spans[spans.length - 1].to;
+}
+
+/**
+ * The source time `seconds` of FINISHED video after source time `t`. (Simply
+ * adding source seconds jumps right over a freeze, which is one frame.)
+ */
+export function timeAfter(
+  t: number,
+  seconds: number,
+  parts: SlowPart[],
+): number {
+  return outputToSource(sourceToOutput(t, parts) + seconds, parts);
 }
 
 /** Parts inside [start, end), shifted so `start` becomes 0 (for an export range). */
@@ -116,9 +216,38 @@ export function partsInRange(
 export function setptsExpression(parts: SlowPart[]): string {
   const terms = parts.map(
     (p) =>
-      `${round(1 / p.speed - 1)}*clip(T-${round(p.start)},0,${round(p.end - p.start)})`,
+      `${round(stretchOf(p) - 1)}*clip(T-${round(p.start)},0,${round(p.end - p.start)})`,
   );
   return `(T${terms.map((t) => `+${t}`).join("")})/TB`;
+}
+
+/** Zoom of a held picture at the end of its freeze (1 + this). */
+const FREEZE_ZOOM = 0.12;
+
+/**
+ * FFmpeg filter that slowly zooms in on the middle of the picture during
+ * every freeze (`width` x `height`; t = OUTPUT time). One filter for all of
+ * them: cutting each freeze out and laying it back kept all the video
+ * before it in memory. null without freezes.
+ */
+export function freezeZoomFilter(
+  parts: SlowPart[],
+  width: number,
+  height: number,
+): string | null {
+  const terms = parts
+    .filter((p) => p.pause)
+    .map((p) => {
+      const at = round(sourceToOutput(p.start, parts));
+      const length = round((p.end - p.start) / p.speed);
+      return `between(t,${at},${round(at + length)})*(t-${at})/${length}`;
+    });
+  if (terms.length === 0) return null;
+  const extra = `${FREEZE_ZOOM}*(${terms.join("+")})`;
+  return (
+    `scale=w='trunc(iw*(1+${extra})/2)*2':h='trunc(ih*(1+${extra})/2)*2':eval=frame,` +
+    `crop=${width}:${height}:x='trunc(${width}*${extra}/2)':y='trunc(${height}*${extra}/2)'`
+  );
 }
 
 /**

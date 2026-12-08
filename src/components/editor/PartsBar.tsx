@@ -7,9 +7,12 @@ import {
   sourceToStrip,
   stripMap,
 } from "@/services/timeline/parts";
+import type { SlowPart } from "@/services/timeline/stretch";
 import type { VideoPart } from "@/types/edit";
 
 interface PartsBarProps {
+  /** The voice's freezes, slowed and cut parts (times as on the strip). */
+  slowParts?: SlowPart[];
   parts: VideoPart[];
   /** The playhead: its part is the selected one. */
   currentTime: number;
@@ -43,6 +46,7 @@ function clock(seconds: number): string {
  */
 export default function PartsBar({
   parts,
+  slowParts,
   currentTime,
   disabled,
   onSplit,
@@ -64,7 +68,7 @@ export default function PartsBar({
   );
   // Times on the closed-up video (removed pieces don't count).
   const kept = parts.filter((p) => !p.deleted);
-  const map = stripMap(parts, parts[parts.length - 1]?.end ?? 0);
+  const map = stripMap(parts, parts[parts.length - 1]?.end ?? 0, slowParts);
   const where =
     kept.length > 1 && part && !part.deleted
       ? `Part ${kept.indexOf(part) + 1} of ${kept.length} · ${clock(

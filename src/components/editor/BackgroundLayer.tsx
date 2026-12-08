@@ -13,6 +13,7 @@ import { usePlayerRepair } from "@/components/editor/usePlayerRepair";
 import type { VideoContentRect } from "@/components/editor/VideoPreview";
 import { backgroundUri } from "@/services/backgroundAsset";
 import { loopPart } from "@/services/timeline/background";
+import { clipTime, type SlowPart } from "@/services/timeline/stretch";
 import type { BackgroundSettings, BackgroundSource } from "@/types/edit";
 
 interface Props {
@@ -22,6 +23,8 @@ interface Props {
   currentTime: number;
   isPlaying: boolean;
   speed: number;
+  /** ✂ Cut to voice: the background plays on over the cuts. */
+  slowParts?: SlowPart[];
 }
 
 export default function BackgroundLayer({
@@ -30,6 +33,7 @@ export default function BackgroundLayer({
   currentTime,
   isPlaying,
   speed,
+  slowParts,
 }: Props) {
   const source = settings.source;
   const sourceKey = source ? `${source.kind}:${source.uri}` : null;
@@ -89,6 +93,7 @@ export default function BackgroundLayer({
             currentTime={currentTime}
             isPlaying={isPlaying}
             speed={speed}
+            slowParts={slowParts}
           />
         )
       ) : null}
@@ -100,9 +105,10 @@ function BackgroundVideo({
   uri,
   source,
   style,
-  currentTime,
+  currentTime: videoTime,
   isPlaying,
   speed,
+  slowParts,
 }: {
   uri: string;
   source: BackgroundSource;
@@ -110,7 +116,13 @@ function BackgroundVideo({
   currentTime: number;
   isPlaying: boolean;
   speed: number;
+  slowParts?: SlowPart[];
 }) {
+  // Time on the finished video's clock (the same without cuts).
+  const currentTime =
+    source.start + clipTime(slowParts, source.start, videoTime);
+  // With cuts a freeze also moves this clock on at once: not a real jump.
+  const jumpLimit = slowParts?.some((p) => p.cut) ? 8 : 1;
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
     p.muted = true;
@@ -148,7 +160,7 @@ function BackgroundVideo({
   }, [player, isPlaying]);
 
   useEffect(() => {
-    const jumped = Math.abs(currentTime - lastTime.current) > 1;
+    const jumped = Math.abs(currentTime - lastTime.current) > jumpLimit;
     lastTime.current = currentTime;
     if (jumped || !isPlaying) {
       player.currentTime = expected();

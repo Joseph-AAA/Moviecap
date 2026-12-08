@@ -2,6 +2,7 @@
 import { useVideoPlayer } from "expo-video";
 import { useEffect } from "react";
 
+import { clipTime, type SlowPart } from "@/services/timeline/stretch";
 import type { AudioLayer } from "@/types/edit";
 
 /**
@@ -21,12 +22,15 @@ export default function AudioLayersPlayback({
   currentTime,
   isPlaying,
   speed = 1,
+  slowParts,
 }: {
   audios: AudioLayer[];
   currentTime: number;
   isPlaying: boolean;
   /** Whole-video speed (1 = normal). */
   speed?: number;
+  /** ✂ Cut to voice: the sound plays on over the cuts. */
+  slowParts?: SlowPart[];
 }) {
   return (
     <>
@@ -37,6 +41,7 @@ export default function AudioLayersPlayback({
           currentTime={currentTime}
           isPlaying={isPlaying}
           speed={speed}
+          slowParts={slowParts}
         />
       ))}
     </>
@@ -48,18 +53,20 @@ function OneAudio({
   currentTime,
   isPlaying,
   speed,
+  slowParts,
 }: {
   layer: AudioLayer;
   currentTime: number;
   isPlaying: boolean;
   speed: number;
+  slowParts?: SlowPart[];
 }) {
   const player = useVideoPlayer(layer.uri, (p) => {
     p.loop = false;
   });
   const inside = currentTime >= layer.start && currentTime < layer.end;
   // Where the file should be for this video time.
-  const fileTime = layer.offset + (currentTime - layer.start);
+  const fileTime = layer.offset + clipTime(slowParts, layer.start, currentTime);
 
   useEffect(() => {
     player.volume = Math.max(0, Math.min(1, layer.volume));

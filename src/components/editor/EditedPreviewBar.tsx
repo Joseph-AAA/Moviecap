@@ -9,6 +9,12 @@ interface EditedPreviewBarProps {
   progress: number;
   showEdited: boolean;
   onShowEditedChange: (showEdited: boolean) => void;
+  /** ✂ Cut to voice: ▶ waits for this preview. */
+  smooth?: boolean;
+  /** The preview there is now plays on while a newer one is made. */
+  updating?: boolean;
+  /** There are effects to compare with the original. */
+  canCompare?: boolean;
 }
 
 /**
@@ -20,15 +26,28 @@ export default function EditedPreviewBar({
   progress,
   showEdited,
   onShowEditedChange,
+  smooth = false,
+  updating = false,
+  canCompare = true,
 }: EditedPreviewBarProps) {
   if (status === "rendering") {
     return (
       <View style={{ gap: 6 }}>
         <Text style={{ color: C.secondaryText, fontSize: 12 }}>
-          Applying effects to the preview… {Math.round(progress * 100)}% · showing
-          the original until it’s ready
+          {updating
+            ? `Updating the preview… ${Math.round(progress * 100)}% · you can keep playing`
+            : smooth
+              ? `Making a smooth preview… ${Math.round(progress * 100)}% · tap ▶ and it plays when it’s ready`
+              : `Applying effects to the preview… ${Math.round(progress * 100)}% · showing the original until it’s ready`}
         </Text>
-        <View style={{ height: 6, borderRadius: 3, backgroundColor: C.elevated, overflow: "hidden" }}>
+        <View
+          style={{
+            height: 6,
+            borderRadius: 3,
+            backgroundColor: C.elevated,
+            overflow: "hidden",
+          }}
+        >
           <View
             style={{
               width: `${Math.round(progress * 100)}%`,
@@ -44,10 +63,14 @@ export default function EditedPreviewBar({
   if (status === "error") {
     return (
       <Text style={{ color: C.secondaryText, fontSize: 12 }}>
-        The effects preview couldn’t be made. Export still works.
+        {smooth
+          ? "The smooth preview couldn’t be made, so playing may stop for a moment at each cut. Export still works."
+          : "The effects preview couldn’t be made. Export still works."}
       </Text>
     );
   }
+
+  if (!canCompare) return null;
 
   return (
     <View
@@ -75,7 +98,13 @@ export default function EditedPreviewBar({
               backgroundColor: selected ? C.primary : "transparent",
             }}
           >
-            <Text style={{ color: selected ? "#fff" : C.secondaryText, fontSize: 13, fontWeight: "600" }}>
+            <Text
+              style={{
+                color: selected ? "#fff" : C.secondaryText,
+                fontSize: 13,
+                fontWeight: "600",
+              }}
+            >
               {option.label}
             </Text>
           </Pressable>

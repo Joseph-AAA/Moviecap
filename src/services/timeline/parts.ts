@@ -1,4 +1,5 @@
 import type { EditConfig, VideoPart } from "@/types/edit";
+import { playedSeconds, playedToSource, type SlowPart } from "./stretch.ts";
 
 /** A split closer than this to the video's edge or another split is refused. */
 export const MIN_PART_LENGTH = 0.3;
@@ -298,14 +299,22 @@ export function removedFromParts(
 
 /**
  * The closed-up strip (CapCut style): only kept video takes space. `spans`
- * are the kept source stretches in order; `total` their length.
+ * are the kept source stretches in order; `total` their length. With `slow`
+ * (the voice's freezes, slowed and cut parts) places are seconds of the
+ * FINISHED video: the white ball goes on during a freeze, and cuts take no
+ * space.
  */
 export interface StripMap {
   spans: { from: number; to: number }[];
   total: number;
+  slow?: SlowPart[];
 }
 
-export function stripMap(parts: VideoPart[], duration: number): StripMap {
+export function stripMap(
+  parts: VideoPart[],
+  duration: number,
+  slow: SlowPart[] = [],
+): StripMap {
   const list = parts.length > 0 ? parts : [];
   const spans =
     list.length === 0
@@ -314,12 +323,17 @@ export function stripMap(parts: VideoPart[], duration: number): StripMap {
           .filter((p) => !p.deleted)
           .map(keptSpan)
           .filter((s) => s.to - s.from > 0.001);
+  if (slow.length > 0 && spans.length > 0) {
+    const end = spans[spans.length - 1].to;
+    return { spans, total: playedSeconds(end, slow, spans), slow };
+  }
   const total = spans.reduce((n, s) => n + (s.to - s.from), 0);
   return { spans, total };
 }
 
 /** Source time -> place on the strip (seconds of kept video before it). */
 export function sourceToStrip(map: StripMap, time: number): number {
+  if (map.slow) return playedSeconds(time, map.slow, map.spans);
   let before = 0;
   for (const s of map.spans) {
     if (time < s.from) return before;
@@ -331,6 +345,7 @@ export function sourceToStrip(map: StripMap, time: number): number {
 
 /** Place on the strip -> source time (a join goes to the next kept piece). */
 export function stripToSource(map: StripMap, place: number): number {
+  if (map.slow) return playedToSource(place, map.slow, map.spans);
   let before = 0;
   for (const s of map.spans) {
     const length = s.to - s.from;

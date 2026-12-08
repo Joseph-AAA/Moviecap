@@ -6,6 +6,7 @@ import { liveVolume } from "@/components/editor/liveVolume";
 import { useEffect, useRef, useState } from "react";
 
 import {
+  heldTime,
   sourceToOutput,
   speedAt,
   type SlowPart,
@@ -35,6 +36,16 @@ const NUDGE = 0.08;
 const VOLUME_CHECK_MS = 500;
 /** No check this long after a slider moved it. */
 const VOLUME_SETTLE_MS = 1500;
+/** ✂ A jump over a cut is first expected to take this long (s)... */
+const FIRST_JUMP_SECONDS = 0.15;
+/** ...is never made up for by more than this (s)... */
+const MAX_JUMP_SECONDS = 0.6;
+/** ...and is given up after this long (ms). */
+const JUMP_TIMEOUT_MS = 1500;
+/** A freeze starting this soon (s) after a jump starts at once. */
+const HOLD_AFTER_JUMP = 0.12;
+/** How often subtitles and layers move on during a freeze (ms). */
+const HOLD_TICK_MS = 100;
 const EMPTY_VOLUMES: { start: number; end: number; volume: number | null }[] =
   [];
 
@@ -69,6 +80,8 @@ export function useDubPlayback(
      * the main original volume.
      */
     partVolumes?: { start: number; end: number; volume: number | null }[];
+    /** A freeze ended and everything after it is cut: the video is over. */
+    onEnd?: () => void;
   },
 ) {
   const { trackUri, currentTime, originalVolume, voiceVolume } = options;
@@ -82,39 +95,168 @@ export function useDubPlayback(
   const [hold, setHold] = useState<SlowPart | null>(null);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTimeRef = useRef(0);
-  const isPlaying = options.isPlaying || hold !== null;
-  const stopHold = () => {
+  // The time subtitles and layers follow during a freeze (see heldTime).
+  const [holdTime, setHoldTime] = useState<number | null>(null);
+  const holdTickRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const clearHoldTimers = () => {
     if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    if (holdTickRef.current) clearInterval(holdTickRef.current);
     holdTimerRef.current = null;
-    setHold(null);
+    holdTickRef.current = null;
   };
-  /** Call on every time update of the video (from its event). */
-  const onVideoTime = (time: number) => {
-    const last = lastTimeRef.current;
+  // ✂ Cut to voice: the video jumps over the cuts while the voice simply
+  // goes on. A jump takes the phone a moment (measured, `jumpSeconds`), so
+  // the video lands that much further and is in step with the voice again.
+  const cuts = parts.filter((p) => p.cut);
+  const [jumping, setJumping] = useState(false);
+  const jumpRef = useRef<{ at: number; to: number; rate: number } | null>(null);
+  const jumpSecondsRef = useRef(FIRST_JUMP_SECONDS);
+  const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onEndRef = useRef(options.onEnd);
+  useEffect(() => {
+    onEndRef.current = options.onEnd;
+  });
+  const stopJump = () => {
+    if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
+    jumpTimerRef.current = null;
+    jumpRef.current = null;
+    setJumping(false);
+  };
+  const cutAt = (time: number) =>
+    cuts.find((c) => time >= c.start - 0.02 && time < c.end - 0.02);
+  /** Nothing is left after source time `time`. */
+  const isOver = (time: number) =>
+    player.duration > 0 && time >= player.duration - 0.15;
+  /**
+   * Jump to source time `from`, `late` s later than it should have been. A
+   * freeze right there starts at once (landing after it would skip its line).
+   */
+  const jumpTo = (from: number, late: number) => {
+    const freeze = parts.find(
+      (p) =>
+        p.pause && p.start >= from - 0.001 && p.start <= from + HOLD_AFTER_JUMP,
+    );
+    if (freeze) {
+      startHold(freeze, late);
+      return freeze.start;
+    }
+    const rate =
+      speedAt(
+        from,
+        parts.filter((p) => !p.pause),
+      ) * speed;
+    // Never past the next freeze or cut.
+    const next = parts
+      .filter((p) => (p.pause || p.cut) && p.start > from)
+      .reduce((t, p) => Math.min(t, p.start), from + 2);
+    const to = from + Math.min((next - from) / 2, late * rate);
+    jumpRef.current = { at: nowMs(), to, rate };
+    setJumping(true);
+    if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
+    jumpTimerRef.current = setTimeout(stopJump, JUMP_TIMEOUT_MS);
+    player.currentTime = to;
+    return to;
+  };
+  /**
+   * ✂ While playing: the place to go when `time` is in a cut (the jump is
+   * made here), or null. `over`: the rest of the video is cut.
+   */
+  const jumpOverCut = (time: number): { to: number; over: boolean } | null => {
+    if (jumpRef.current) return null;
+    const cut = cutAt(time);
+    if (!cut) return null;
+    if (isOver(cut.end)) return { to: cut.end, over: true };
+    const late = Math.max(0, time - cut.start) + jumpSecondsRef.current;
+    return { to: jumpTo(cut.end, late), over: false };
+  };
+  const isPlaying = options.isPlaying || hold !== null || jumping;
+  const stopHold = () => {
+    clearHoldTimers();
+    setHold(null);
+    setHoldTime(null);
+  };
+  // The freeze that has just ended (a late time report must not start it
+  // again).
+  const doneHoldRef = useRef<{ start: number; at: number } | null>(null);
+  /** Hold the picture for a freeze that should have started `late` s ago. */
+  const startHold = (part: SlowPart, late = 0) => {
+    clearHoldTimers();
+    stopJump();
+    const length = (part.end - part.start) / part.speed;
+    const seconds = Math.max(0.1, length / speed - late);
+    const began = nowMs();
+    setHold(part);
+    setHoldTime(heldTime(part, late * speed));
+    player.pause();
+    player.currentTime = part.start;
+    holdTickRef.current = setInterval(
+      () =>
+        setHoldTime(heldTime(part, (late + (nowMs() - began) / 1000) * speed)),
+      HOLD_TICK_MS,
+    );
+    // ✂ The next scene follows: go there a moment early, so it shows when
+    // the freeze is over.
+    const cut = cutAt(part.end);
+    const early = cut && !isOver(cut.end) ? jumpSecondsRef.current : 0;
+    holdTimerRef.current = setTimeout(
+      () => {
+        stopHold();
+        doneHoldRef.current = { start: part.start, at: nowMs() };
+        if (cut && isOver(cut.end)) {
+          onEndRef.current?.();
+          return;
+        }
+        if (!cut) {
+          player.currentTime = part.end;
+          player.play();
+          return;
+        }
+        jumpTo(cut.end, 0);
+        // (Not when the next scene is a freeze too.)
+        if (jumpRef.current) player.play();
+      },
+      Math.max(0, seconds - early) * 1000,
+    );
+  };
+  /**
+   * Call on every time update of the video (from its event). True: the
+   * video is being held (nothing else should move it now).
+   */
+  const onVideoTime = (time: number): boolean => {
+    const jump = jumpRef.current;
+    // Still the place before the jump: not where the video is going.
+    if (jump && Math.abs(time - jump.to) > 1) return false;
+    const last = jump ? Math.min(jump.to, time) : lastTimeRef.current;
     lastTimeRef.current = time;
-    if (hold || !options.isPlaying) return;
+    if (jump && time > jump.to + 0.01 && time < jump.to + 1) {
+      // The video runs again: how long did the jump take?
+      const took = (nowMs() - jump.at) / 1000 - (time - jump.to) / jump.rate;
+      jumpSecondsRef.current = Math.max(
+        0,
+        Math.min(MAX_JUMP_SECONDS, jumpSecondsRef.current * 0.6 + took * 0.4),
+      );
+      stopJump();
+    }
+    if (hold) return true;
+    if (!options.isPlaying) return false;
+    const done = doneHoldRef.current;
     const part = parts.find(
       (p) =>
         p.pause &&
+        !(done && done.start === p.start && nowMs() - done.at < 1000) &&
         last <= p.start + 0.001 &&
         time >= p.start &&
         time - last < 1,
     );
-    if (!part) return;
-    setHold(part);
-    player.pause();
-    player.currentTime = part.start;
-    const seconds = (part.end - part.start) / part.speed / speed;
-    holdTimerRef.current = setTimeout(() => {
-      holdTimerRef.current = null;
-      setHold(null);
-      player.currentTime = part.end;
-      player.play();
-    }, seconds * 1000);
+    if (!part) return false;
+    startHold(part);
+    return true;
   };
   useEffect(
     () => () => {
       if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+      if (holdTickRef.current) clearInterval(holdTickRef.current);
+      if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
     },
     [],
   );
@@ -237,6 +379,8 @@ export function useDubPlayback(
   // Play / pause together.
   useEffect(() => {
     if (!trackUri) return;
+    // playTogether starts the voice itself, when the picture moves.
+    if (isPlaying && startingRef.current) return;
     if (isPlaying) {
       // Jump only when out of step: a jump makes the voice load again and
       // start late (playTogether already put it in the right place).
@@ -258,7 +402,13 @@ export function useDubPlayback(
   // Stay in step (seeks, scrubbing, small drift while playing). Not
   // during a hold: the voice goes on while the picture stands still.
   useEffect(() => {
-    if (!trackUri || hold || options.dragging || voice.status === "loading")
+    if (
+      !trackUri ||
+      hold ||
+      jumpRef.current ||
+      options.dragging ||
+      voice.status === "loading"
+    )
       return;
     // The video's real time (the screen's time can be a moment old, e.g.
     // just after tapping a subtitle line).
@@ -410,6 +560,9 @@ export function useDubPlayback(
   // the line is read from its first word (no late start, no skipped words).
   const startTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cancelStart = () => {
+    // A freeze or jump still going on must not move the video later.
+    stopHold();
+    stopJump();
     if (startTimerRef.current) clearInterval(startTimerRef.current);
     startTimerRef.current = null;
     if (startingRef.current) {
@@ -425,6 +578,14 @@ export function useDubPlayback(
     }
     player.pause();
     voice.pause();
+    // Nothing else starts the voice until both are ready.
+    startingRef.current = true;
+    // ✂ Not from inside a cut: start at the scene after it.
+    const cut = cutAt(player.currentTime);
+    if (cut && !isOver(cut.end)) player.currentTime = cut.end;
+    // A freeze right where it starts is not missed.
+    lastTimeRef.current = player.currentTime - 0.001;
+    doneHoldRef.current = null;
     voice.currentTime = voiceTimeFor(player.currentTime);
     const began = Date.now();
     startTimerRef.current = setInterval(() => {
@@ -442,6 +603,27 @@ export function useDubPlayback(
       // most 2 s (never stuck waiting).
       if ((ready && waited >= 150) || waited > 2000) {
         cancelStart();
+        // Nothing to jump over or slow (smooth preview, no slowed parts):
+        // the voice starts when the picture really moves. After a jump a
+        // small phone needs up to a second for that.
+        if (parts.length === 0) {
+          startingRef.current = true;
+          const from = player.currentTime;
+          player.play();
+          const pictureBegan = Date.now();
+          startTimerRef.current = setInterval(() => {
+            const pictureWaited = Date.now() - pictureBegan;
+            if (player.currentTime - from < 0.02 && pictureWaited < 2000)
+              return;
+            if (startTimerRef.current) clearInterval(startTimerRef.current);
+            startTimerRef.current = null;
+            startingRef.current = false;
+            if (!player.playing) return;
+            lastJumpRef.current = Date.now();
+            voice.play();
+          }, 30);
+          return;
+        }
         // Voice first: it takes a moment longer to really start sounding.
         startingRef.current = true;
         voice.play();
@@ -458,6 +640,9 @@ export function useDubPlayback(
       }
     }, 50);
   };
+  // (The touch handlers keep the first one of these: only refs and the
+  // voice player, which stays the same, are used.)
+  const pauseVoice = () => voice.pause();
   // On leaving: stop a start that is still waiting.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => cancelStart, []);
@@ -469,10 +654,16 @@ export function useDubPlayback(
   return {
     isPlaying,
     holding: hold !== null,
+    /** Seconds the current freeze lasts (null: none). */
+    holdSeconds: hold ? (hold.end - hold.start) / hold.speed / speed : null,
+    /** During a freeze: the time subtitles and layers are shown for. */
+    holdTime,
     stopHold,
     onVideoTime,
+    jumpOverCut,
     playTogether,
     cancelStart,
+    pauseVoice,
     reapplyRate,
   };
 }

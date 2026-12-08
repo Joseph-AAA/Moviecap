@@ -23,7 +23,11 @@ import {
   reorderMain,
 } from "@/services/joinVideo";
 import { joinClipAtEnd } from "@/services/timeline/joinEdit";
-import { applyPartMove, linesPulledApart, planPartMove } from "@/services/timeline/moveEdit";
+import {
+  applyPartMove,
+  linesPulledApart,
+  planPartMove,
+} from "@/services/timeline/moveEdit";
 import { reuseSameVideoDub } from "@/services/dub/sameVideoStore";
 
 import FrameOverlay from "@/components/editor/FrameOverlay";
@@ -80,6 +84,7 @@ import {
 } from "@/services/dub/geminiTts";
 import ExportCard from "@/components/editor/ExportCard";
 import PartsBar from "@/components/editor/PartsBar";
+import { setPlayingLine } from "@/components/editor/playingLine";
 import {
   emptyHistory,
   recordChange,
@@ -96,6 +101,8 @@ import {
   toggleDeleteAt,
   toggleMirrorAt,
 } from "@/services/timeline/parts";
+import { sameCut } from "@/services/timeline/cutPlan";
+import { outputToSource } from "@/services/timeline/stretch";
 import EditedPreviewBar, {
   type EditedPreviewStatus,
 } from "@/components/editor/EditedPreviewBar";
@@ -104,6 +111,7 @@ import {
   isRenderingAvailable,
   RenderCancelledError,
   renderEditedPreview,
+  smoothPreviewSound,
   type RenderHandle,
 } from "@/services/render/renderProject";
 import VideoPreview from "@/components/editor/VideoPreview";
@@ -145,6 +153,7 @@ import type {
   AudioLayer,
   BackgroundSettings,
   Box,
+  CutSettings,
   DubSegment,
   DubVoice,
   EditConfig,
@@ -280,13 +289,12 @@ export default function EditorScreen() {
   // when "Add at playhead" is pressed, so it must not re-render the screen.
   const playheadRef = useRef(0);
   const dubSegmentsRef = useRef<{ start: number; end: number }[]>([]);
-  const [dubLineStart, setDubLineStart] = useState(-1);
   const handlePlayheadChange = useCallback((time: number) => {
     playheadRef.current = time;
     const line = dubSegmentsRef.current.find(
       (s) => time >= s.start && time < s.end,
     );
-    setDubLineStart(line ? line.start : -1);
+    setPlayingLine(line ? line.start : -1);
   }, []);
 
   // The user's reusable My Default; reloaded when returning from its setup.
@@ -781,7 +789,8 @@ export default function EditorScreen() {
               .then(({ uri }) => {
                 editNow((base) => applyPartMove(base, move.parts, uri));
                 const moved = move.parts.find((p) => p.id === partId);
-                if (moved) setSeekRequest({ time: moved.start, key: Date.now() });
+                if (moved)
+                  setSeekRequest({ time: moved.start, key: Date.now() });
                 // Kept for ↶ Undo; removed on leaving if no longer used.
                 trashLater(mainUri);
                 trashLater(uri);
@@ -1121,6 +1130,7 @@ export default function EditorScreen() {
           dub: {
             ...track,
             segments: keepTypedLines(track.segments, base.dub?.segments),
+            cut: base.dub?.cut,
           },
         }));
         // Auto-dub: go straight on to the default Burmese voice.
@@ -1237,23 +1247,32 @@ export default function EditorScreen() {
   const handleMakeVoice = (
     voiceName: string,
     lines?: DubSegment[],
-    options?: { existing?: DubVoice | null },
+    options?: { existing?: DubVoice | null; cut?: CutSettings | null },
   ) => {
     const segments = lines ?? dub?.segments;
-    if (!project || !videoDuration || !geminiKey || !segments?.length) return;
+    if (!project || !videoDuration || !segments?.length) return;
+    // Lines that only change place need no key (nothing is sent to Gemini).
+    const nothingToSpeak =
+      options?.existing != null &&
+      options.existing.name === voiceName &&
+      changes?.respeak.length === 0;
+    if (!geminiKey && !nothingToSpeak) return;
     setVoiceError(null);
     setVoiceProgress({ done: 0, total: segments.length });
     const handle = makeBurmeseVoice(
       project.id,
       segments,
       voiceName,
-      geminiKey,
+      geminiKey ?? "",
       videoDuration,
       (done, total) => setVoiceProgress({ done, total }),
       options?.existing ?? null,
       // Deleted lines keep their voice pieces (restorable without Gemini).
       lines ? [] : (dub?.deleted ?? []).map((s) => s.id),
       setVoiceStatus,
+      options?.cut !== undefined
+        ? options.cut
+        : (latestEditRef.current?.dub?.cut ?? null),
     );
     voiceHandleRef.current = handle;
     handle.done
@@ -1387,6 +1406,16 @@ export default function EditorScreen() {
       ? changes.respeak.length + changes.moved.length + changes.removed.length
       : 0,
     respeak: changes?.respeak.length ?? 0,
+    cut: Boolean(voiceTrack) && !sameCut(dub?.cut, voiceTrack?.cut),
+  };
+  // ✂ Cut to voice: the saved line pieces are only placed again (nothing is
+  // sent to Gemini). With edited lines waiting, "Apply changes" does both.
+  const handleCut = (cut: CutSettings | null) => {
+    editNow((base) =>
+      base.dub ? { ...base, dub: { ...base.dub, cut } } : base,
+    );
+    if (!voiceTrack || pendingVoice.respeak > 0) return;
+    handleMakeVoice(voiceTrack.name, undefined, { existing: voiceTrack, cut });
   };
   const handleSaveLine = (patch: {
     text: string;
@@ -1544,9 +1573,28 @@ export default function EditorScreen() {
       (dub?.segments ?? []).flatMap((s) => {
         const lines = wraps[splitKey(s, look)];
         const parts = lines ? groupIntoParts(lines) : [s.text];
-        return timeParts(parts.length ? parts : [s.text], s.start, s.end);
+        const texts = parts.length ? parts : [s.text];
+        // ✂ Cut to voice: shown exactly while the line is spoken (an edited
+        // line: at its own times until the changes are applied).
+        const placed = dub?.voice?.lines?.[s.id];
+        const spoken = dub?.voice?.spoken?.[s.id];
+        if (
+          dubOn &&
+          spoken &&
+          placed &&
+          placed.start === s.start &&
+          placed.end === s.end
+        ) {
+          const slowParts = dub?.voice?.slowParts ?? [];
+          return timeParts(texts, spoken.start, spoken.end).map((cue) => ({
+            ...cue,
+            start: outputToSource(cue.start, slowParts),
+            end: outputToSource(cue.end, slowParts),
+          }));
+        }
+        return timeParts(texts, s.start, s.end);
       }),
-    [dub?.segments, wraps, look],
+    [dub?.segments, dub?.voice, dubOn, wraps, look],
   );
 
   // Burmese subtitles burned into the export: drawn as images on Export.
@@ -1744,13 +1792,31 @@ export default function EditorScreen() {
     status: EditedPreviewStatus;
     progress: number;
     uri: string | null;
-  }>({ status: "rendering", progress: 0, uri: null });
+    /** The cuts and freezes in this preview (see smoothKey). */
+    smoothKey: string;
+  }>({ status: "rendering", progress: 0, uri: null, smoothKey: "" });
+  const editedPreviewRef = useRef(editedPreview);
+  useEffect(() => {
+    editedPreviewRef.current = editedPreview;
+  }, [editedPreview]);
   const [showEdited, setShowEdited] = useState(true);
   const [previewRun, setPreviewRun] = useState(0);
   const previewHandleRef = useRef<RenderHandle | null>(null);
   // Blur is NOT rendered into the preview: it's drawn live on top, so
   // moving, resizing or changing a blur never re-runs "Applying effects".
   // (Export still renders everything together.)
+  // ✂ Cut to voice: the cuts, slowed parts and freezes ARE rendered into the
+  // preview. Jumping, stopping and slowing the video while it plays is too
+  // much for small phones (it stalled while the voice went on).
+  const smoothParts = useMemo(() => {
+    const voice =
+      editConfig && isAiDubOn(editConfig) ? editConfig.dub?.voice : null;
+    // (Off too, when the story has commentary freezes.)
+    return voice?.slowParts?.some((p) => p.cut || p.pause)
+      ? voice.slowParts
+      : null;
+  }, [editConfig]);
+  const smoothKey = smoothParts ? JSON.stringify(smoothParts) : "";
   const motionConfig = useMemo(
     () =>
       editConfig
@@ -1769,17 +1835,19 @@ export default function EditorScreen() {
             frame: null,
             // Speed is played live too (never rendered into the preview).
             speed: 1,
-            // The voice is played live too; it never needs a preview render.
-            dub: null,
+            // The voice is played live too (only its cuts are rendered).
+            dub: smoothParts ? editConfig.dub : null,
           }
         : null,
-    [editConfig],
+    [editConfig, smoothParts],
   );
   const motionKey = motionConfig
     ? JSON.stringify([
         motionConfig.defaultEdit,
         motionConfig.custom,
         motionConfig.sourceDuration,
+        smoothKey,
+        smoothParts ? smoothPreviewSound(motionConfig) : null,
       ])
     : "";
   const motionConfigRef = useRef(motionConfig);
@@ -1799,19 +1867,40 @@ export default function EditorScreen() {
     let active = true;
     let handle: RenderHandle | null = null;
     const timer = setTimeout(() => {
-      setEditedPreview({ status: "rendering", progress: 0, uri: null });
-      handle = renderEditedPreview(project.id, previewConfig, (progress) => {
-        if (active) setEditedPreview((p) => ({ ...p, progress }));
+      // ✂ Same cuts and freezes: the preview there is now goes on until the
+      // new one is ready (playing never has to stop for it).
+      const shown = editedPreviewRef.current;
+      const keptUri =
+        smoothKey !== "" && shown.smoothKey === smoothKey ? shown.uri : null;
+      setEditedPreview({
+        status: "rendering",
+        progress: 0,
+        uri: keptUri,
+        smoothKey,
       });
+      handle = renderEditedPreview(
+        project.id,
+        previewConfig,
+        (progress) => {
+          if (active) setEditedPreview((p) => ({ ...p, progress }));
+        },
+        keptUri,
+      );
       previewHandleRef.current = handle;
       handle.done
         .then((uri) => {
-          if (active) setEditedPreview({ status: "ready", progress: 1, uri });
+          if (active)
+            setEditedPreview({ status: "ready", progress: 1, uri, smoothKey });
         })
         .catch((err) => {
           if (!active || err instanceof RenderCancelledError) return;
           console.warn("Edited preview failed:", err);
-          setEditedPreview({ status: "error", progress: 0, uri: null });
+          setEditedPreview({
+            status: "error",
+            progress: 0,
+            uri: keptUri,
+            smoothKey,
+          });
         });
     }, 700);
 
@@ -1821,13 +1910,36 @@ export default function EditorScreen() {
       handle?.cancel();
     };
     // Re-render only when transitions/freezes change (motionKey), not blur.
-  }, [wantsEditedPreview, project, motionKey, previewRun]);
+  }, [wantsEditedPreview, project, motionKey, smoothKey, previewRun]);
 
+  const hasPreviewEffects =
+    motionConfig !== null && hasEditEffects({ ...motionConfig, dub: null });
+  // (The Edited / Original switch is only there with effects.)
+  const wantsEditedShown = showEdited || !hasPreviewEffects;
+  const sourceDuration = editConfig?.sourceDuration ?? 0;
   const showingEdited =
     wantsEditedPreview &&
-    showEdited &&
-    editedPreview.status === "ready" &&
-    editedPreview.uri !== null;
+    wantsEditedShown &&
+    (editedPreview.status === "ready" || smoothParts !== null) &&
+    editedPreview.uri !== null &&
+    // Never a preview with other cuts than the voice has now.
+    editedPreview.smoothKey === smoothKey;
+  // ✂ The smooth preview is still being made: ▶ waits for it.
+  const smoothPreparing =
+    smoothParts !== null &&
+    wantsEditedPreview &&
+    wantsEditedShown &&
+    !showingEdited &&
+    !(
+      editedPreview.status === "error" && editedPreview.smoothKey === smoothKey
+    );
+  const smoothPreview = useMemo(
+    () =>
+      showingEdited && smoothParts
+        ? { parts: smoothParts, duration: sourceDuration }
+        : null,
+    [showingEdited, smoothParts, sourceDuration],
+  );
 
   const effectsPreview = useMemo(() => {
     if (!editConfig) return null;
@@ -1931,6 +2043,8 @@ export default function EditorScreen() {
               <VideoPreview
                 key={mainUri}
                 uri={showingEdited ? editedPreview.uri! : mainUri}
+                smooth={smoothPreview}
+                preparing={smoothPreparing ? editedPreview.progress : null}
                 onTrimChange={handleTrimChange}
                 onDraggingChange={handleDraggingChange}
                 onDurationLoaded={setVideoDuration}
@@ -1983,10 +2097,12 @@ export default function EditorScreen() {
                       currentTime={currentTime}
                       isPlaying={isPlaying}
                       speed={editConfig?.speed ?? 1}
+                      slowParts={dubOn ? voiceTrack?.slowParts : undefined}
                     />
                     <VideoLayerOverlay
                       videos={videos}
                       speed={editConfig?.speed ?? 1}
+                      slowParts={dubOn ? voiceTrack?.slowParts : undefined}
                       currentTime={currentTime}
                       rect={rect}
                       isPlaying={isPlaying}
@@ -2063,6 +2179,7 @@ export default function EditorScreen() {
                         cues={subtitleCues}
                         look={look}
                         currentTime={currentTime}
+                        slowParts={dubOn ? voiceTrack?.slowParts : undefined}
                         rect={rect}
                         visible={showSubtitles}
                         onToggle={toggleSubtitles}
@@ -2087,6 +2204,7 @@ export default function EditorScreen() {
                 belowTimeline={({ currentTime }) => (
                   <PartsBar
                     parts={parts}
+                    slowParts={dubOn ? voiceTrack?.slowParts : undefined}
                     currentTime={currentTime}
                     disabled={!videoDuration}
                     onSplit={handleSplitPart}
@@ -2099,6 +2217,7 @@ export default function EditorScreen() {
                 aboveTimeline={({ currentTime, duration, dragFraction }) => (
                   <LayersTimeline
                     bars={layerBars}
+                    slowParts={dubOn ? voiceTrack?.slowParts : undefined}
                     duration={duration}
                     currentTime={currentTime}
                     dragFraction={dragFraction}
@@ -2116,6 +2235,9 @@ export default function EditorScreen() {
                   progress={editedPreview.progress}
                   showEdited={showEdited}
                   onShowEditedChange={setShowEdited}
+                  smooth={smoothParts !== null}
+                  updating={smoothParts !== null && showingEdited}
+                  canCompare={hasPreviewEffects}
                 />
               )}
             </LockableScrollView>
@@ -2284,7 +2406,6 @@ export default function EditorScreen() {
                 stage={dubStage}
                 error={dubError}
                 disabled={!videoDuration}
-                currentTime={dubLineStart}
                 onStart={(recap) => handleStartDub({ recap })}
                 onCancel={handleCancelDub}
                 onSaveKey={handleSaveKey}
@@ -2292,7 +2413,7 @@ export default function EditorScreen() {
                   // Highlight the tapped line right away (the video and
                   // voice need a moment to start there).
                   playheadRef.current = time;
-                  setDubLineStart(time);
+                  setPlayingLine(time);
                   setSeekRequest({ time, key: Date.now() });
                 }}
                 onEditLine={setEditingLineId}
@@ -2326,6 +2447,9 @@ export default function EditorScreen() {
                     handleMakeVoice(name, undefined, { existing: voiceTrack })
                   }
                   pending={pendingVoice}
+                  cut={dub?.cut ?? null}
+                  duration={videoDuration ?? 0}
+                  onCut={handleCut}
                   onApplyChanges={handleApplyChanges}
                   typedCount={typedFirstCount}
                   onCancel={handleCancelVoice}

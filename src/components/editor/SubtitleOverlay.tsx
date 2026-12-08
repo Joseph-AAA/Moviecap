@@ -15,9 +15,11 @@ import {
   type SubtitleLook,
 } from "@/components/editor/subtitleText";
 import type { SubtitleCue } from "@/services/dub/subtitleStyle";
+import { timeAfter, type SlowPart } from "@/services/timeline/stretch";
 
 /** Show subtitles this much earlier in the preview (seconds). */
 const PREVIEW_LEAD = 0.2;
+const NO_SLOW_PARTS: SlowPart[] = [];
 
 /**
  * Burmese subtitles drawn over EVERYTHING on the picture (above the blur
@@ -27,6 +29,7 @@ const PREVIEW_LEAD = 0.2;
 export default function SubtitleOverlay({
   cues,
   currentTime,
+  slowParts = NO_SLOW_PARTS,
   rect,
   visible,
   onToggle,
@@ -38,6 +41,8 @@ export default function SubtitleOverlay({
   /** What to show when (long lines already split into parts). */
   cues: SubtitleCue[];
   currentTime: number;
+  /** Freezes, slowed and cut parts of the voice (source times). */
+  slowParts?: SlowPart[];
   rect: VideoContentRect;
   visible: boolean;
   onToggle: () => void;
@@ -90,7 +95,9 @@ export default function SubtitleOverlay({
   // A little early: the preview learns the video time only every 0.1 s and
   // then redraws, so a subtitle on time would appear after its voice.
   // (Preview only; the exported video is exact.)
-  const shown = currentTime + PREVIEW_LEAD;
+  // On the finished video's clock: in a freeze 0.2 s of source time is past
+  // the whole freeze, and its subtitle was never shown.
+  const shown = timeAfter(currentTime, PREVIEW_LEAD, slowParts);
   const line = visible
     ? (cues.find((c) => shown >= c.start && shown < c.end) ?? null)
     : null;
