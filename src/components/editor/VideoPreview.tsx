@@ -1,7 +1,12 @@
 /* eslint-disable react-hooks/immutability -- expo-video players are controlled by setting their properties (currentTime, timeUpdateEventInterval). */
 import { useEventListener } from "expo";
 import { Image } from "expo-image";
-import { useVideoPlayer, VideoView, type VideoThumbnail } from "expo-video";
+import {
+  useVideoPlayer,
+  VideoView,
+  type VideoThumbnail,
+  type VideoTrack,
+} from "expo-video";
 import {
   useEffect,
   useMemo,
@@ -243,6 +248,7 @@ export default function VideoPreview({
   }, [player]);
   // ▶ starts as soon as the (smooth) preview is made and loaded.
   const [waitingToPlay, setWaitingToPlay] = useState(false);
+  const isPreparing = preparing !== null;
   const isPlayingRef = useRef(false);
   // Which file is really loaded (a new one needs a moment).
   const [loadedUri, setLoadedUri] = useState<string | null>(null);
@@ -344,21 +350,23 @@ export default function VideoPreview({
   const [duration, setDuration] = useState(0);
   // The player never opened the video (error, or no length after a while):
   // say so instead of a page that waits forever.
-  const [loadFailed, setLoadFailed] = useState(false);
+  // (Which file: another one gets its own chance.)
+  const [failedUri, setFailedUri] = useState<string | null>(null);
   useEventListener(player, "statusChange", ({ status, error }) => {
     if (status === "error") trace(`player error: ${error?.message}`);
     if (status === "error" && durationRef.current <= 0) {
       console.warn("The video could not be opened:", error?.message);
-      setLoadFailed(true);
+      setFailedUri(videoUri);
     }
   });
   useEffect(() => {
-    if (duration > 0) return;
+    // While a preview is being made the phone is busy: no hurry.
+    if (duration > 0 || isPreparing) return;
     const timer = setTimeout(() => {
-      if (durationRef.current <= 0) setLoadFailed(true);
+      if (durationRef.current <= 0) setFailedUri(videoUri);
     }, LOAD_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [duration]);
+  }, [duration, isPreparing, videoUri]);
 
   const [timelineFrames, setTimelineFrames] = useState<VideoThumbnail[]>([]);
   // Player area size and the video's picture size, to locate the picture
@@ -472,6 +480,7 @@ export default function VideoPreview({
     height: number;
   } | null>(null);
   const [isGeneratingFrames, setIsGeneratingFrames] = useState(false);
+  const [framesFailed, setFramesFailed] = useState(false);
 
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
@@ -690,7 +699,6 @@ export default function VideoPreview({
   };
 
   // ✂ ▶ was tapped while the smooth preview is still being made.
-  const isPreparing = preparing !== null;
   useEffect(() => {
     if (!isPreparing) return;
     playback.cancelStart();
@@ -965,55 +973,73 @@ export default function VideoPreview({
     endedRef.current = true;
   });
 
+  const handleLoaded = (
+    fileDuration: number,
+    availableVideoTracks: VideoTrack[] | undefined,
+  ) => {
+    switchUntilRef.current = 0;
+    setLoadedUri(videoUri);
+    trace(
+      `loaded ${videoUri.split("/").pop()} ${fileDuration.toFixed(2)} s, smooth: ${smoothRef.current !== null}, original ${smoothRef.current?.duration}`,
+    );
+    // A smooth preview has another length; the page keeps the original's.
+    const videoDuration = smoothRef.current?.duration || fileDuration;
+    const size = availableVideoTracks?.[0]?.size;
+    if (size && size.width > 0 && size.height > 0) {
+      setTrackSize(size);
+      // The original is the biggest (the edited preview is smaller).
+      setOriginalSize((old) =>
+        old && old.width * old.height >= size.width * size.height ? old : size,
+      );
+    }
+
+    // Switching between the original and the edited preview: same length
+    // (effects never change timing), so keep the trim and the playhead.
+    const sameLength =
+      durationRef.current > 0 &&
+      Math.abs(durationRef.current - videoDuration) < 0.5;
+    if (sameLength) {
+      // It starts at 0: ignored until it is at the ball's place.
+      settleUntilRef.current = clockMs() + DRAG_SETTLE_MS;
+      player.currentTime = seekPlace(currentTimeRef.current);
+      endedRef.current = false;
+      // The strip pictures stay: effects never move anything in time, so
+      // the original's pictures are right for the edited preview too.
+      return;
+    }
+
+    durationRef.current = videoDuration;
+    trimStartRef.current = 0;
+    trimEndRef.current = videoDuration;
+
+    setDuration(videoDuration);
+    onDurationLoaded?.(videoDuration);
+    setTrimStart(0);
+    setTrimEnd(videoDuration);
+    currentTimeRef.current = 0;
+    setCurrentTime(0);
+  };
   useEventListener(
     player,
     "sourceLoad",
-    ({ duration: fileDuration, availableVideoTracks }) => {
-      switchUntilRef.current = 0;
-      setLoadedUri(videoUri);
-      trace(
-        `loaded ${videoUri.split("/").pop()} ${fileDuration.toFixed(2)} s, smooth: ${smoothRef.current !== null}, original ${smoothRef.current?.duration}`,
-      );
-      // A smooth preview has another length; the page keeps the original's.
-      const videoDuration = smoothRef.current?.duration || fileDuration;
-      const size = availableVideoTracks?.[0]?.size;
-      if (size && size.width > 0 && size.height > 0) {
-        setTrackSize(size);
-        // The original is the biggest (the edited preview is smaller).
-        setOriginalSize((old) =>
-          old && old.width * old.height >= size.width * size.height
-            ? old
-            : size,
-        );
-      }
-
-      // Switching between the original and the edited preview: same length
-      // (effects never change timing), so keep the trim and the playhead.
-      const sameLength =
-        durationRef.current > 0 &&
-        Math.abs(durationRef.current - videoDuration) < 0.5;
-      if (sameLength) {
-        // It starts at 0: ignored until it is at the ball's place.
-        settleUntilRef.current = clockMs() + DRAG_SETTLE_MS;
-        player.currentTime = seekPlace(currentTimeRef.current);
-        endedRef.current = false;
-        // The strip pictures stay: effects never move anything in time, so
-        // the original's pictures are right for the edited preview too.
-        return;
-      }
-
-      durationRef.current = videoDuration;
-      trimStartRef.current = 0;
-      trimEndRef.current = videoDuration;
-
-      setDuration(videoDuration);
-      onDurationLoaded?.(videoDuration);
-      setTrimStart(0);
-      setTrimEnd(videoDuration);
-      currentTimeRef.current = 0;
-      setCurrentTime(0);
-    },
+    ({ duration: fileDuration, availableVideoTracks }) =>
+      handleLoaded(fileDuration, availableVideoTracks),
   );
+  // "Loaded" is told only once. On a busy phone (after moving a part) it came
+  // before this page was listening, and the page waited forever: so ask too.
+  const handleLoadedRef = useRef(handleLoaded);
+  useEffect(() => {
+    handleLoadedRef.current = handleLoaded;
+  });
+  useEffect(() => {
+    if (duration > 0) return;
+    const timer = setInterval(() => {
+      if (durationRef.current > 0 || !(player.duration > 0)) return;
+      trace("loaded, but the event was missed");
+      handleLoadedRef.current(player.duration, player.availableVideoTracks);
+    }, 300);
+    return () => clearInterval(timer);
+  }, [player, duration]);
 
   // Which video the strip shows: a split alone changes nothing (parts that
   // touch count as one), so its pictures aren't made again.
@@ -1061,8 +1087,10 @@ export default function VideoPreview({
 
         if (isActive) {
           setTimelineFrames(frames);
+          setFramesFailed(frames.length === 0);
         }
       } catch (error) {
+        if (isActive) setFramesFailed(true);
         console.warn("Timeline thumbnail generation failed:", error);
       } finally {
         if (isActive) {
@@ -1743,6 +1771,8 @@ export default function VideoPreview({
         {effectsPreview && loadedUri === videoUri && (
           <EffectsPreviewOverlay
             player={player}
+            // (A joined or moved video: see joinVideo.ts.)
+            wholeSeconds={/original\.[a-z]\d+\.mp4$/.test(uri)}
             freezes={effectsPreview.freezes}
             transitions={effectsPreview.transitions}
           />
@@ -1852,15 +1882,28 @@ export default function VideoPreview({
 
         {/* Over the whole player area: inside the picture it was mirrored
             with it (⇋) and squeezed into a narrow video. */}
-        {waitingToPlay && isPreparing && (
-          <View style={styles.loadFailed} pointerEvents="none">
-            <ActivityIndicator color="#fff" />
-            <Text style={styles.loadFailedTitle}>
-              Making a smooth preview… {Math.round((preparing ?? 0) * 100)}%
-            </Text>
-            <Text style={styles.loadFailedText}>
-              It plays by itself when it&apos;s ready.
-            </Text>
+        {isPreparing && (
+          <View style={styles.preparing} pointerEvents="none">
+            <View style={styles.preparingRow}>
+              <ActivityIndicator color="#38BDF8" size="small" />
+              <Text style={styles.preparingTitle}>Making a smooth preview</Text>
+              <Text style={styles.preparingTitle}>
+                {Math.round((preparing ?? 0) * 100)}%
+              </Text>
+            </View>
+            <View style={styles.preparingTrack}>
+              <View
+                style={[
+                  styles.preparingFill,
+                  { width: `${Math.round((preparing ?? 0) * 100)}%` },
+                ]}
+              />
+            </View>
+            {waitingToPlay && (
+              <Text style={styles.preparingText}>
+                It plays by itself when it&apos;s ready.
+              </Text>
+            )}
           </View>
         )}
 
@@ -1871,7 +1914,7 @@ export default function VideoPreview({
             </Text>
           </View>
         )}
-        {loadFailed && duration <= 0 && (
+        {failedUri === videoUri && duration <= 0 && !isPreparing && (
           <View style={styles.loadFailed} pointerEvents="none">
             <Text style={styles.loadFailedTitle}>
               This video can&apos;t be played on this phone
@@ -2262,11 +2305,14 @@ export default function VideoPreview({
               })()}
           </View>
         ) : (
-          !isGeneratingFrames && (
-            <Text style={styles.emptyTimeline}>
-              Timeline previews are not available.
-            </Text>
-          )
+          // The strip's place, so the page doesn't move when they come.
+          <View style={[styles.timelineViewport, styles.emptyViewport]}>
+            {(framesFailed || failedUri === videoUri) && !isPreparing && (
+              <Text style={styles.emptyTimeline}>
+                Timeline previews are not available.
+              </Text>
+            )}
+          </View>
         )}
 
         <View style={styles.timelineFooter}>
@@ -2330,6 +2376,43 @@ function LiveTime({
 }
 
 const styles = StyleSheet.create({
+  preparing: {
+    position: "absolute",
+    bottom: 12,
+    alignSelf: "center",
+    width: 250,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 8,
+    borderRadius: 12,
+    backgroundColor: "rgba(16,16,20,0.88)",
+  },
+  preparingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  preparingTitle: {
+    color: "#FFFFFF",
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  preparingTrack: {
+    height: 4,
+    borderRadius: 2,
+    overflow: "hidden",
+    backgroundColor: "#3F3F46",
+  },
+  preparingFill: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#38BDF8",
+  },
+  preparingText: {
+    color: "#D4D4D8",
+    fontSize: 12,
+    textAlign: "center",
+  },
   loadFailed: {
     position: "absolute",
     top: 0,
@@ -2531,6 +2614,10 @@ const styles = StyleSheet.create({
   loadingText: {
     color: "#A0A0A8",
     fontSize: 11,
+  },
+  emptyViewport: {
+    alignItems: "center",
+    justifyContent: "center",
   },
   timelineViewport: {
     height: 62,
