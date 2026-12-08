@@ -366,6 +366,11 @@ export interface DubTrack {
   /** "recap": a story narration written by AI (missing = translated dialogue). */
   mode?: "dialogue" | "recap";
   segments: DubSegment[];
+  /**
+   * Scenes with only a logo, channel name or end screen (source times, found
+   * by "Suggest story"): ✂ Cut to voice never shows them.
+   */
+  skip?: { start: number; end: number }[];
   /** Which AI made it (e.g. "gemini-3.5-flash-lite"). */
   model: string;
   generatedAt: string;

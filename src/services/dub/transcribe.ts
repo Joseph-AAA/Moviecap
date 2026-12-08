@@ -140,7 +140,7 @@ export function transcribeToBurmese(
                   }
                 : undefined,
             );
-            const { language, segments } = parseTranscribeResponse(
+            const { language, segments, skip } = parseTranscribeResponse(
               result,
               duration,
               (i) => `line-${Date.now()}-${i}`,
@@ -149,6 +149,7 @@ export function transcribeToBurmese(
               sourceLanguage: language,
               mode: recap ? ("recap" as const) : ("dialogue" as const),
               segments,
+              ...(recap && skip.length > 0 ? { skip } : {}),
               model,
               generatedAt: new Date().toISOString(),
             };

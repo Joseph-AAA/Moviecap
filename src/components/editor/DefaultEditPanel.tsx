@@ -1,4 +1,4 @@
-import { ActivityIndicator, Alert, Pressable, Text, View } from "react-native";
+import { Alert, Pressable, Text, View } from "react-native";
 
 import { MovieCapColors as C } from "@/constants/theme";
 import { buildTimeline } from "@/services/timeline/editTimeline";
@@ -9,7 +9,6 @@ interface DefaultEditPanelProps {
   config: EditConfig | null;
   /** False until the video's real duration is known. */
   isReady: boolean;
-  isBusy: boolean;
   onApply: (regenerate: boolean) => void;
   onUnapply: () => void;
   /** Whether the user has set up My Default. */
@@ -29,7 +28,6 @@ interface DefaultEditPanelProps {
 export default function DefaultEditPanel({
   config,
   isReady,
-  isBusy,
   onApply,
   onUnapply,
   hasMyDefault,
@@ -164,7 +162,7 @@ export default function DefaultEditPanel({
       <View style={{ flexDirection: "row", gap: 10 }}>
         <Pressable
           onPress={handleApplyPress}
-          disabled={!isReady || isBusy}
+          disabled={!isReady}
           style={{
             flex: 1,
             minHeight: 44,
@@ -174,28 +172,24 @@ export default function DefaultEditPanel({
             backgroundColor: C.primary,
             alignItems: "center",
             justifyContent: "center",
-            opacity: !isReady || isBusy ? 0.5 : 1,
+            opacity: !isReady ? 0.5 : 1,
           }}
         >
-          {isBusy ? (
-            <ActivityIndicator color="#fff" />
-          ) : (
-            <Text
-              style={{
-                color: "#fff",
-                fontSize: 14,
-                fontWeight: "700",
-                textAlign: "center",
-              }}
-            >
-              Apply Default
-            </Text>
-          )}
+          <Text
+            style={{
+              color: "#fff",
+              fontSize: 14,
+              fontWeight: "700",
+              textAlign: "center",
+            }}
+          >
+            Apply Default
+          </Text>
         </Pressable>
 
         <Pressable
           onPress={handleUnapplyPress}
-          disabled={!isApplied || isBusy}
+          disabled={!isApplied}
           style={{
             flex: 1,
             minHeight: 44,
@@ -207,7 +201,7 @@ export default function DefaultEditPanel({
             backgroundColor: C.elevated,
             alignItems: "center",
             justifyContent: "center",
-            opacity: !isApplied || isBusy ? 0.4 : 1,
+            opacity: !isApplied ? 0.4 : 1,
           }}
         >
           <Text
@@ -226,7 +220,7 @@ export default function DefaultEditPanel({
       <View style={{ flexDirection: "row", gap: 10 }}>
         <Pressable
           onPress={hasMyDefault ? handleApplyMinePress : onSetUpMine}
-          disabled={!isReady || isBusy}
+          disabled={!isReady}
           style={{
             flex: 1,
             minHeight: 44,
@@ -237,7 +231,7 @@ export default function DefaultEditPanel({
             borderColor: C.primary,
             alignItems: "center",
             justifyContent: "center",
-            opacity: !isReady || isBusy ? 0.5 : 1,
+            opacity: !isReady ? 0.5 : 1,
           }}
         >
           <Text
@@ -255,7 +249,6 @@ export default function DefaultEditPanel({
         {hasMyDefault && (
           <Pressable
             onPress={onSetUpMine}
-            disabled={isBusy}
             accessibilityLabel="Edit My Default"
             style={{
               width: 52,
@@ -272,11 +265,7 @@ export default function DefaultEditPanel({
       </View>
 
       {canSaveAsMine && (
-        <Pressable
-          onPress={handleSaveAsMinePress}
-          disabled={isBusy}
-          hitSlop={6}
-        >
+        <Pressable onPress={handleSaveAsMinePress} hitSlop={6}>
           <Text style={{ color: C.primaryLight, fontSize: 12 }}>
             ★ Save this edit as My Default
           </Text>

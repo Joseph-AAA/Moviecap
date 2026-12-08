@@ -116,11 +116,7 @@ import {
 } from "@/services/render/renderProject";
 import VideoPreview from "@/components/editor/VideoPreview";
 import { MovieCapColors as C } from "@/constants/theme";
-import {
-  AUTO_DUB_NEW_SETTING,
-  AUTO_DUB_STYLE_SETTING,
-  MIRROR_NEW_SETTING,
-} from "@/constants/settings";
+import { MIRROR_NEW_SETTING } from "@/constants/settings";
 import {
   getAppSetting,
   getGeminiKey,
@@ -277,7 +273,6 @@ export default function EditorScreen() {
     if (seenMainUri && editSourceDuration > 0)
       setVideoDuration(editSourceDuration);
   }
-  const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   // Trim selection reported by the preview; the one Export button uses it.
   const [trimRange, setTrimRange] = useState({ start: 0, end: 0 });
@@ -387,35 +382,9 @@ export default function EditorScreen() {
     };
   }, [id]);
 
-  // Save first, then update the screen, so the UI never shows an unsaved edit.
-  const updateEdit = async (makeNext: (base: EditConfig) => EditConfig) => {
-    if (!project || isSavingEdit || !videoDuration) return;
-
-    try {
-      setIsSavingEdit(true);
-
-      const base = editConfig
-        ? { ...editConfig, sourceDuration: videoDuration }
-        : createEmptyEditConfig(project.originalUri, videoDuration);
-      const next = makeNext(base);
-
-      await saveProjectEdit(project.id, next);
-      remember(base, next);
-      setEditConfig(next);
-    } catch (err) {
-      console.error("Failed to save edit:", err);
-      Alert.alert(
-        "Could not save",
-        "Your edit was not changed. Please try again.",
-      );
-    } finally {
-      setIsSavingEdit(false);
-    }
-  };
-
-  // ---- Blur Tool: changes show IMMEDIATELY and are saved in order in the
-  // background, so quick drags are never dropped (updateEdit above skips
-  // changes made while a save is running, which suits buttons, not drags).
+  // ---- Changes show IMMEDIATELY and are saved in order in the background:
+  // quick drags are never dropped, and nothing waits for the database (while
+  // the video plays on a small phone its answer can take half a minute).
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   // ✋ "Move picture inside" for the selected ▢ / ◯ logo: drags on the video
   // move the picture inside its shape. Ends when another layer is picked.
@@ -1108,10 +1077,10 @@ export default function EditorScreen() {
   const makeVoiceRef = useRef<
     ((voice: string, lines?: DubSegment[]) => void) | null
   >(null);
-  const handleStartDub = (
-    options: { thenVoice?: boolean; recap?: RecapOptions } = {},
-  ) => {
+  // Translate or Suggest story, then the Burmese voice (the one used before).
+  const handleStartDub = (recap?: RecapOptions) => {
     if (!project || !videoDuration || !geminiKey) return;
+    const voiceName = latestEditRef.current?.dub?.voice?.name ?? DEFAULT_VOICE;
     setDubError(null);
     setDubStage("audio");
     const handle = transcribeToBurmese(
@@ -1119,7 +1088,7 @@ export default function EditorScreen() {
       videoDuration,
       geminiKey,
       setDubStage,
-      options.recap,
+      recap,
     );
     dubHandleRef.current = handle;
     handle.done
@@ -1133,9 +1102,12 @@ export default function EditorScreen() {
             cut: base.dub?.cut,
           },
         }));
-        // Auto-dub: go straight on to the default Burmese voice.
-        if (options.thenVoice && track.segments.length > 0) {
-          makeVoiceRef.current?.(DEFAULT_VOICE, track.segments);
+        // Straight on to the voice (typed subtitles are spoken too).
+        if (track.segments.length > 0) {
+          makeVoiceRef.current?.(
+            voiceName,
+            latestEditRef.current?.dub?.segments ?? track.segments,
+          );
         }
       })
       .catch((err) => {
@@ -1148,13 +1120,69 @@ export default function EditorScreen() {
         setDubStage(null);
       });
   };
+  // First time for this video: the same video may have been done in another
+  // project; its lines and voice can be used again without Gemini.
+  const handleChooseDub = async (recap?: RecapOptions) => {
+    if (!project) return;
+    const lines = latestEditRef.current?.dub?.segments ?? [];
+    // "Make new lines" was confirmed already.
+    if (lines.some((s) => !s.typed)) {
+      handleStartDub(recap);
+      return;
+    }
+    const askToSend = () =>
+      Alert.alert(
+        recap ? "Send the video to Gemini?" : "Send the sound to Gemini?",
+        recap
+          ? "A small copy of the video (pictures and sound) is sent to Google Gemini, which suggests a Burmese story narration. Then the Burmese voice is made."
+          : "The video's sound is sent to Google Gemini to be understood and translated. Then the Burmese voice is made.",
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Send", onPress: () => handleStartDub(recap) },
+        ],
+      );
+    // Typed subtitles or other wishes than last time: always new lines.
+    if (lines.length > 0 || recap?.length === "short" || recap?.tone) {
+      askToSend();
+      return;
+    }
+    setDubError(null);
+    const reused = await reuseSameVideoDub(
+      project,
+      recap ? "recap" : "dialogue",
+    ).catch((err) => {
+      console.warn("Same-video check failed:", err);
+      return null;
+    });
+    if (!reused) {
+      askToSend();
+      return;
+    }
+    Alert.alert(
+      "You did this video before",
+      "Use the same Burmese lines and voice again? It is quick and uses little or no Gemini credit.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Make new", onPress: askToSend },
+        {
+          text: "Use again",
+          onPress: () => {
+            editNow((base) => ({ ...base, dub: reused.dub }));
+            makeVoiceRef.current?.(
+              reused.voiceName ?? DEFAULT_VOICE,
+              reused.dub.segments,
+            );
+          },
+        },
+      ],
+    );
+  };
   // A freshly imported video is set up automatically the first time it is
-  // opened here: Default Edit, then AI Dub (translate + the default voice,
-  // only with a saved Gemini key). Only once, and never for older projects.
+  // opened here: Default Edit, background, mirror and My defaults. Nothing is
+  // sent to Gemini. Only once, and never for older projects.
   const autoDubCheckedRef = useRef(false);
   useEffect(() => {
     if (autoDubCheckedRef.current || !project || !videoDuration) return;
-    if (geminiKey === undefined) return; // wait until the saved key is read
     autoDubCheckedRef.current = true;
     const key = `autoDub:${project.id}`;
     getAppSetting(key)
@@ -1183,49 +1211,12 @@ export default function EditorScreen() {
             if (add) editNow(add);
           })
           .catch((err) => console.warn("My defaults not added:", err));
-        // 2. AI Dub: translate, then the default Burmese voice (needs the
-        //    key). Switched off for new videos (⚙): start with AI Dub off.
-        getAppSetting(AUTO_DUB_NEW_SETTING)
-          .then((auto) => {
-            if (auto === "off") {
-              editNow((base) => ({ ...base, aiDubEnabled: false }));
-            } else if (geminiKey && !editConfig?.dub) {
-              // Listen & translate exactly, unless the user chose
-              // "📖 Suggest story" for new videos in ⚙ Settings.
-              void getAppSetting(AUTO_DUB_STYLE_SETTING)
-                .catch(() => null)
-                .then(async (style) => {
-                  // The same video was translated before: reuse its lines
-                  // (and voice pieces) instead of asking Gemini again.
-                  const reused = await reuseSameVideoDub(
-                    project,
-                    style === "recap" ? "recap" : "dialogue",
-                  ).catch((err) => {
-                    console.warn("Same-video check failed:", err);
-                    return null;
-                  });
-                  if (reused) {
-                    editNow((base) => ({ ...base, dub: reused.dub }));
-                    makeVoiceRef.current?.(
-                      reused.voiceName ?? DEFAULT_VOICE,
-                      reused.dub.segments,
-                    );
-                    return;
-                  }
-                  handleStartDub({
-                    thenVoice: true,
-                    recap:
-                      style === "recap" ? { length: "detailed" } : undefined,
-                  });
-                });
-            }
-          })
-          .catch(() => {});
+        // AI Dub waits: the user chooses Translate or Suggest story.
       })
       .catch(() => {});
-    // Runs once the project, video length and key are known.
+    // Runs once the project and video length are known.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, videoDuration, geminiKey]);
+  }, [project, videoDuration]);
 
   const handleCancelDub = () => {
     dubHandleRef.current?.cancel();
@@ -1273,6 +1264,7 @@ export default function EditorScreen() {
       options?.cut !== undefined
         ? options.cut
         : (latestEditRef.current?.dub?.cut ?? null),
+      latestEditRef.current?.dub?.skip,
     );
     voiceHandleRef.current = handle;
     handle.done
@@ -1755,14 +1747,14 @@ export default function EditorScreen() {
   // else still scroll the page, so the tools under the video stay reachable.
 
   const handleApplyDefault = (regenerate: boolean) =>
-    void updateEdit((base) => applyDefaultEdit(base, { regenerate }));
+    editNow((base) => applyDefaultEdit(base, { regenerate }));
 
   const handleUnapplyDefault = () =>
-    void updateEdit((base) => unapplyDefaultEdit(base));
+    editNow((base) => unapplyDefaultEdit(base));
 
   const handleApplyMine = () => {
     if (!myDefault) return;
-    void updateEdit((base) => applyMyDefault(base, myDefault));
+    editNow((base) => applyMyDefault(base, myDefault));
   };
 
   const handleSaveAsMine = async () => {
@@ -1794,7 +1786,9 @@ export default function EditorScreen() {
     uri: string | null;
     /** The cuts and freezes in this preview (see smoothKey). */
     smoothKey: string;
-  }>({ status: "rendering", progress: 0, uri: null, smoothKey: "" });
+    /** The video file it was made from. */
+    from: string;
+  }>({ status: "rendering", progress: 0, uri: null, smoothKey: "", from: "" });
   const editedPreviewRef = useRef(editedPreview);
   useEffect(() => {
     editedPreviewRef.current = editedPreview;
@@ -1867,16 +1861,19 @@ export default function EditorScreen() {
     let active = true;
     let handle: RenderHandle | null = null;
     const timer = setTimeout(() => {
-      // ✂ Same cuts and freezes: the preview there is now goes on until the
+      // Same video and same cuts: the preview there is now goes on until the
       // new one is ready (playing never has to stop for it).
       const shown = editedPreviewRef.current;
       const keptUri =
-        smoothKey !== "" && shown.smoothKey === smoothKey ? shown.uri : null;
+        shown.smoothKey === smoothKey && shown.from === mainUri
+          ? shown.uri
+          : null;
       setEditedPreview({
         status: "rendering",
         progress: 0,
         uri: keptUri,
         smoothKey,
+        from: mainUri,
       });
       handle = renderEditedPreview(
         project.id,
@@ -1890,7 +1887,13 @@ export default function EditorScreen() {
       handle.done
         .then((uri) => {
           if (active)
-            setEditedPreview({ status: "ready", progress: 1, uri, smoothKey });
+            setEditedPreview({
+              status: "ready",
+              progress: 1,
+              uri,
+              smoothKey,
+              from: mainUri,
+            });
         })
         .catch((err) => {
           if (!active || err instanceof RenderCancelledError) return;
@@ -1898,8 +1901,10 @@ export default function EditorScreen() {
           setEditedPreview({
             status: "error",
             progress: 0,
-            uri: keptUri,
+            // (Without cuts: the original with the effects drawn live.)
+            uri: smoothKey !== "" ? keptUri : null,
             smoothKey,
+            from: mainUri,
           });
         });
     }, 700);
@@ -1910,7 +1915,7 @@ export default function EditorScreen() {
       handle?.cancel();
     };
     // Re-render only when transitions/freezes change (motionKey), not blur.
-  }, [wantsEditedPreview, project, motionKey, smoothKey, previewRun]);
+  }, [wantsEditedPreview, project, motionKey, smoothKey, previewRun, mainUri]);
 
   const hasPreviewEffects =
     motionConfig !== null && hasEditEffects({ ...motionConfig, dub: null });
@@ -1920,8 +1925,8 @@ export default function EditorScreen() {
   const showingEdited =
     wantsEditedPreview &&
     wantsEditedShown &&
-    (editedPreview.status === "ready" || smoothParts !== null) &&
     editedPreview.uri !== null &&
+    editedPreview.from === mainUri &&
     // Never a preview with other cuts than the voice has now.
     editedPreview.smoothKey === smoothKey;
   // ✂ The smooth preview is still being made: ▶ waits for it.
@@ -2236,7 +2241,7 @@ export default function EditorScreen() {
                   showEdited={showEdited}
                   onShowEditedChange={setShowEdited}
                   smooth={smoothParts !== null}
-                  updating={smoothParts !== null && showingEdited}
+                  updating={showingEdited}
                   canCompare={hasPreviewEffects}
                 />
               )}
@@ -2286,7 +2291,6 @@ export default function EditorScreen() {
               <DefaultEditPanel
                 config={editConfig}
                 isReady={videoDuration > 0}
-                isBusy={isSavingEdit}
                 onApply={handleApplyDefault}
                 onUnapply={handleUnapplyDefault}
                 hasMyDefault={myDefault !== null}
@@ -2406,7 +2410,7 @@ export default function EditorScreen() {
                 stage={dubStage}
                 error={dubError}
                 disabled={!videoDuration}
-                onStart={(recap) => handleStartDub({ recap })}
+                onStart={(recap) => void handleChooseDub(recap)}
                 onCancel={handleCancelDub}
                 onSaveKey={handleSaveKey}
                 onSeek={(time) => {

@@ -14,8 +14,6 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import {
   APPLY_MY_DEFAULTS_SETTING,
-  AUTO_DUB_NEW_SETTING,
-  AUTO_DUB_STYLE_SETTING,
   MIRROR_NEW_SETTING,
 } from "@/constants/settings";
 import {
@@ -35,7 +33,7 @@ import {
 } from "@/services/storage";
 
 /**
- * ⚙ Settings: "AI Dub for new videos", and Storage: how much space
+ * ⚙ Settings: mirror and My defaults for new videos, and Storage: how much space
  * MovieCap uses, and a Clean up button that
  * removes only temporary files and edited previews (never videos, voices
  * or exported clips).
@@ -44,10 +42,6 @@ export default function StorageScreen() {
   const router = useRouter();
   const [usage, setUsage] = useState<StorageUsage | null>(null);
   const [cleaning, setCleaning] = useState(false);
-  // AI Dub runs by itself on new videos unless switched off here.
-  const [autoDub, setAutoDub] = useState(true);
-  // What AI Dub writes for new videos (translate exactly by default).
-  const [dubStyle, setDubStyle] = useState<"recap" | "dialogue">("dialogue");
   // "My defaults": items added to every NEW video.
   const [myDefaults, setMyDefaults] = useState<MyDefaults | null>(null);
   const [applyDefaults, setApplyDefaults] = useState(true);
@@ -60,12 +54,6 @@ export default function StorageScreen() {
       .catch(() => {});
     getAppSetting(APPLY_MY_DEFAULTS_SETTING)
       .then((value) => setApplyDefaults(value !== "off"))
-      .catch(() => {});
-    getAppSetting(AUTO_DUB_STYLE_SETTING)
-      .then((value) => setDubStyle(value === "recap" ? "recap" : "dialogue"))
-      .catch(() => {});
-    getAppSetting(AUTO_DUB_NEW_SETTING)
-      .then((value) => setAutoDub(value !== "off"))
       .catch(() => {});
     getAppSetting(MIRROR_NEW_SETTING)
       .then((value) => setMirrorNew(value !== "off"))
@@ -131,71 +119,6 @@ export default function StorageScreen() {
         <ActivityIndicator color={C.primaryLight} style={{ marginTop: 40 }} />
       ) : (
         <ScrollView contentContainerStyle={styles.content}>
-          <Text style={styles.section}>AI DUB</Text>
-          <View style={styles.card}>
-            <View style={styles.row}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.rowLabel}>🇲🇲 AI Dub for new videos</Text>
-                <Text style={styles.rowHint}>
-                  {autoDub
-                    ? "On: new videos are translated and get the Burmese voice by themselves (uses Gemini credit)."
-                    : "Off: new videos start with AI Dub off. Turn it on in the Edit page when you want it."}
-                </Text>
-              </View>
-              <Switch
-                value={autoDub}
-                onValueChange={(on) => {
-                  setAutoDub(on);
-                  saveAppSetting(AUTO_DUB_NEW_SETTING, on ? "on" : "off").catch(
-                    () => {},
-                  );
-                }}
-              />
-            </View>
-          </View>
-
-          {autoDub && (
-            <View style={styles.card}>
-              <Text style={styles.rowLabel}>AI Dub style for new videos</Text>
-              <View style={{ flexDirection: "row", gap: 8 }}>
-                {(
-                  [
-                    { id: "dialogue", label: "🗣 Translate dialogue" },
-                    { id: "recap", label: "📖 Suggest story" },
-                  ] as const
-                ).map((o) => (
-                  <Pressable
-                    key={o.id}
-                    onPress={() => {
-                      setDubStyle(o.id);
-                      saveAppSetting(AUTO_DUB_STYLE_SETTING, o.id).catch(
-                        () => {},
-                      );
-                    }}
-                    style={[
-                      styles.styleChip,
-                      dubStyle === o.id && styles.styleChipOn,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.styleChipText,
-                        dubStyle === o.id && styles.styleChipTextOn,
-                      ]}
-                    >
-                      {o.label}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-              <Text style={styles.rowHint}>
-                {dubStyle === "recap"
-                  ? "Gemini suggests a story-style narration with ⏸ commentary moments."
-                  : "Gemini listens and translates the actors' lines exactly into Burmese."}
-              </Text>
-            </View>
-          )}
-
           <Text style={styles.section}>EDIT</Text>
           <View style={styles.card}>
             <View style={styles.row}>
@@ -475,20 +398,6 @@ const styles = StyleSheet.create({
   rowLabel: { color: C.text, fontSize: 14, fontWeight: "600" },
   rowHint: { color: C.secondaryText, fontSize: 11, marginTop: 1 },
   remove: { color: "#F87171", fontSize: 13, fontWeight: "700" },
-  styleChip: {
-    flex: 1,
-    alignItems: "center",
-    paddingVertical: 9,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: C.border,
-  },
-  styleChipOn: {
-    borderColor: C.primaryLight,
-    backgroundColor: "rgba(139,92,246,0.18)",
-  },
-  styleChipText: { color: C.secondaryText, fontSize: 13, fontWeight: "600" },
-  styleChipTextOn: { color: C.text },
   rowValue: { color: C.text, fontSize: 14, fontWeight: "700" },
   button: {
     alignItems: "center",

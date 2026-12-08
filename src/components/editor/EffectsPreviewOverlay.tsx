@@ -4,6 +4,7 @@ import type { VideoPlayer, VideoThumbnail } from "expo-video";
 import { useEffect, useRef, useState } from "react";
 import { Animated, Easing, StyleSheet, View } from "react-native";
 
+import { freezeStillTime } from "@/services/timeline/editTimeline";
 import type { FreezeEffect } from "@/types/edit";
 
 export interface PreviewTransition {
@@ -65,10 +66,7 @@ export default function EffectsPreviewOverlay({
     let isActive = true;
 
     player
-      .generateThumbnailsAsync(
-        freezes.map((f) => f.sourceTime),
-        { maxWidth: 1080 },
-      )
+      .generateThumbnailsAsync(freezes.map(freezeStillTime), { maxWidth: 1080 })
       .then((thumbs) => {
         if (!isActive) return;
         const next: Record<string, VideoThumbnail> = {};

@@ -7,8 +7,10 @@ import {
   buildTranscribeRequest,
   classifyGeminiError,
   GeminiError,
+  parseSkip,
   parseTime,
   parseTranscribeResponse,
+  recapPrompt,
 } from "./gemini.ts";
 
 const answer = (json: unknown, finishReason = "STOP") => ({
@@ -143,6 +145,39 @@ describe("Gemini answer", () => {
     assert.equal(parseTime("01:00:05"), 3605);
     assert.equal(parseTime(7), 7);
     assert.ok(Number.isNaN(parseTime("abc")));
+  });
+});
+
+describe("scenes with only a logo or channel name", () => {
+  it("the story prompt leaves them out and asks where they are", () => {
+    const prompt = recapPrompt({ length: "detailed" }, 60);
+    assert.match(prompt, /never mention/);
+    assert.match(prompt, /"skip"/);
+  });
+
+  it("reads them clean, in order and inside the video", () => {
+    assert.deepEqual(
+      parseSkip(
+        [
+          { start: 55, end: 70 },
+          { start: 0, end: "0:03" },
+          { start: 3.2, end: 4 },
+          { start: 20, end: 20.2 },
+          { start: "x", end: 5 },
+          null,
+        ],
+        60,
+      ),
+      [
+        { start: 0, end: 4 },
+        { start: 55, end: 60 },
+      ],
+    );
+  });
+
+  it("does not believe an answer that skips most of the video", () => {
+    assert.deepEqual(parseSkip([{ start: 0, end: 50 }], 60), []);
+    assert.deepEqual(parseSkip(undefined, 60), []);
   });
 });
 

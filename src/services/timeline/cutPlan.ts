@@ -134,14 +134,63 @@ export function fillWithClips(
   }));
 }
 
+interface Range {
+  start: number;
+  end: number;
+}
+
+/** Less than this left of a stretch beside a skipped scene: not shown. */
+const MIN_PIECE = 0.1;
+
+/**
+ * Times on the video WITHOUT the skipped scenes (only a logo or channel
+ * name), and back. The plan is made there, so nothing in it can show them.
+ */
+function withoutSkipped(skip: Range[]) {
+  /** A moment inside a skipped scene is the moment right after it. */
+  const toShort = (t: number) =>
+    t - skip.reduce((n, r) => n + Math.max(0, Math.min(t, r.end) - r.start), 0);
+  /** At a join: the moment after the skipped scene. */
+  const toFull = (t: number) => {
+    let full = t;
+    for (const r of skip) if (full >= r.start - 0.0005) full += r.end - r.start;
+    return full;
+  };
+  /** A kept stretch that crosses a skipped scene becomes two. */
+  const keptToFull = (k: Kept): Kept[] => {
+    const pieces: Kept[] = [];
+    let start = toFull(k.start);
+    let left = k.end - k.start;
+    for (const r of skip) {
+      if (left <= 0.0005 || r.start <= start) continue;
+      const length = r.start - start;
+      if (left <= length + 0.0005) break;
+      pieces.push({ start, end: r.start, speed: k.speed });
+      left -= length;
+      start = r.end;
+    }
+    pieces.push({ start, end: start + left, speed: k.speed });
+    const shown =
+      pieces.length > 1
+        ? pieces.filter((p) => p.end - p.start >= MIN_PIECE)
+        : pieces;
+    if (shown.length === 0) shown.push(pieces[0]);
+    shown[shown.length - 1].hold = k.hold;
+    return shown;
+  };
+  return { toShort, toFull, keptToFull };
+}
+
 /**
  * Plan the voice for a video that is cut to it. Same result as planVoice,
  * plus `spoken`: when each line is heard (OUTPUT times), for the subtitles.
  */
 export function planCutVoice(
-  lines: CutLine[],
-  duration: number,
+  allLines: CutLine[],
+  fullDuration: number,
   settings: CutSettings,
+  /** Scenes never shown (in order, not overlapping). */
+  skip: Range[] = [],
 ): {
   slowParts: SlowPart[];
   placements: { at: number; speed: number }[];
@@ -150,6 +199,13 @@ export function planCutVoice(
 } {
   const { mode } = settings;
   const clip = settings.clip ?? DEFAULT_CLIP_SECONDS;
+  const short = withoutSkipped(skip);
+  const duration = short.toShort(fullDuration);
+  const lines = allLines.map((l) => ({
+    ...l,
+    start: short.toShort(l.start),
+    end: short.toShort(l.end),
+  }));
   const starts = lineStarts(lines, duration);
   const kept: Kept[] = [];
   const speeds: number[] = [];
@@ -221,7 +277,7 @@ export function planCutVoice(
         cut: true,
       });
   };
-  for (const k of kept) {
+  for (const k of kept.flatMap(short.keptToFull)) {
     cutTo(k.start);
     const holdFrom = k.hold ? Math.max(k.start, k.end - PAUSE_SOURCE) : k.end;
     if (k.speed < 0.999 && holdFrom - k.start > 0.001)
@@ -235,12 +291,15 @@ export function planCutVoice(
       parts.push(pausePart(holdFrom, k.hold + (k.end - holdFrom) / k.speed));
     cursor = k.end;
   }
-  cutTo(duration);
+  cutTo(fullDuration);
 
   // Where each voice goes (never over the one before).
   let free = 0;
   const placements = lines.map((line, i) => {
-    const at = Math.max(sourceToOutput(starts[i], parts) + VOICE_LEAD, free);
+    const at = Math.max(
+      sourceToOutput(short.toFull(starts[i]), parts) + VOICE_LEAD,
+      free,
+    );
     free = at + line.seconds / speeds[i] + 0.05;
     return { at: round(at), speed: speeds[i] };
   });
@@ -251,6 +310,6 @@ export function planCutVoice(
       start: round(Math.max(0, p.at - VOICE_LEAD / 2)),
       end: round(p.at + lines[i].seconds / p.speed + 0.1),
     })),
-    outputDuration: round(outputDuration(duration, parts)),
+    outputDuration: round(outputDuration(fullDuration, parts)),
   };
 }

@@ -937,6 +937,9 @@ export function smoothPreviewSound(
 function editFingerprint(config: EditConfig): string {
   const slowParts = activeDub(config)?.voice?.slowParts ?? [];
   const relevant = JSON.stringify({
+    // Raise it when the same edit is drawn differently (old previews are
+    // made again). 2: freezes show the picture from a moment later.
+    look: 2,
     source: config.sourceUri,
     duration: Math.round(config.sourceDuration * 1000),
     segments: config.defaultEdit?.segments ?? [],

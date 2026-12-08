@@ -201,10 +201,11 @@ export default function DubPanel({
   const busy = stage !== null;
   const hasKey = Boolean(apiKey);
 
-  // What to write: the actors' lines translated, or a recap narration.
-  const [style, setStyle] = useState<"dialogue" | "recap">(
-    dub?.mode === "recap" ? "recap" : "dialogue",
-  );
+  // What to write: the actors' lines translated, or a recap narration. The
+  // user chooses; nothing is chosen until then.
+  const [picked, setStyle] = useState<"dialogue" | "recap" | null>(null);
+  const hasAiLines = dub?.segments.some((s) => !s.typed) ?? false;
+  const style = picked ?? (hasAiLines ? (dub?.mode ?? "dialogue") : null);
   const [recapLength, setRecapLength] = useState<"short" | "detailed">(
     "detailed",
   );
@@ -221,10 +222,10 @@ export default function DubPanel({
       setKeyOpen(true);
       return;
     }
-    if (dub && dub.segments.length > 0) {
+    if (hasAiLines) {
       Alert.alert(
-        "Translate again?",
-        "The current Burmese lines (and any changes you made) will be replaced. Subtitles you typed yourself are kept.",
+        style === "recap" ? "Suggest a new story?" : "Translate again?",
+        "The current Burmese lines (and any changes you made) will be replaced and a new voice is made (uses Gemini credit). Subtitles you typed yourself are kept.",
         [
           { text: "Cancel", style: "cancel" },
           { text: "Make new lines", style: "destructive", onPress: begin },
@@ -232,18 +233,7 @@ export default function DubPanel({
       );
       return;
     }
-    Alert.alert(
-      style === "recap"
-        ? "Send the video to Gemini?"
-        : "Send the sound to Gemini?",
-      style === "recap"
-        ? "A small copy of the video (pictures and sound) is sent to Google Gemini, which suggests a Burmese story narration."
-        : "The video's sound is sent to Google Gemini to be understood and translated.",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Send", onPress: begin },
-      ],
-    );
+    begin(); // the page asks before anything is sent
   };
 
   return (
@@ -288,12 +278,14 @@ export default function DubPanel({
                     onPress={() => setStyle(o.id)}
                     style={[
                       styles.styleChip,
+                      styles.choice,
                       style === o.id && styles.styleChipOn,
                     ]}
                   >
                     <Text
                       style={[
                         styles.styleChipText,
+                        styles.choiceText,
                         style === o.id && styles.styleChipTextOn,
                       ]}
                     >
@@ -342,9 +334,11 @@ export default function DubPanel({
             </View>
           )}
           <Text style={styles.hint}>
-            {style === "recap"
-              ? "Gemini watches and listens to the video and suggests a story-style Burmese narration, each line timed to its scene."
-              : "Step 1: Gemini listens to the video and writes each line in Burmese."}
+            {style === null
+              ? "Choose one: translate what the actors say, or let Gemini tell the story. Nothing is sent until you start."
+              : style === "recap"
+                ? "Gemini watches and listens to the video and suggests a story-style Burmese narration, each line timed to its scene. Then it makes the voice."
+                : "Gemini listens to the video and writes each line in Burmese. Then it makes the voice."}
           </Text>
 
           {busy ? (
@@ -355,7 +349,7 @@ export default function DubPanel({
                 <Text style={styles.link}>Cancel</Text>
               </Pressable>
             </View>
-          ) : (
+          ) : hasKey && style === null ? null : (
             <Pressable
               onPress={start}
               disabled={disabled || apiKey === undefined}
@@ -368,10 +362,10 @@ export default function DubPanel({
                 {!hasKey
                   ? "🔑 Add your free Gemini key"
                   : style === "recap"
-                    ? dub
+                    ? hasAiLines
                       ? "📖 Suggest story again"
                       : "📖 Suggest story"
-                    : dub
+                    : hasAiLines
                       ? "🎙 Listen & translate again"
                       : "🎙 Listen & translate"}
               </Text>
@@ -749,6 +743,14 @@ const styles = StyleSheet.create({
   lineNow: { borderWidth: 1, borderColor: C.primaryLight },
   styleBlock: { gap: 8 },
   styleTitle: { color: C.text, fontSize: 13, fontWeight: "600" },
+  choice: {
+    flex: 1,
+    paddingVertical: 12,
+    paddingHorizontal: 6,
+    borderRadius: 12,
+  },
+  // The whole width for the words, or some phones cut off the last one.
+  choiceText: { flex: 1, textAlign: "center", color: C.text },
   styleRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   styleChip: {
     flexDirection: "row",

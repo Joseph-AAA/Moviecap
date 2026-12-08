@@ -42,6 +42,7 @@ import type {
 } from "@/types/edit";
 import { buildBlurFilter } from "../timeline/blur.ts";
 import { buildBackgroundFilter } from "../timeline/background.ts";
+import { freezeStillTime } from "../timeline/editTimeline.ts";
 import { buildFrameFilter } from "../timeline/frame.ts";
 import { buildLogoFilter, hasLogoStyle } from "../timeline/logoShape.ts";
 import {
@@ -328,7 +329,7 @@ export function buildPieceArgs(input: PieceArgsInput): string[] {
         ]
       : [
           "-ss",
-          num(piece.content.freeze.sourceTime),
+          num(freezeStillTime(piece.content.freeze)),
           "-t",
           num(STILL_READ_SECONDS),
           "-i",

@@ -370,3 +370,62 @@ describe("subtitles shown a little early in the preview", () => {
     }
   });
 });
+
+describe("scenes with only a logo are never shown", () => {
+  const lines: CutLine[] = Array.from({ length: 10 }, (_, i) => ({
+    start: i * 5,
+    end: i * 5 + 5,
+    seconds: 1.5 + (i % 4) * 1.5,
+    ...(i % 5 === 3 ? { freeze: 4 } : {}),
+  }));
+  const modes = [
+    { mode: "smart" },
+    { mode: "speech" },
+    { mode: "clips", clip: 2 },
+  ] as const;
+
+  it("start, middle, end, and where a line or a commentary begins", () => {
+    const skips = [
+      [{ start: 0, end: 3 }],
+      [{ start: 21, end: 24 }],
+      [{ start: 15, end: 17 }],
+      [{ start: 14.98, end: 17 }],
+      [{ start: 47, end: 50 }],
+      [{ start: 44, end: 50 }],
+      [
+        { start: 0, end: 2 },
+        { start: 11, end: 12 },
+        { start: 46, end: 50 },
+      ],
+    ];
+    for (const settings of modes)
+      for (const skip of skips) {
+        const name = `${settings.mode} ${JSON.stringify(skip)}`;
+        const plan = planCutVoice(lines, 50, settings, skip);
+        checkParts(plan.slowParts, 50);
+        const cuts = cutRanges(plan.slowParts);
+        for (const r of skip)
+          assert.ok(
+            cuts.some(
+              (c) => c.start <= r.start + 0.11 && c.end >= r.end - 0.11,
+            ),
+            name,
+          );
+        // Voices never overlap and all fit in the video.
+        plan.placements.forEach((p, i) => {
+          const end = p.at + lines[i].seconds / p.speed;
+          assert.ok(end <= plan.outputDuration + 0.15, `${name} line ${i}`);
+          const next = plan.placements[i + 1];
+          if (next) assert.ok(next.at >= end, `${name} line ${i}`);
+        });
+      }
+  });
+
+  it("nothing to skip changes nothing", () => {
+    for (const settings of modes)
+      assert.deepEqual(
+        planCutVoice(lines, 50, settings, []),
+        planCutVoice(lines, 50, settings),
+      );
+  });
+});

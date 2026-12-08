@@ -373,6 +373,8 @@ export function makeBurmeseVoice(
   onStatus?: (status: string | null) => void,
   /** ✂ Cut to voice (null: the whole video stays). */
   cut: CutSettings | null = null,
+  /** Scenes with only a logo (never shown when the video is cut). */
+  skip: { start: number; end: number }[] = [],
 ): VoiceHandle {
   const abort = new AbortController();
 
@@ -613,7 +615,9 @@ export function makeBurmeseVoice(
         freeze: segment.freeze,
       }));
       // ✂ Cut to voice: the video is also cut where nothing is said.
-      const cutPlan = cut ? planCutVoice(spokenLines, duration, cut) : null;
+      const cutPlan = cut
+        ? planCutVoice(spokenLines, duration, cut, skip)
+        : null;
       const plan = cutPlan ?? planVoice(spokenLines, duration);
       const placed: { start: number; samples: Int16Array }[] = [];
       for (let i = 0; i < ordered.length; i++) {

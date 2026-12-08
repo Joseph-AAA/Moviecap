@@ -190,6 +190,9 @@ export function moveDub(dub: DubTrack, map: Mapper): DubTrack {
     ...dub,
     segments: lines(dub.segments).sort((a, b) => a.start - b.start),
     deleted: dub.deleted ? lines(dub.deleted) : dub.deleted,
+    ...(dub.skip
+      ? { skip: lines(dub.skip).sort((a, b) => a.start - b.start) }
+      : {}),
   };
 }
 

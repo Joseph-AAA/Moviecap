@@ -193,6 +193,12 @@ const SWITCH_TIMEOUT_MS = 3000;
 const HANDLE_TOUCH_WIDTH = 44;
 const PLAYHEAD_TOUCH_WIDTH = 40;
 const PART_HANDLE_TOUCH_WIDTH = 30;
+/** While playing the page is redrawn this often at most. */
+const REDRAW_MS = 240;
+/** ✂ Split parts on the strip: rounded corners, a dark gap between them. */
+const PART_RADIUS = 10;
+const PART_GAP = 4;
+const EDGE_BORDER = 20;
 /** Finger movement (px) still counted as a tap on a strip handle. */
 const TAP_SLOP = 6;
 /** Hold a finger this long on a part (without sliding) to pick it up. */
@@ -764,6 +770,7 @@ export default function VideoPreview({
   // "playing" while its time stands still. Time not moving for a while
   // while playing: a tiny jump to the same place gets it going again.
   const stallRef = useRef({ time: -1, since: 0, seen: 0 });
+  const drawnAtRef = useRef(0);
   useEventListener(player, "timeUpdate", ({ currentTime: playerTime }) => {
     if (reloadingRef.current || player.status === "error") return;
     if (clockMs() < switchUntilRef.current) return;
@@ -914,8 +921,30 @@ export default function VideoPreview({
     if (Math.abs(playerTime - toPlayer(currentTimeRef.current)) < 0.005) return;
     const step = playerTime - toPlayer(currentTimeRef.current);
     if (Math.abs(step) > 0.7) trace(`JUMP of ${step.toFixed(2)} s: ${where()}`);
+    const before = currentTimeRef.current;
     currentTimeRef.current = time;
+    // Every redraw costs a small phone a lot (10 a second kept it so busy
+    // that a tapped change waited for many seconds): while playing only a few
+    // a second, and right away where a mirrored part begins or ends.
+    const crossed = mirrored?.some(
+      (r) =>
+        (r.start > before && r.start <= time) ||
+        (r.end > before && r.end <= time),
+    );
+    if (
+      player.playing &&
+      !smooth && // (reports less often anyway)
+      !crossed &&
+      Math.abs(step) < 0.7 &&
+      clockMs() - drawnAtRef.current < REDRAW_MS
+    )
+      return;
+    drawnAtRef.current = clockMs();
     setCurrentTime(time);
+  });
+  // Stopped: the bars at the exact place.
+  useEventListener(player, "playingChange", ({ isPlaying: on }) => {
+    if (!on && !draggingRef.current) setCurrentTime(currentTimeRef.current);
   });
 
   // ✂ The rest of the video is cut: stop as at the end.
@@ -986,10 +1015,21 @@ export default function VideoPreview({
     },
   );
 
+  // Which video the strip shows: a split alone changes nothing (parts that
+  // touch count as one), so its pictures aren't made again.
   const stripKey =
     strip.spans
-      .map((s) => `${s.from.toFixed(2)}-${s.to.toFixed(2)}`)
-      .join(",") + JSON.stringify(slowParts);
+      .map((s, i) => {
+        const before = strip.spans[i - 1];
+        const after = strip.spans[i + 1];
+        const touches = (a?: number, b?: number) =>
+          a !== undefined && b !== undefined && Math.abs(a - b) < 0.005;
+        return (
+          (touches(before?.to, s.from) ? "" : `,${s.from.toFixed(2)}-`) +
+          (touches(s.to, after?.from) ? "" : s.to.toFixed(2))
+        );
+      })
+      .join("") + JSON.stringify(slowParts);
 
   // Generate timeline thumbnail frames.
   useEffect(() => {
@@ -1009,7 +1049,10 @@ export default function VideoPreview({
           const place = (total * index) / frameCount;
           const time = map ? stripToSource(map, place) : place;
           const parts = smoothRef.current?.parts;
-          return parts ? sourceToOutput(time, parts) : time;
+          // Whole seconds: videos this app wrote (a moved part, a joined
+          // clip) have a key frame there. Between key frames some phones
+          // give green pictures for them.
+          return Math.floor(parts ? sourceToOutput(time, parts) : time);
         });
 
         const frames = await player.generateThumbnailsAsync(times, {
@@ -2015,29 +2058,9 @@ export default function VideoPreview({
               ]}
             />
 
-            {/* ✂ Split parts (the strip shows only kept video): a line at
-                each join, the part under the playhead outlined. */}
-            {duration > 0 &&
-              shownParts.length > 1 &&
-              (() => {
-                const part = shownParts[partIndexAt(shownParts, currentTime)];
-                if (!part || part.deleted) return null;
-                const span = keptSpan(part);
-                const from = onStrip(span.from);
-                const to = onStrip(span.to);
-                return (
-                  <View
-                    pointerEvents="none"
-                    style={[
-                      styles.selectedPart,
-                      {
-                        left: `${from * 100}%`,
-                        width: `${(to - from) * 100}%`,
-                      },
-                    ]}
-                  />
-                );
-              })()}
+            {/* ✂ Split parts (the strip shows only kept video): rounded
+                parts with a blue border and a dark gap between them; the part
+                under the playhead has a yellow border. */}
             {duration > 0 &&
               shownParts
                 .filter((p) => !p.deleted)
@@ -2047,11 +2070,47 @@ export default function VideoPreview({
                     key={p.id}
                     pointerEvents="none"
                     style={[
-                      styles.splitLine,
+                      styles.splitGap,
                       { left: `${onStrip(keptSpan(p).from) * 100}%` },
                     ]}
-                  />
+                  >
+                    <View style={styles.gapHalf}>
+                      <View style={[styles.partEdge, styles.partEdgeEnd]} />
+                    </View>
+                    <View style={styles.gapHalf}>
+                      <View style={[styles.partEdge, styles.partEdgeStart]} />
+                    </View>
+                  </View>
                 ))}
+            {duration > 0 &&
+              shownParts.length > 1 &&
+              shownParts.map((part, i) => {
+                if (part.deleted) return null;
+                const span = keptSpan(part);
+                const from = onStrip(span.from);
+                const to = onStrip(span.to);
+                return (
+                  <View
+                    key={part.id}
+                    pointerEvents="none"
+                    style={[
+                      styles.partOutline,
+                      {
+                        left: `${from * 100}%`,
+                        width: `${(to - from) * 100}%`,
+                      },
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.partBorder,
+                        i === partIndexAt(shownParts, currentTime) &&
+                          styles.partBorderSelected,
+                      ]}
+                    />
+                  </View>
+                );
+              })}
 
             {/* ✋ A part being moved: its place dimmed, the part following
                 the finger, and a yellow line where it will go. */}
@@ -2453,6 +2512,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   timelineHeader: {
+    minHeight: 22, // the "Generating frames..." wheel must not push the page
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -2509,14 +2569,19 @@ const styles = StyleSheet.create({
     borderBottomWidth: 2,
     borderColor: C.primary,
   },
-  selectedPart: {
+  partOutline: {
     position: "absolute",
-    top: 3,
-    bottom: 3,
-    borderWidth: 2,
-    borderRadius: 4,
-    borderColor: "#FBBF24",
+    top: 0,
+    bottom: 0,
+    paddingHorizontal: PART_GAP / 2,
   },
+  partBorder: {
+    flex: 1,
+    borderWidth: 2,
+    borderRadius: PART_RADIUS,
+    borderColor: "#38BDF8",
+  },
+  partBorderSelected: { borderColor: "#FBBF24" },
   partHandleTouch: {
     position: "absolute",
     top: 0,
@@ -2563,17 +2628,28 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     backgroundColor: "#FBBF24",
   },
-  splitLine: {
+  // The dark gap at a split, with the rounded corners of the parts beside
+  // it: each edge is a thick dark border around a rounded, see-through hole.
+  splitGap: {
     position: "absolute",
     top: 0,
     bottom: 0,
-    width: 3,
-    marginLeft: -1.5,
-    backgroundColor: "#FFFFFF",
-    borderLeftWidth: 0.5,
-    borderRightWidth: 0.5,
-    borderColor: "#000000",
+    width: PART_GAP + 2 * PART_RADIUS,
+    marginLeft: -(PART_GAP / 2 + PART_RADIUS),
+    flexDirection: "row",
   },
+  gapHalf: { flex: 1, overflow: "hidden" },
+  partEdge: {
+    position: "absolute",
+    top: -EDGE_BORDER,
+    bottom: -EDGE_BORDER,
+    width: 100,
+    borderWidth: EDGE_BORDER,
+    borderRadius: PART_RADIUS + EDGE_BORDER,
+    borderColor: "#101014", // as timelineContainer
+  },
+  partEdgeEnd: { right: PART_GAP / 2 - EDGE_BORDER },
+  partEdgeStart: { left: PART_GAP / 2 - EDGE_BORDER },
   handleTouchArea: {
     position: "absolute",
     top: 0,
