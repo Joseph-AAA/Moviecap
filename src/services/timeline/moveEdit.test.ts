@@ -175,6 +175,18 @@ describe("✋ move a part: everything goes with its part", () => {
     assert.deepEqual(after.custom.audios, before.custom.audios);
   });
 
+  it("a whole-video layer stays whole after many moves (longer file each time)", () => {
+    let config = edit();
+    for (let i = 0; i < 10; i++) {
+      config = { ...config, sourceDuration: config.sourceDuration + 0.07 };
+      const next = planPartMove(config, "C", i % 2 ? 2 : 1)!;
+      config = applyPartMove(config, next.parts, `file:///p/original.m${i}.mp4`);
+    }
+    const title = config.custom.texts!.find((x) => x.id === "title")!;
+    assert.equal(title.start, 0);
+    assert.ok(title.end >= config.sourceDuration - 0.001, `ends at ${title.end}`);
+  });
+
   it("default cut points move and stay in order", () => {
     const withDefault: EditConfig = {
       ...before,

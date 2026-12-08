@@ -4,6 +4,7 @@ import type { VideoPlayer, VideoThumbnail } from "expo-video";
 import { useEffect, useRef, useState } from "react";
 import { Animated, Easing, StyleSheet, View } from "react-native";
 
+import { freezeStillTime } from "@/services/timeline/editTimeline";
 import type { FreezeEffect } from "@/types/edit";
 
 export interface PreviewTransition {
@@ -13,6 +14,13 @@ export interface PreviewTransition {
 
 interface EffectsPreviewOverlayProps {
   player: VideoPlayer;
+  /**
+   * The app wrote this video itself (a moved part, a joined clip): it has a
+   * key frame every second, and between them some phones give green
+   * pictures. The held picture is then the next whole second (the finished
+   * preview and the export show the exact one).
+   */
+  wholeSeconds: boolean;
   freezes: FreezeEffect[];
   transitions: PreviewTransition[];
 }
@@ -44,6 +52,7 @@ function zoomAt(freeze: FreezeEffect, time: number): number {
  */
 export default function EffectsPreviewOverlay({
   player,
+  wholeSeconds,
   freezes,
   transitions,
 }: EffectsPreviewOverlayProps) {
@@ -66,7 +75,12 @@ export default function EffectsPreviewOverlay({
 
     player
       .generateThumbnailsAsync(
-        freezes.map((f) => f.sourceTime),
+        freezes.map((f) => {
+          const time = freezeStillTime(f);
+          if (!wholeSeconds) return time;
+          const next = Math.ceil(time);
+          return next < player.duration - 0.1 ? next : Math.floor(time);
+        }),
         { maxWidth: 1080 },
       )
       .then((thumbs) => {
@@ -84,7 +98,7 @@ export default function EffectsPreviewOverlay({
     };
     // freezeKey captures the meaningful freeze changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [freezeKey, player]);
+  }, [freezeKey, player, wholeSeconds]);
 
   const playDip = (duration: number) => {
     dip.setValue(0);

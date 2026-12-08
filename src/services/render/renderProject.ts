@@ -18,6 +18,7 @@ import {
   buildPieceArgs,
   outputFps,
   planPieces,
+  soundRanges,
   type FinalArgsInput,
   type SourceInfo,
   type VideoEncoder,
@@ -36,7 +37,11 @@ import {
   isRenderJobRunning,
 } from "@/services/render/activeRenders";
 import { buildBackgroundLoopList } from "@/services/timeline/background";
-import { partsInRange, sourceToOutput } from "@/services/timeline/stretch";
+import {
+  clipTime,
+  partsInRange,
+  sourceToOutput,
+} from "@/services/timeline/stretch";
 import { createProjectDirectory } from "@/services/videoStorage";
 import type { EditConfig, LogoBorder, LogoCrop, LogoShape } from "@/types/edit";
 
@@ -179,6 +184,13 @@ interface RenderJob {
    */
   joinWithoutEncoding?: boolean;
   /**
+   * ✂ Edit-page preview of a video cut to its voice: the picture with the
+   * cuts, slowed parts and freezes in it (OUTPUT timeline), and only the
+   * original sound at full volume. The Burmese voice and both volumes stay
+   * live in the editor.
+   */
+  smoothPreview?: boolean;
+  /**
    * Draw the background (cut, smaller main video over it). Only the real
    * export: the editor shows the background live.
    */
@@ -317,7 +329,7 @@ function startRender(job: RenderJob): RenderHandle {
       // deletes the old track file): the export uses its own copy.
       const startVoice = activeDub(config)?.voice ?? null;
       let voicePath: string | null = null;
-      if (startVoice) {
+      if (startVoice && !job.smoothPreview) {
         const copy = new File(workDir, "voice.m4a");
         await new File(startVoice.trackUri).copy(copy);
         voicePath = toFsPath(copy.uri);
@@ -478,6 +490,11 @@ function startRender(job: RenderJob): RenderHandle {
       const slowParts = dubVoice ? (dubVoice.slowParts ?? []) : [];
       const toOutput = (t: number) => sourceToOutput(t, slowParts);
       const outputStart = toOutput(range.start);
+      // How much of your own clip (music, video on top) plays between two
+      // source times. ✂ Cut to voice: it plays on without jumps, for as long
+      // as that stretch lasts in the finished video.
+      const playedSince = (from: number, to: number) =>
+        clipTime(slowParts, from, to);
       const rangeSlowParts = partsInRange(
         slowParts,
         range.start,
@@ -494,19 +511,23 @@ function startRender(job: RenderJob): RenderHandle {
         : [];
       const removedLength = removed.reduce((n, r) => n + r.end - r.start, 0);
       // 🔊 Parts with their own original sound, as OUTPUT times.
-      const partVolumes = job.withParts
-        ? partVolumeRanges(
-            config,
-            // Voice or own audio: the original only where Sound is on.
-            Boolean(dubVoice) || (config.custom.audios ?? []).length > 0,
-          )
-            .filter((r) => r.end > range.start && r.start < range.end)
-            .map((r) => ({
-              start: toOutput(Math.max(r.start, range.start)) - outputStart,
-              end: toOutput(Math.min(r.end, range.end)) - outputStart,
-              volume: r.volume,
-            }))
-        : [];
+      const partVolumes =
+        job.withParts || job.smoothPreview
+          ? (job.smoothPreview
+              ? (smoothPreviewSound(config) ?? [])
+              : partVolumeRanges(
+                  config,
+                  // Voice or own audio: the original only where Sound is on.
+                  Boolean(dubVoice) || (config.custom.audios ?? []).length > 0,
+                )
+            )
+              .filter((r) => r.end > range.start && r.start < range.end)
+              .map((r) => ({
+                start: toOutput(Math.max(r.start, range.start)) - outputStart,
+                end: toOutput(Math.min(r.end, range.end)) - outputStart,
+                volume: r.volume,
+              }))
+          : [];
       const finalDuration = Math.max(
         0.1,
         toOutput(range.start + timeline.outputDuration) -
@@ -564,20 +585,23 @@ function startRender(job: RenderJob): RenderHandle {
           outputPath: toFsPath(output.uri),
           rangeStart: range.start,
           duration: timeline.outputDuration,
-          hasAudio: source.hasAudio,
+          hasAudio:
+            source.hasAudio &&
+            (!job.smoothPreview || smoothPreviewSound(config) !== null),
           source,
           encoder: finalEncoder,
           mirrors: job.withParts ? mirroredRanges(config) : [],
           removed,
           partVolumes,
           blurs: config.custom.blurs,
-          dub: dubVoice
-            ? {
-                path: voicePath ?? toFsPath(dubVoice.trackUri),
-                originalVolume: config.audio.originalVolume,
-                voiceVolume: config.audio.dubVolume,
-              }
-            : null,
+          dub:
+            dubVoice && !job.smoothPreview
+              ? {
+                  path: voicePath ?? toFsPath(dubVoice.trackUri),
+                  originalVolume: config.audio.originalVolume,
+                  voiceVolume: config.audio.dubVolume,
+                }
+              : null,
           subtitleBottomY: config.subtitles.bottomY,
           slowParts: rangeSlowParts,
           voiceStart: outputStart,
@@ -589,13 +613,13 @@ function startRender(job: RenderJob): RenderHandle {
               const to = Math.min(a.end, range.end);
               return {
                 path: toFsPath(a.uri),
-                offset: a.offset + (from - a.start),
-                length: to - from,
+                offset: a.offset + playedSince(a.start, from),
+                length: playedSince(from, to),
                 at: toOutput(from) - outputStart,
                 volume: a.volume,
               };
             }),
-          originalVolume: config.audio.originalVolume,
+          originalVolume: job.smoothPreview ? 1 : config.audio.originalVolume,
           frame: config.frame ?? null,
           background,
           speed: config.speed ?? 1,
@@ -607,8 +631,8 @@ function startRender(job: RenderJob): RenderHandle {
               const to = Math.min(v.end, range.end);
               return {
                 path: toFsPath(v.uri),
-                offset: v.offset + (from - v.start),
-                length: to - from,
+                offset: v.offset + playedSince(v.start, from),
+                length: playedSince(from, to),
                 at: toOutput(from) - outputStart,
                 x: v.x,
                 y: v.y,
@@ -657,6 +681,7 @@ function startRender(job: RenderJob): RenderHandle {
       if (
         job.joinWithoutEncoding &&
         !job.audioOnly &&
+        rangeSlowParts.length === 0 &&
         Math.abs(finalDuration - timeline.outputDuration) < 0.05
       ) {
         try {
@@ -862,6 +887,10 @@ export function renderProjectAudio(
 const EDITED_PREVIEW_SHORT_SIDE = 360;
 const EDITED_PREVIEW_MIN_BITRATE = 600_000;
 const EDITED_PREVIEW_MAX_FPS = 24;
+/** Finished previews kept per project (small files). */
+const KEPT_PREVIEWS = 4;
+/** Stretches of original sound a preview reads at most (each opens the file). */
+const MAX_PREVIEW_SOUNDS = 60;
 /** Preview pieces made at the same time (small pieces: start-up dominates). */
 const EDITED_PREVIEW_PARALLEL = 3;
 
@@ -882,9 +911,35 @@ function pieceCacheKey(args: string[]): string {
   return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
 }
 
+/**
+ * The original sound in a smooth preview (see RenderJob.smoothPreview).
+ * Usually all of it ([]): the editor mutes it live, so 🔊 Sound and the volume
+ * never need a new preview. A long video has too many short stretches for
+ * that: only where the sound is on now, or null (no sound at all).
+ */
+export function smoothPreviewSound(
+  config: EditConfig,
+): { start: number; end: number; volume: number | null }[] | null {
+  const stretches = soundRanges(
+    activeDub(config)?.voice?.slowParts ?? [],
+    config.sourceDuration,
+    [],
+  ).filter((r) => r.silent === 0);
+  if (stretches.length <= MAX_PREVIEW_SOUNDS) return [];
+  if (config.audio.originalVolume <= 0) return null;
+  const ranges = partVolumeRanges(config, true);
+  return ranges.length > 0 && ranges.every((r) => r.volume === 0)
+    ? null
+    : ranges;
+}
+
 /** Short stable hash of what affects the picture (not timestamps). */
 function editFingerprint(config: EditConfig): string {
+  const slowParts = activeDub(config)?.voice?.slowParts ?? [];
   const relevant = JSON.stringify({
+    // Raise it when the same edit is drawn differently (old previews are
+    // made again). 2: freezes show the picture from a moment later.
+    look: 2,
     source: config.sourceUri,
     duration: Math.round(config.sourceDuration * 1000),
     segments: config.defaultEdit?.segments ?? [],
@@ -894,6 +949,10 @@ function editFingerprint(config: EditConfig): string {
     ],
     freezes: [...(config.defaultEdit?.freezes ?? []), ...config.custom.freezes],
     blurs: config.custom.blurs,
+    // ✂ Smooth preview: its cuts, slowed parts and freezes.
+    ...(slowParts.length
+      ? { slowParts, sound: smoothPreviewSound(config) }
+      : {}),
   });
   let hash = 5381;
   for (let i = 0; i < relevant.length; i++) {
@@ -905,7 +964,8 @@ function editFingerprint(config: EditConfig): string {
 /**
  * The whole edited video, rendered small (short side 360 px, max 24 fps) for the Edit page
  * player, so effects are seen exactly as exported without exporting.
- * Effects never change timing, so it lines up 1:1 with the original.
+ * Effects never change timing, so it lines up 1:1 with the original. With a
+ * voice in `config` (✂ Cut to voice) it has the OUTPUT timeline instead.
  * Cached per project + edit: reopening an unchanged edit is instant.
  * Nothing is saved to the project's clips.
  */
@@ -913,6 +973,8 @@ export function renderEditedPreview(
   projectId: string,
   config: EditConfig,
   onProgress: (fraction: number) => void,
+  /** The preview shown now (never deleted here). */
+  shownUri: string | null = null,
 ): RenderHandle {
   const folder = new Directory(Paths.cache, "edited-previews", projectId);
   const name = `edited-${editFingerprint(config)}`;
@@ -926,14 +988,25 @@ export function renderEditedPreview(
       onProgress(1);
       return { done: Promise.resolve(output.uri), cancel: () => {} };
     }
-    // Only one preview per project: remove previews of older edits (the
-    // reusable pieces stay, in "pieces").
+    // Keep the newest few previews (going back to another choice is then
+    // instant). The newest is never removed here: the player may still be
+    // reading it (a deleted file made the player fail).
     folder.create({ intermediates: true, idempotent: true });
-    for (const item of folder.list()) {
+    const old = folder
+      .list()
+      .filter((item): item is File => item instanceof File)
       // Not a file an older preview is still writing (it is cancelled or
       // finishes on its own; its own clean-up removes it).
-      if (item instanceof File && !isFileInUse(item.uri)) item.delete();
-    }
+      .filter((item) => !isFileInUse(item.uri));
+    old
+      .filter((item) => item.name.endsWith(".part.mp4"))
+      .forEach((item) => item.delete());
+    old
+      .filter((item) => !item.name.endsWith(".part.mp4"))
+      .sort((a, b) => (b.modificationTime ?? 0) - (a.modificationTime ?? 0))
+      .slice(KEPT_PREVIEWS)
+      .filter((item) => item.uri !== shownUri)
+      .forEach((item) => item.delete());
   } catch (error) {
     console.warn("Could not prepare the preview folder:", error);
   }
@@ -949,6 +1022,7 @@ export function renderEditedPreview(
     maxFps: EDITED_PREVIEW_MAX_FPS,
     parallelPieces: EDITED_PREVIEW_PARALLEL,
     joinWithoutEncoding: true,
+    smoothPreview: Boolean(activeDub(config)?.voice),
     pieceCache: new Directory(folder, "pieces"),
     // move() updates `partial` to point at the final name, which startRender
     // then returns.

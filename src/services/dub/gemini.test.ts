@@ -7,8 +7,10 @@ import {
   buildTranscribeRequest,
   classifyGeminiError,
   GeminiError,
+  parseSkip,
   parseTime,
   parseTranscribeResponse,
+  recapPrompt,
 } from "./gemini.ts";
 
 const answer = (json: unknown, finishReason = "STOP") => ({
@@ -143,6 +145,114 @@ describe("Gemini answer", () => {
     assert.equal(parseTime("01:00:05"), 3605);
     assert.equal(parseTime(7), 7);
     assert.ok(Number.isNaN(parseTime("abc")));
+  });
+});
+
+describe("scenes with only a logo or channel name", () => {
+  it("the story prompt leaves them out and asks where they are", () => {
+    const prompt = recapPrompt({ length: "detailed" }, 60);
+    assert.match(prompt, /never mention/);
+    assert.match(prompt, /"skip"/);
+  });
+
+  it("reads them clean, in order and inside the video", () => {
+    assert.deepEqual(
+      parseSkip(
+        [
+          { start: 55, end: 70 },
+          { start: 0, end: "0:03" },
+          { start: 3.2, end: 4 },
+          { start: 20, end: 20.2 },
+          { start: "x", end: 5 },
+          null,
+        ],
+        60,
+      ),
+      [
+        { start: 0, end: 4 },
+        { start: 55, end: 60 },
+      ],
+    );
+  });
+
+  it("does not believe an answer that skips most of the video", () => {
+    assert.deepEqual(parseSkip([{ start: 0, end: 50 }], 60), []);
+    assert.deepEqual(parseSkip(undefined, 60), []);
+  });
+});
+
+describe("commentary moments never leave a silent scene", () => {
+  const read = (segments: object[], skip: object[] = []) =>
+    parseTranscribeResponse(
+      {
+        candidates: [
+          {
+            finishReason: "STOP",
+            content: {
+              parts: [
+                { text: JSON.stringify({ language: "x", segments, skip }) },
+              ],
+            },
+          },
+        ],
+      },
+      27,
+    ).segments.map((s) => [s.start, s.end, s.freeze ?? 0]);
+  const line = (start: number, end: number, freeze = 0) => ({
+    start,
+    end,
+    freeze,
+    scene: "s",
+    burmese: "က",
+  });
+
+  it("the only line of a whole scene becomes a normal line", () => {
+    // (From a real answer: no voice for 6 seconds after the freeze.)
+    assert.deepEqual(
+      read([line(10.5, 14.8), line(14.8, 21, 4), line(21, 27)]),
+      [
+        [10.5, 14.8, 0],
+        [14.8, 21, 0],
+        [21, 27, 0],
+      ],
+    );
+  });
+
+  it("a freeze followed by the scene's own line stays, in either order", () => {
+    const right = [
+      [10, 10.04, 4],
+      [10.04, 16, 0],
+      [16, 27, 0],
+    ];
+    assert.deepEqual(
+      read([line(10, 10, 4), line(10, 16), line(16, 27)]),
+      right,
+    );
+    assert.deepEqual(
+      read([line(10, 16), line(10, 10, 4), line(16, 27)]),
+      right,
+    );
+  });
+
+  it("a freeze at the very end or before a logo scene stays", () => {
+    assert.deepEqual(read([line(0, 26), line(26, 27, 4)]), [
+      [0, 26, 0],
+      [26, 26.04, 4],
+    ]);
+    assert.deepEqual(
+      read([line(0, 20), line(20, 21, 4)], [{ start: 21, end: 27 }]),
+      [
+        [0, 20, 0],
+        [20, 20.04, 4],
+      ],
+    );
+  });
+
+  it("Gemini is asked for a line about the scene after a freeze", () => {
+    assert.match(
+      recapPrompt({ length: "detailed" }, 60),
+      /A commentary is EXTRA/,
+    );
   });
 });
 

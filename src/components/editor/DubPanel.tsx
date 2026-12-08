@@ -14,6 +14,7 @@ import {
   View,
 } from "react-native";
 
+import { useIsPlayingLine } from "@/components/editor/playingLine";
 import { MovieCapColors as C } from "@/constants/theme";
 import type { RecapOptions } from "@/services/dub/gemini";
 import { SPEAKER_LABELS } from "@/services/dub/geminiTts";
@@ -40,8 +41,6 @@ interface DubPanelProps {
   stage: TranscribeStage | null;
   error: string | null;
   disabled?: boolean;
-  /** Line under the playhead (highlighted). */
-  currentTime: number;
   /** Start: translate the dialogue, or (recap) write a story narration. */
   onStart: (recap?: RecapOptions) => void;
   onCancel: () => void;
@@ -147,6 +146,26 @@ const formatTime = (seconds: number) => {
   return `${m}:${s.toFixed(1).padStart(4, "0")}`;
 };
 
+/** One line in the list; highlights itself while it plays. */
+function LineRow({
+  start,
+  end,
+  onPress,
+  children,
+}: {
+  start: number;
+  end: number;
+  onPress: () => void;
+  children: ReactNode;
+}) {
+  const isNow = useIsPlayingLine(start, end);
+  return (
+    <Pressable onPress={onPress} style={[styles.line, isNow && styles.lineNow]}>
+      {children}
+    </Pressable>
+  );
+}
+
 /**
  * AI DUB (step 1): listen to the video and translate it into Burmese with
  * the user's own free Gemini key. Shows the timed lines it made.
@@ -157,7 +176,6 @@ export default function DubPanel({
   stage,
   error,
   disabled,
-  currentTime,
   onStart,
   onCancel,
   onSaveKey,
@@ -183,10 +201,11 @@ export default function DubPanel({
   const busy = stage !== null;
   const hasKey = Boolean(apiKey);
 
-  // What to write: the actors' lines translated, or a recap narration.
-  const [style, setStyle] = useState<"dialogue" | "recap">(
-    dub?.mode === "recap" ? "recap" : "dialogue",
-  );
+  // What to write: the actors' lines translated, or a recap narration. The
+  // user chooses; nothing is chosen until then.
+  const [picked, setStyle] = useState<"dialogue" | "recap" | null>(null);
+  const hasAiLines = dub?.segments.some((s) => !s.typed) ?? false;
+  const style = picked ?? (hasAiLines ? (dub?.mode ?? "dialogue") : null);
   const [recapLength, setRecapLength] = useState<"short" | "detailed">(
     "detailed",
   );
@@ -203,10 +222,10 @@ export default function DubPanel({
       setKeyOpen(true);
       return;
     }
-    if (dub && dub.segments.length > 0) {
+    if (hasAiLines) {
       Alert.alert(
-        "Translate again?",
-        "The current Burmese lines (and any changes you made) will be replaced. Subtitles you typed yourself are kept.",
+        style === "recap" ? "Suggest a new story?" : "Translate again?",
+        "The current Burmese lines (and any changes you made) will be replaced and a new voice is made (uses Gemini credit). Subtitles you typed yourself are kept.",
         [
           { text: "Cancel", style: "cancel" },
           { text: "Make new lines", style: "destructive", onPress: begin },
@@ -214,18 +233,7 @@ export default function DubPanel({
       );
       return;
     }
-    Alert.alert(
-      style === "recap"
-        ? "Send the video to Gemini?"
-        : "Send the sound to Gemini?",
-      style === "recap"
-        ? "A small copy of the video (pictures and sound) is sent to Google Gemini, which suggests a Burmese story narration."
-        : "The video's sound is sent to Google Gemini to be understood and translated.",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Send", onPress: begin },
-      ],
-    );
+    begin(); // the page asks before anything is sent
   };
 
   return (
@@ -270,12 +278,14 @@ export default function DubPanel({
                     onPress={() => setStyle(o.id)}
                     style={[
                       styles.styleChip,
+                      styles.choice,
                       style === o.id && styles.styleChipOn,
                     ]}
                   >
                     <Text
                       style={[
                         styles.styleChipText,
+                        styles.choiceText,
                         style === o.id && styles.styleChipTextOn,
                       ]}
                     >
@@ -324,9 +334,11 @@ export default function DubPanel({
             </View>
           )}
           <Text style={styles.hint}>
-            {style === "recap"
-              ? "Gemini watches and listens to the video and suggests a story-style Burmese narration, each line timed to its scene."
-              : "Step 1: Gemini listens to the video and writes each line in Burmese."}
+            {style === null
+              ? "Choose one: translate what the actors say, or let Gemini tell the story. Nothing is sent until you start."
+              : style === "recap"
+                ? "Gemini watches and listens to the video and suggests a story-style Burmese narration, each line timed to its scene. Then it makes the voice."
+                : "Gemini listens to the video and writes each line in Burmese. Then it makes the voice."}
           </Text>
 
           {busy ? (
@@ -337,7 +349,7 @@ export default function DubPanel({
                 <Text style={styles.link}>Cancel</Text>
               </Pressable>
             </View>
-          ) : (
+          ) : hasKey && style === null ? null : (
             <Pressable
               onPress={start}
               disabled={disabled || apiKey === undefined}
@@ -350,10 +362,10 @@ export default function DubPanel({
                 {!hasKey
                   ? "🔑 Add your free Gemini key"
                   : style === "recap"
-                    ? dub
+                    ? hasAiLines
                       ? "📖 Suggest story again"
                       : "📖 Suggest story"
-                    : dub
+                    : hasAiLines
                       ? "🎙 Listen & translate again"
                       : "🎙 Listen & translate"}
               </Text>
@@ -380,12 +392,12 @@ export default function DubPanel({
               ) : (
                 <ScrollView style={styles.list} nestedScrollEnabled>
                   {dub.segments.map((s) => {
-                    const isNow = currentTime >= s.start && currentTime < s.end;
                     return (
-                      <Pressable
+                      <LineRow
                         key={s.id}
                         onPress={() => onSeek(s.start)}
-                        style={[styles.line, isNow && styles.lineNow]}
+                        start={s.start}
+                        end={s.end}
                       >
                         <View style={styles.lineHeader}>
                           <Text style={styles.lineTime}>
@@ -405,7 +417,9 @@ export default function DubPanel({
                                 style={styles.editButton}
                                 accessibilityLabel="Add a subtitle after this line"
                               >
-                                <Text style={styles.editText}>＋ Add after</Text>
+                                <Text style={styles.editText}>
+                                  ＋ Add after
+                                </Text>
                               </Pressable>
                             )}
                             <Pressable
@@ -422,7 +436,7 @@ export default function DubPanel({
                         {s.original ? (
                           <Text style={styles.lineOriginal}>{s.original}</Text>
                         ) : null}
-                      </Pressable>
+                      </LineRow>
                     );
                   })}
                 </ScrollView>
@@ -565,8 +579,8 @@ function KeyModal({
             {"\n"}
             1. Tap “Open Google AI Studio” below.{"\n"}
             2. Sign in with your Google (Gmail) account.{"\n"}
-            3. Tap “Create API key”, then copy the key (it starts with
-            AIza…).{"\n"}
+            3. Tap “Create API key”, then copy the key (it starts with AIza…).
+            {"\n"}
             4. Come back here, paste it and tap Save. It is saved only on this
             phone.
           </Text>
@@ -729,6 +743,14 @@ const styles = StyleSheet.create({
   lineNow: { borderWidth: 1, borderColor: C.primaryLight },
   styleBlock: { gap: 8 },
   styleTitle: { color: C.text, fontSize: 13, fontWeight: "600" },
+  choice: {
+    flex: 1,
+    paddingVertical: 12,
+    paddingHorizontal: 6,
+    borderRadius: 12,
+  },
+  // The whole width for the words, or some phones cut off the last one.
+  choiceText: { flex: 1, textAlign: "center", color: C.text },
   styleRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   styleChip: {
     flexDirection: "row",

@@ -348,6 +348,17 @@ export interface DubSegment {
   typed?: boolean;
 }
 
+/**
+ * ✂ Cut to voice: the video follows the Burmese voice. "smart": extra video
+ * after each line is cut, long scenes without speech stay; "speech": only
+ * video with a voice stays; "clips": short clips, slowed, and freezes.
+ */
+export interface CutSettings {
+  mode: "smart" | "speech" | "clips";
+  /** "clips": longest clip in seconds (missing = 2). */
+  clip?: number;
+}
+
 /** The AI's listening + translation result for the whole source video. */
 export interface DubTrack {
   /** Language heard in the video, e.g. "English". */
@@ -355,9 +366,16 @@ export interface DubTrack {
   /** "recap": a story narration written by AI (missing = translated dialogue). */
   mode?: "dialogue" | "recap";
   segments: DubSegment[];
+  /**
+   * Scenes with only a logo, channel name or end screen (source times, found
+   * by "Suggest story"): ✂ Cut to voice never shows them.
+   */
+  skip?: { start: number; end: number }[];
   /** Which AI made it (e.g. "gemini-3.5-flash-lite"). */
   model: string;
   generatedAt: string;
+  /** ✂ Cut to voice as chosen (missing / null = off: nothing is cut). */
+  cut?: CutSettings | null;
   /** The spoken Burmese track (made in step 3), or missing. */
   voice?: DubVoice | null;
   /**
@@ -386,7 +404,20 @@ export interface DubVoice {
    * voice speed (source times). The voice track follows the resulting,
    * longer output timeline. Missing/empty = no slowed parts.
    */
-  slowParts?: { start: number; end: number; speed: number }[];
+  slowParts?: {
+    start: number;
+    end: number;
+    speed: number;
+    /** A freeze: one frame held. */
+    pause?: boolean;
+    endHold?: boolean;
+    /** ✂ Cut to voice: left out of the video. */
+    cut?: boolean;
+  }[];
+  /** ✂ The Cut to voice setting this voice was placed with (missing = off). */
+  cut?: CutSettings | null;
+  /** When each line is heard (OUTPUT times), only with Cut to voice. */
+  spoken?: Record<string, { start: number; end: number }>;
   /**
    * Voice pieces of DELETED lines (not in the track), kept so a restored
    * line gets its voice back without asking Gemini again.

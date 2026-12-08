@@ -284,10 +284,7 @@ export function exportNeedsRender(config: EditConfig): boolean {
     Boolean(
       config.parts?.some(
         (p) =>
-          p.mirror ||
-          p.deleted ||
-          (p.cutStart ?? 0) > 0 ||
-          (p.cutEnd ?? 0) > 0,
+          p.mirror || p.deleted || (p.cutStart ?? 0) > 0 || (p.cutEnd ?? 0) > 0,
       ),
     )
   );
@@ -355,6 +352,20 @@ export function unapplyDefaultEdit(
 // ---------------------------------------------------------------------------
 // Resolving the timeline
 // ---------------------------------------------------------------------------
+
+/**
+ * A freeze shows the picture from a moment after it starts: many videos have
+ * one black frame at a scene change, and a freeze on it would stay black.
+ */
+export const FREEZE_STILL_DELAY = 0.1;
+
+export function freezeStillTime(
+  freeze: Pick<FreezeEffect, "sourceTime" | "duration">,
+): number {
+  return roundTime(
+    freeze.sourceTime + Math.min(FREEZE_STILL_DELAY, freeze.duration / 2),
+  );
+}
 
 /**
  * Freezes that take effect, in source order, clamped to the video end.

@@ -1,7 +1,12 @@
 /* eslint-disable react-hooks/immutability -- expo-video players are controlled by setting their properties (currentTime, timeUpdateEventInterval). */
 import { useEventListener } from "expo";
 import { Image } from "expo-image";
-import { useVideoPlayer, VideoView, type VideoThumbnail } from "expo-video";
+import {
+  useVideoPlayer,
+  VideoView,
+  type VideoThumbnail,
+  type VideoTrack,
+} from "expo-video";
 import {
   useEffect,
   useMemo,
@@ -42,6 +47,12 @@ import {
   stripToSource,
   type StripMap,
 } from "@/services/timeline/parts";
+import {
+  outputDuration,
+  outputToSource,
+  sourceToOutput,
+  type SlowPart,
+} from "@/services/timeline/stretch";
 import { isExportRunning } from "@/services/render/activeRenders";
 import type { BackgroundSettings, FreezeEffect, VideoPart } from "@/types/edit";
 import { playableUri } from "@/utils/playableUri";
@@ -58,6 +69,18 @@ interface VideoPreviewProps {
   onPlayheadChange?: (time: number) => void;
   /** Jump to `time` and play; a new `key` triggers a new seek. */
   seekRequest?: { time: number; key: number } | null;
+  /**
+   * ✂ `uri` is a smooth preview: the cuts, slowed parts and freezes are
+   * already in it, so it just plays on. Its own clock is the OUTPUT time;
+   * everything else here stays in source times. `duration`: the original's.
+   */
+  smooth?: { parts: SlowPart[]; duration: number } | null;
+  /** The smooth preview is being made (0-1): ▶ waits for it. null: no. */
+  preparing?: number | null;
+  /** A preview is being made, playing goes on meanwhile. null: no. */
+  updating?: { title: string; progress: number } | null;
+  /** An export, join or move runs: nothing plays. */
+  locked?: boolean;
   /** Approximate live preview of timeline effects; null/undefined = none. */
   effectsPreview?: {
     freezes: FreezeEffect[];
@@ -71,7 +94,7 @@ interface VideoPreviewProps {
     duration: number;
     /**
      * While the white ball is dragged: where it is, as a share of the
-     * whole video (0-1), moved directly (the page isn't redrawn then).
+     * whole finished video (0-1), moved directly (the page isn't redrawn then).
      */
     dragFraction: Animated.Value | null;
   }) => ReactNode;
@@ -121,7 +144,7 @@ interface VideoPreviewProps {
     originalVolume: number;
     voiceVolume: number;
     /** Parts played slower so long Burmese lines fit (source times). */
-    slowParts?: { start: number; end: number; speed: number }[];
+    slowParts?: SlowPart[];
   } | null;
 }
 
@@ -164,10 +187,27 @@ const FLING_DURATION_MS = 450;
 const DRAG_SEEK_MS = 80;
 /** Time now (ms), for touch handlers. */
 const clockMs = () => Date.now();
+/** A line in the development server's log (nothing in the real app). */
+const trace = (text: string) => {
+  if (__DEV__) console.log(`[player] ${text}`);
+};
 const END_TOLERANCE = 0.15;
+const NO_SLOW_PARTS: SlowPart[] = [];
+/** A smooth preview is never sent closer to its end than this (s). */
+const SMOOTH_END_MARGIN = 0.25;
+/** After a drag a slow phone may report the old place for this long (ms). */
+const DRAG_SETTLE_MS = 1500;
+/** Another file is being loaded: its times count again after this (ms). */
+const SWITCH_TIMEOUT_MS = 3000;
 const HANDLE_TOUCH_WIDTH = 44;
 const PLAYHEAD_TOUCH_WIDTH = 40;
 const PART_HANDLE_TOUCH_WIDTH = 30;
+/** While playing the page is redrawn this often at most. */
+const REDRAW_MS = 240;
+/** ✂ Split parts on the strip: rounded corners, a dark gap between them. */
+const PART_RADIUS = 10;
+const PART_GAP = 4;
+const EDGE_BORDER = 20;
 /** Finger movement (px) still counted as a tap on a strip handle. */
 const TAP_SLOP = 6;
 /** Hold a finger this long on a part (without sliding) to pick it up. */
@@ -184,6 +224,10 @@ export default function VideoPreview({
   onDurationLoaded,
   onPlayheadChange,
   seekRequest,
+  smooth = null,
+  preparing = null,
+  updating = null,
+  locked = false,
   effectsPreview,
   videoOverlay,
   aboveTimeline,
@@ -202,6 +246,55 @@ export default function VideoPreview({
   const videoUri = useMemo(() => playableUri(uri), [uri]);
   const player = useVideoPlayer(videoUri);
 
+  // The touch handlers are made once: they must use the player of now (a
+  // file that could not be loaded gives a new player).
+  const playerRef = useRef(player);
+  useEffect(() => {
+    playerRef.current = player;
+  }, [player]);
+  // ▶ starts as soon as the (smooth) preview is made and loaded.
+  const [waitingToPlay, setWaitingToPlay] = useState(false);
+  const isPreparing = preparing !== null;
+  const isPlayingRef = useRef(false);
+  // Which file is really loaded (a new one needs a moment).
+  const [loadedUri, setLoadedUri] = useState<string | null>(null);
+  // Source time <-> the time inside the file that is playing (the same,
+  // except for a smooth preview).
+  const smoothRef = useRef(smooth);
+  useEffect(() => {
+    smoothRef.current = smooth;
+  }, [smooth]);
+  const toPlayer = (time: number) =>
+    smoothRef.current ? sourceToOutput(time, smoothRef.current.parts) : time;
+  /** Where to send the player for a source time: never after the last
+   * picture of a smooth preview (the player then showed nothing). */
+  const seekPlace = (time: number) =>
+    smoothRef.current
+      ? Math.max(
+          0,
+          Math.min(
+            toPlayer(time),
+            toPlayer(smoothRef.current.duration) - SMOOTH_END_MARGIN,
+          ),
+        )
+      : time;
+  const fromPlayer = (time: number) =>
+    smoothRef.current ? outputToSource(time, smoothRef.current.parts) : time;
+  // Another file was chosen: until it is loaded the player still reports
+  // times of the old one, which can have another clock.
+  const switchUntilRef = useRef(0);
+  const shownUriRef = useRef(videoUri);
+  useEffect(() => {
+    if (shownUriRef.current === videoUri) return;
+    shownUriRef.current = videoUri;
+    switchUntilRef.current = clockMs() + SWITCH_TIMEOUT_MS;
+    // Playing (an updated preview is ready): go on in the new file.
+    if (!isPlayingRef.current) return;
+    playerRef.current.pause();
+    const timer = setTimeout(() => setWaitingToPlay(true), 0);
+    return () => clearTimeout(timer);
+  }, [videoUri]);
+
   const blurTargetRef = useRef<ComponentRef<typeof View> | null>(null);
   const [playerPlaying, setPlayerPlaying] = useState(player.playing);
   useEventListener(player, "playingChange", ({ isPlaying: now }) =>
@@ -219,36 +312,67 @@ export default function VideoPreview({
   // "Playing" also covers a commentary freeze (the video holds on a frame
   // while the narrator comments).
   const [isDragging, setIsDragging] = useState(false);
+  const stopAtEndRef = useRef(() => {});
+  // The newest "play" and "is it playing" (also during a freeze): the touch
+  // handlers are made only once, when the page opens, before there is a voice.
+  const startPlayingRef = useRef(() => {});
+  // Set when playback runs off the end of the video (see startPlaying).
+  const endedRef = useRef(false);
   const playback = useDubPlayback(player, {
     trackUri: dubAudio?.trackUri,
     isPlaying: playerPlaying,
     currentTime,
     originalVolume: dubAudio?.originalVolume ?? 1,
     voiceVolume: dubAudio?.voiceVolume ?? 1,
-    slowParts: dubAudio?.slowParts,
+    // Already in a smooth preview: video and voice simply play on.
+    slowParts: smooth ? undefined : dubAudio?.slowParts,
     mixing: dubAudio != null,
     speed: playbackSpeed,
     dragging: isDragging,
     partVolumes,
+    onEnd: () => stopAtEndRef.current(),
   });
+  // ❄ A held picture slowly zooms in (like the export).
+  const hasFreezes = Boolean(dubAudio?.slowParts?.some((p) => p.pause));
+  const [holdZoom] = useState(() => new Animated.Value(1));
+  const holdSeconds = playback.holdSeconds;
+  useEffect(() => {
+    if (holdSeconds === null) {
+      // The next picture needs a moment: no jump back to the small one.
+      const timer = setTimeout(() => holdZoom.setValue(1), 150);
+      return () => clearTimeout(timer);
+    }
+    holdZoom.setValue(1);
+    const zooming = Animated.timing(holdZoom, {
+      toValue: 1.12,
+      duration: holdSeconds * 1000,
+      easing: Easing.linear,
+      useNativeDriver: true,
+    });
+    zooming.start();
+    return () => zooming.stop();
+  }, [holdZoom, holdSeconds]);
   const isPlaying = playback.isPlaying;
   const [duration, setDuration] = useState(0);
   // The player never opened the video (error, or no length after a while):
   // say so instead of a page that waits forever.
-  const [loadFailed, setLoadFailed] = useState(false);
+  // (Which file: another one gets its own chance.)
+  const [failedUri, setFailedUri] = useState<string | null>(null);
   useEventListener(player, "statusChange", ({ status, error }) => {
+    if (status === "error") trace(`player error: ${error?.message}`);
     if (status === "error" && durationRef.current <= 0) {
       console.warn("The video could not be opened:", error?.message);
-      setLoadFailed(true);
+      setFailedUri(videoUri);
     }
   });
   useEffect(() => {
-    if (duration > 0) return;
+    // While a preview is being made the phone is busy: no hurry.
+    if (duration > 0 || isPreparing) return;
     const timer = setTimeout(() => {
-      if (durationRef.current <= 0) setLoadFailed(true);
+      if (durationRef.current <= 0) setFailedUri(videoUri);
     }, LOAD_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [duration]);
+  }, [duration, isPreparing, videoUri]);
 
   const [timelineFrames, setTimelineFrames] = useState<VideoThumbnail[]>([]);
   // Player area size and the video's picture size, to locate the picture
@@ -362,6 +486,7 @@ export default function VideoPreview({
     height: number;
   } | null>(null);
   const [isGeneratingFrames, setIsGeneratingFrames] = useState(false);
+  const [framesFailed, setFramesFailed] = useState(false);
 
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
@@ -396,11 +521,15 @@ export default function VideoPreview({
   }, [parts, edgeDrag]);
   const removed = useMemo(() => removedFromParts(shownParts), [shownParts]);
   // The strip shows only kept video (CapCut style): removed pieces take no
-  // space. Places on it are "strip seconds"; StripMap converts.
+  // space. Places on it are "strip seconds"; StripMap converts. With a
+  // voice they are the finished video's seconds (freezes and slowed parts
+  // count, cuts don't), like on the progress bar and the layers timeline.
+  const slowParts = dubAudio?.slowParts ?? NO_SLOW_PARTS;
   const strip = useMemo(
-    () => stripMap(shownParts, duration),
-    [shownParts, duration],
+    () => stripMap(shownParts, duration, slowParts),
+    [shownParts, duration, slowParts],
   );
+  const slowPartsRef = useRef(slowParts);
   const partsRef = useRef<VideoPart[]>([]);
   const removedRef = useRef<{ start: number; end: number }[]>([]);
   const stripRef = useRef<StripMap>({ spans: [], total: 0 });
@@ -410,6 +539,7 @@ export default function VideoPreview({
     partsRef.current = parts ?? [];
     removedRef.current = removed;
     stripRef.current = strip;
+    slowPartsRef.current = slowParts;
     onPartEdgeRef.current = onPartEdge;
     onMovePartRef.current = onMovePart;
   });
@@ -452,6 +582,19 @@ export default function VideoPreview({
     onPlayheadChange?.(currentTime);
   }, [currentTime, onPlayheadChange]);
 
+  /** For the development log: the ball's and the player's place. */
+  const where = () => {
+    try {
+      const p = playerRef.current;
+      return (
+        `ball ${toPlayer(currentTimeRef.current).toFixed(2)} (source ${currentTimeRef.current.toFixed(2)}), ` +
+        `player ${p.currentTime.toFixed(2)} ${p.status}${p.playing ? " playing" : ""}${smoothRef.current ? " smooth" : " live"}`
+      );
+    } catch (error) {
+      return `no player: ${String(error)}`;
+    }
+  };
+
   // A drag is going on (a ref: read in player events without waiting for
   // a redraw).
   const draggingRef = useRef(false);
@@ -478,6 +621,7 @@ export default function VideoPreview({
       Math.min(time, trimEndRef.current || durationRef.current),
     );
     currentTimeRef.current = safeTime;
+    endedRef.current = false;
     // The ball moves straight away (no page redraw, which is slow on
     // small phones); the time, the picture and the page follow a few
     // times a second.
@@ -489,7 +633,11 @@ export default function VideoPreview({
       barX.setValue(fraction * barWidthRef.current);
     }
     if (durationRef.current > 0) {
-      layerFraction.setValue(safeTime / durationRef.current);
+      const slow = slowPartsRef.current;
+      layerFraction.setValue(
+        sourceToOutput(safeTime, slow) /
+          outputDuration(durationRef.current, slow),
+      );
     }
     if (!ballDragRef.current) {
       ballDragRef.current = true;
@@ -501,7 +649,7 @@ export default function VideoPreview({
     const now = clockMs();
     if (now - lastDragSeekRef.current >= DRAG_SEEK_MS) {
       lastDragSeekRef.current = now;
-      player.currentTime = safeTime;
+      playerRef.current.currentTime = seekPlace(safeTime);
       liveTimeRef.current?.(
         total > 0 ? sourceToStrip(map, safeTime) : safeTime,
       );
@@ -515,15 +663,20 @@ export default function VideoPreview({
     );
 
     currentTimeRef.current = safeTime;
+    // Moved away from the end: ▶ plays from here, not from the start.
+    endedRef.current = false;
     setCurrentTime(safeTime);
-    player.currentTime = safeTime;
+    playerRef.current.currentTime = seekPlace(safeTime);
   };
 
   const pauseForDrag = () => {
-    wasPlayingRef.current = player.playing;
+    wasPlayingRef.current = playerRef.current.playing || isPlayingRef.current;
     draggingRef.current = true;
+    trace(`touch at ${where()}, was playing: ${wasPlayingRef.current}`);
     playback.cancelStart();
-    player.pause();
+    playerRef.current.pause();
+    // At once (the page notices the pause only a moment later).
+    playback.pauseVoice();
     setIsDragging(true);
   };
 
@@ -536,21 +689,65 @@ export default function VideoPreview({
     }
     // The player needs a moment to finish the last jump; until then it may
     // still report the old place (the white ball would jump back).
-    settleUntilRef.current = clockMs() + 500;
+    settleUntilRef.current = clockMs() + DRAG_SETTLE_MS;
     setIsDragging(false);
+    trace(`let go at ${where()}`);
+    if (__DEV__)
+      [700, 1500, 3000].forEach((ms) =>
+        setTimeout(() => trace(`${ms} ms after letting go: ${where()}`), ms),
+      );
 
     if (wasPlayingRef.current) {
-      if (currentTimeRef.current >= trimEndRef.current) {
-        setPlayheadTime(trimStartRef.current);
-      }
-      player.play();
+      // Video and voice wait for each other at the new place, then start
+      // together (the video alone ran ahead of its voice).
+      startPlayingRef.current();
     }
   };
+
+  // ✂ ▶ was tapped while the smooth preview is still being made.
+  useEffect(() => {
+    if (!isPreparing) return;
+    playback.cancelStart();
+    player.pause();
+    playback.pauseVoice();
+    // Only when the making starts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPreparing]);
+  useEffect(() => {
+    if (!locked) return;
+    playback.cancelStart();
+    playback.stopHold();
+    player.pause();
+    playback.pauseVoice();
+    // (Not suddenly playing after a long export.)
+    const timer = setTimeout(() => setWaitingToPlay(false), 0);
+    return () => clearTimeout(timer);
+    // Only when the lock begins.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locked]);
+  useEffect(() => {
+    if (!waitingToPlay || isPreparing) return;
+    const began = clockMs();
+    const timer = setInterval(() => {
+      const waited = clockMs() - began;
+      const ready =
+        player.status === "readyToPlay" && clockMs() > switchUntilRef.current;
+      if (waited < 200 || (!ready && waited < 5000)) return;
+      clearInterval(timer);
+      setWaitingToPlay(false);
+      startPlayingRef.current();
+    }, 100);
+    return () => clearInterval(timer);
+  }, [waitingToPlay, isPreparing, player]);
 
   // Parent-requested seek (e.g. "Watch this cut"): jump there and play.
   useEffect(() => {
     if (!seekRequest) return;
     setPlayheadTime(seekRequest.time);
+    if (isPreparing) {
+      const timer = setTimeout(() => setWaitingToPlay(true), 0);
+      return () => clearTimeout(timer);
+    }
     playback.playTogether();
     // Only a new request key should trigger a seek.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -570,12 +767,16 @@ export default function VideoPreview({
   }, [removed]);
 
   useEffect(() => {
-    player.timeUpdateEventInterval = 0.1;
-
     return () => {
       player.pause();
     };
   }, [player]);
+  // A smooth preview has nothing to catch (freezes, cuts): fewer reports,
+  // less drawing for a small phone.
+  const isSmooth = smooth !== null;
+  useEffect(() => {
+    player.timeUpdateEventInterval = isSmooth ? 0.2 : 0.1;
+  }, [player, isSmooth]);
 
   // The phone took the video chip away (e.g. for an export): the player is
   // loaded again at the same place. Until then it reports 0: ignored.
@@ -587,29 +788,62 @@ export default function VideoPreview({
     onReady: () => {
       reloadingRef.current = false;
       settleUntilRef.current = clockMs() + 500;
-      player.currentTime = currentTimeRef.current;
+      player.currentTime = seekPlace(currentTimeRef.current);
     },
   });
 
   // Watchdog: after a speed change (slowed parts) Android's player can stay
   // "playing" while its time stands still. Time not moving for a while
   // while playing: a tiny jump to the same place gets it going again.
-  const stallRef = useRef({ time: -1, since: 0 });
-  useEventListener(player, "timeUpdate", ({ currentTime: time }) => {
+  const stallRef = useRef({ time: -1, since: 0, seen: 0 });
+  const drawnAtRef = useRef(0);
+  useEventListener(player, "timeUpdate", ({ currentTime: playerTime }) => {
     if (reloadingRef.current || player.status === "error") return;
-    if (player.playing && player.status === "readyToPlay") {
+    if (clockMs() < switchUntilRef.current) return;
+    // A busy phone delivers old reports late (seconds after a jump). One that
+    // is far from the ball counts only if the player is really there.
+    if (
+      !draggingRef.current &&
+      Math.abs(playerTime - toPlayer(currentTimeRef.current)) > 0.7 &&
+      Math.abs(player.currentTime - playerTime) > 0.5
+    )
+      return;
+    const time = fromPlayer(playerTime);
+    // Being dragged, or just after it: the player may still report the OLD
+    // place. That is not a video that got stuck: "waking it up" there sent
+    // it (and the white ball) back to the old place.
+    const oldPlace =
+      isDragging ||
+      draggingRef.current ||
+      (clockMs() < settleUntilRef.current &&
+        Math.abs(playerTime - toPlayer(currentTimeRef.current)) > 0.3);
+    if (
+      oldPlace ||
+      !player.playing ||
+      clockMs() - stallRef.current.seen > STALL_MS
+    ) {
+      // Count only time spent really playing (not a pause before ▶).
+      stallRef.current.time = -1;
+    }
+    stallRef.current.seen = clockMs();
+    if (!oldPlace && player.playing && player.status === "readyToPlay") {
       const now = Date.now();
       const stall = stallRef.current;
-      if (Math.abs(time - stall.time) > 0.001) {
-        stall.time = time;
+      if (Math.abs(playerTime - stall.time) > 0.001) {
+        stall.time = playerTime;
         stall.since = now;
       } else if (now - stall.since > STALL_MS) {
         stall.since = now + 2000;
+        // In the server log: did the picture really stop, and where?
+        if (__DEV__)
+          trace(
+            `Video stood still at ${playerTime.toFixed(2)} s (source ${time.toFixed(2)} s, smooth: ${smooth !== null})`,
+          );
         // Speed first (a lost speed change is the usual cause), then
         // pause, jump to the same place, wait until ready, play again.
         playback.reapplyRate();
         player.pause();
-        player.currentTime = time + 0.02;
+        player.currentTime = playerTime + 0.02;
         const began = clockMs();
         const timer = setInterval(() => {
           const waited = clockMs() - began;
@@ -627,16 +861,16 @@ export default function VideoPreview({
         }, 50);
       }
     }
-    playback.onVideoTime(time);
-    if (isDragging || draggingRef.current) return;
-    // Just after a drag: ignore old places still reported by the player.
-    if (
-      Date.now() < settleUntilRef.current &&
-      Math.abs(time - currentTimeRef.current) > 0.3
-    )
-      return;
+    const held = playback.onVideoTime(time);
+    if (oldPlace) return;
 
-    if (time < trimStartRef.current) {
+    // (Smooth preview: a start inside a cut is the same place as the cut's
+    // beginning, so compare the file's own times.)
+    if (
+      smooth
+        ? playerTime < toPlayer(trimStartRef.current) - 0.05
+        : time < trimStartRef.current
+    ) {
       setPlayheadTime(trimStartRef.current);
       return;
     }
@@ -646,92 +880,200 @@ export default function VideoPreview({
     // speed change after playing again (slowed parts).
     const stopAt =
       durationRef.current > 0
-        ? Math.min(trimEndRef.current, durationRef.current - END_MARGIN)
-        : trimEndRef.current;
-    if (trimEndRef.current > 0 && time >= stopAt) {
+        ? Math.min(
+            toPlayer(trimEndRef.current),
+            toPlayer(durationRef.current) - END_MARGIN,
+          )
+        : toPlayer(trimEndRef.current);
+    if (trimEndRef.current > 0 && playerTime >= stopAt) {
       currentTimeRef.current = trimEndRef.current;
       setCurrentTime(trimEndRef.current);
       player.pause();
       endedRef.current = true;
-      // Shown at the end, but the player itself stays just before it.
-      player.currentTime = Math.min(trimEndRef.current, stopAt);
+      // Shown at the end, but the player itself stays just before it. (A
+      // smooth preview stays where it stopped: a jump there lost the picture.)
+      if (!smooth) player.currentTime = stopAt;
       return;
     }
 
+    // ✂ Cut to voice: jump to the next line's scene (the voice goes on).
+    if (player.playing && !held) {
+      const jump = playback.jumpOverCut(time);
+      if (jump?.over) {
+        stopAtEndRef.current();
+        return;
+      }
+      if (jump) {
+        // Until it is there the player may still report the old place.
+        settleUntilRef.current = clockMs() + 600;
+        currentTimeRef.current = jump.to;
+        setCurrentTime(jump.to);
+        return;
+      }
+    }
+
     // ✂ A removed piece: jump over it (at the end of the selection: stop).
-    if (player.playing) {
+    if (player.playing && !held) {
       const gap = removedRef.current.find(
         (r) => time >= r.start - 0.02 && time < r.end - 0.05,
       );
-      if (gap) {
-        const to = Math.min(gap.end, trimEndRef.current || gap.end);
+      const to = gap ? Math.min(gap.end, trimEndRef.current || gap.end) : 0;
+      // (Smooth preview: not when that place is where it already is.)
+      if (gap && (!smooth || toPlayer(to) > playerTime + 0.03)) {
         currentTimeRef.current = to;
         setCurrentTime(to);
         if (trimEndRef.current > 0 && to >= trimEndRef.current - 0.05) {
           player.pause();
         }
-        player.currentTime = to;
+        player.currentTime = toPlayer(to);
         return;
       }
     }
 
+    // Paused on the original video: it reports the nearest frame, and in a
+    // freeze one frame is several seconds on the bars. Stay where it was put.
+    if (
+      !smooth &&
+      !player.playing &&
+      !held &&
+      Math.abs(time - currentTimeRef.current) < 0.06
+    )
+      return;
+
     // The same time again (e.g. reported while the play speed changes):
     // nothing to redraw. Prevents an endless update loop.
-    if (Math.abs(time - currentTimeRef.current) < 0.005) return;
+    // (In the file's own time: in a freeze the source time hardly moves,
+    // but subtitles go on.)
+    if (Math.abs(playerTime - toPlayer(currentTimeRef.current)) < 0.005) return;
+    const step = playerTime - toPlayer(currentTimeRef.current);
+    if (Math.abs(step) > 0.7) trace(`JUMP of ${step.toFixed(2)} s: ${where()}`);
+    const before = currentTimeRef.current;
     currentTimeRef.current = time;
+    // Every redraw costs a small phone a lot (10 a second kept it so busy
+    // that a tapped change waited for many seconds): while playing only a few
+    // a second, and right away where a mirrored part begins or ends.
+    const crossed = mirrored?.some(
+      (r) =>
+        (r.start > before && r.start <= time) ||
+        (r.end > before && r.end <= time),
+    );
+    if (
+      player.playing &&
+      !smooth && // (reports less often anyway)
+      !crossed &&
+      Math.abs(step) < 0.7 &&
+      clockMs() - drawnAtRef.current < REDRAW_MS
+    )
+      return;
+    drawnAtRef.current = clockMs();
     setCurrentTime(time);
   });
+  // Stopped: the bars at the exact place.
+  useEventListener(player, "playingChange", ({ isPlaying: on }) => {
+    if (!on && !draggingRef.current) setCurrentTime(currentTimeRef.current);
+  });
 
-  // Set when playback runs off the end of the video (see handlePlayPause).
-  const endedRef = useRef(false);
+  // ✂ The rest of the video is cut: stop as at the end.
+  useEffect(() => {
+    stopAtEndRef.current = () => {
+      player.pause();
+      playback.cancelStart();
+      endedRef.current = true;
+      currentTimeRef.current = trimEndRef.current;
+      setCurrentTime(trimEndRef.current);
+      player.currentTime = Math.max(
+        0,
+        Math.min(trimEndRef.current, durationRef.current - END_MARGIN),
+      );
+    };
+  });
   useEventListener(player, "playToEnd", () => {
     endedRef.current = true;
   });
 
+  const handleLoaded = (
+    fileDuration: number,
+    availableVideoTracks: VideoTrack[] | undefined,
+  ) => {
+    switchUntilRef.current = 0;
+    setLoadedUri(videoUri);
+    trace(
+      `loaded ${videoUri.split("/").pop()} ${fileDuration.toFixed(2)} s, smooth: ${smoothRef.current !== null}, original ${smoothRef.current?.duration}`,
+    );
+    // A smooth preview has another length; the page keeps the original's.
+    const videoDuration = smoothRef.current?.duration || fileDuration;
+    const size = availableVideoTracks?.[0]?.size;
+    if (size && size.width > 0 && size.height > 0) {
+      setTrackSize(size);
+      // The original is the biggest (the edited preview is smaller).
+      setOriginalSize((old) =>
+        old && old.width * old.height >= size.width * size.height ? old : size,
+      );
+    }
+
+    // Switching between the original and the edited preview: same length
+    // (effects never change timing), so keep the trim and the playhead.
+    const sameLength =
+      durationRef.current > 0 &&
+      Math.abs(durationRef.current - videoDuration) < 0.5;
+    if (sameLength) {
+      // It starts at 0: ignored until it is at the ball's place.
+      settleUntilRef.current = clockMs() + DRAG_SETTLE_MS;
+      player.currentTime = seekPlace(currentTimeRef.current);
+      endedRef.current = false;
+      // The strip pictures stay: effects never move anything in time, so
+      // the original's pictures are right for the edited preview too.
+      return;
+    }
+
+    durationRef.current = videoDuration;
+    trimStartRef.current = 0;
+    trimEndRef.current = videoDuration;
+
+    setDuration(videoDuration);
+    onDurationLoaded?.(videoDuration);
+    setTrimStart(0);
+    setTrimEnd(videoDuration);
+    currentTimeRef.current = 0;
+    setCurrentTime(0);
+  };
   useEventListener(
     player,
     "sourceLoad",
-    ({ duration: videoDuration, availableVideoTracks }) => {
-      const size = availableVideoTracks?.[0]?.size;
-      if (size && size.width > 0 && size.height > 0) {
-        setTrackSize(size);
-        // The original is the biggest (the edited preview is smaller).
-        setOriginalSize((old) =>
-          old && old.width * old.height >= size.width * size.height
-            ? old
-            : size,
-        );
-      }
-
-      // Switching between the original and the edited preview: same length
-      // (effects never change timing), so keep the trim and the playhead.
-      const sameLength =
-        durationRef.current > 0 &&
-        Math.abs(durationRef.current - videoDuration) < 0.5;
-      if (sameLength) {
-        player.currentTime = currentTimeRef.current;
-        endedRef.current = false;
-        // The strip pictures stay: effects never move anything in time, so
-        // the original's pictures are right for the edited preview too.
-        return;
-      }
-
-      durationRef.current = videoDuration;
-      trimStartRef.current = 0;
-      trimEndRef.current = videoDuration;
-
-      setDuration(videoDuration);
-      onDurationLoaded?.(videoDuration);
-      setTrimStart(0);
-      setTrimEnd(videoDuration);
-      currentTimeRef.current = 0;
-      setCurrentTime(0);
-    },
+    ({ duration: fileDuration, availableVideoTracks }) =>
+      handleLoaded(fileDuration, availableVideoTracks),
   );
+  // "Loaded" is told only once. On a busy phone (after moving a part) it came
+  // before this page was listening, and the page waited forever: so ask too.
+  const handleLoadedRef = useRef(handleLoaded);
+  useEffect(() => {
+    handleLoadedRef.current = handleLoaded;
+  });
+  useEffect(() => {
+    if (duration > 0) return;
+    const timer = setInterval(() => {
+      if (durationRef.current > 0 || !(player.duration > 0)) return;
+      trace("loaded, but the event was missed");
+      handleLoadedRef.current(player.duration, player.availableVideoTracks);
+    }, 300);
+    return () => clearInterval(timer);
+  }, [player, duration]);
 
-  const stripKey = strip.spans
-    .map((s) => `${s.from.toFixed(2)}-${s.to.toFixed(2)}`)
-    .join(",");
+  // Which video the strip shows: a split alone changes nothing (parts that
+  // touch count as one), so its pictures aren't made again.
+  const stripKey =
+    strip.spans
+      .map((s, i) => {
+        const before = strip.spans[i - 1];
+        const after = strip.spans[i + 1];
+        const touches = (a?: number, b?: number) =>
+          a !== undefined && b !== undefined && Math.abs(a - b) < 0.005;
+        return (
+          (touches(before?.to, s.from) ? "" : `,${s.from.toFixed(2)}-`) +
+          (touches(s.to, after?.from) ? "" : s.to.toFixed(2))
+        );
+      })
+      .join("") + JSON.stringify(slowParts);
 
   // Generate timeline thumbnail frames.
   useEffect(() => {
@@ -749,7 +1091,12 @@ export default function VideoPreview({
         const frameCount = Math.min(10, Math.max(2, Math.ceil(total / 3)));
         const times = Array.from({ length: frameCount }, (_, index) => {
           const place = (total * index) / frameCount;
-          return map ? stripToSource(map, place) : place;
+          const time = map ? stripToSource(map, place) : place;
+          const parts = smoothRef.current?.parts;
+          // Whole seconds: videos this app wrote (a moved part, a joined
+          // clip) have a key frame there. Between key frames some phones
+          // give green pictures for them.
+          return Math.floor(parts ? sourceToOutput(time, parts) : time);
         });
 
         const frames = await player.generateThumbnailsAsync(times, {
@@ -758,8 +1105,10 @@ export default function VideoPreview({
 
         if (isActive) {
           setTimelineFrames(frames);
+          setFramesFailed(frames.length === 0);
         }
       } catch (error) {
+        if (isActive) setFramesFailed(true);
         console.warn("Timeline thumbnail generation failed:", error);
       } finally {
         if (isActive) {
@@ -792,7 +1141,9 @@ export default function VideoPreview({
     stripTotal > 0
       ? Math.min(1, Math.max(0, sourceToStrip(strip, time) / stripTotal))
       : 0;
-  const progress = onStrip(currentTime);
+  // (In a live freeze the held time goes on.)
+  const shownTime = playback.holdTime ?? currentTime;
+  const progress = onStrip(shownTime);
   const trimStartProgress = duration > 0 ? onStrip(trimStart) : 0;
   const trimEndProgress = duration > 0 ? onStrip(trimEnd) : 1;
   const keptInTrim =
@@ -866,7 +1217,12 @@ export default function VideoPreview({
     if (draggingRef.current) finishDrag();
     Vibration.vibrate(30);
     const x = stripFraction(pageX);
-    updatePartMove({ id: part.id, from: index, to: dropIndexAt(part.id, x), x });
+    updatePartMove({
+      id: part.id,
+      from: index,
+      to: dropIndexAt(part.id, x),
+      x,
+    });
   };
   /**
    * Hold the finger still for LONG_PRESS_MS to pick up a part. `which`
@@ -900,7 +1256,8 @@ export default function VideoPreview({
     const moving = partMoveRef.current;
     if (!moving) return false;
     updatePartMove(null);
-    if (moving.to !== moving.from) onMovePartRef.current?.(moving.id, moving.to);
+    if (moving.to !== moving.from)
+      onMovePartRef.current?.(moving.id, moving.to);
     return true;
   };
   const cancelPartMove = () => {
@@ -1016,7 +1373,18 @@ export default function VideoPreview({
   );
 
   const seekBy = (seconds: number) => {
-    setPlayheadTime(currentTimeRef.current + seconds);
+    // During a freeze: end it, and play on from the new place.
+    const held = playback.holding;
+    if (held) playback.stopHold();
+    // 5 s of the FINISHED video (5 s further can be inside a cut).
+    const map = stripRef.current;
+    setPlayheadTime(
+      stripToSource(
+        map,
+        Math.max(0, sourceToStrip(map, currentTimeRef.current) + seconds),
+      ),
+    );
+    if (held) playback.playTogether();
   };
 
   // A quick tap on a handle (no slide) selects the place under the finger,
@@ -1156,10 +1524,13 @@ export default function VideoPreview({
         const drag = edgeDragRef.current;
         if (!drag) return;
         const span = keptSpan(drag.part);
-        const wanted =
-          drag.startTime +
-          (gestureState.dx / Math.max(timelineWidthRef.current, 1)) *
-            drag.secondsPerWidth;
+        const slow = slowPartsRef.current;
+        const wanted = outputToSource(
+          sourceToOutput(drag.startTime, slow) +
+            (gestureState.dx / Math.max(timelineWidthRef.current, 1)) *
+              drag.secondsPerWidth,
+          slow,
+        );
         const time =
           side === "start"
             ? Math.min(
@@ -1215,12 +1586,30 @@ export default function VideoPreview({
       return;
     }
 
+    if (isPreparing) {
+      // ▶ again: no longer waiting.
+      setWaitingToPlay((waiting) => !waiting);
+      return;
+    }
+    startPlaying();
+  };
+
+  const startPlaying = () => {
+    // Another file is still being loaded: play when it is there.
+    if (clockMs() < switchUntilRef.current) {
+      setWaitingToPlay(true);
+      return;
+    }
     // At the end (of the video or of the trim selection): start again from
     // the trim start. The player can stop a few ms before its reported
     // duration, so also treat "very close to the end" as the end.
     const atEnd =
       endedRef.current ||
-      currentTimeRef.current >= trimEndRef.current - END_TOLERANCE;
+      // (On the finished video's clock: a long freeze on the last frame is
+      // not the end yet.)
+      sourceToOutput(currentTimeRef.current, slowParts) >=
+        sourceToOutput(trimEndRef.current, slowParts) -
+          (smooth ? SMOOTH_END_MARGIN + 0.1 : END_TOLERANCE);
     if (atEnd) {
       endedRef.current = false;
       setPlayheadTime(trimStartRef.current);
@@ -1231,8 +1620,14 @@ export default function VideoPreview({
       playerRepair.repair();
       if (isExportRunning()) return;
     }
+    trace(`play from ${where()}`);
     playback.playTogether();
   };
+
+  useEffect(() => {
+    startPlayingRef.current = startPlaying;
+    isPlayingRef.current = isPlaying;
+  });
 
   const leftHandleLeft = `${trimStartProgress * 100}%`;
   const rightHandleLeft = `${trimEndProgress * 100}%`;
@@ -1355,51 +1750,56 @@ export default function VideoPreview({
   // ⇋ Mirror: is the picture at the playhead flipped?
   const hasMirror = Boolean(mirrored && mirrored.length > 0);
   const isMirrored = Boolean(
-    mirrored?.some((r) => currentTime >= r.start && currentTime < r.end),
+    mirrored?.some(
+      (r) =>
+        currentTime >= r.start &&
+        // The very end belongs to the last part.
+        (currentTime < r.end || r.end >= duration - 0.05),
+    ),
   );
+
+  // The small card on the video while a preview is being made.
+  const card =
+    preparing !== null
+      ? { title: "Making a smooth preview", progress: preparing }
+      : updating;
 
   const mainPicture = (textureView: boolean) => {
     // The flip covers the freeze/transition preview too.
     const video = (
-      <View style={[styles.video, isMirrored && styles.mirrored]}>
-        <VideoView
-          player={player}
-          style={styles.video}
-          contentFit={mainBox ? "fill" : "contain"}
-          nativeControls={false}
-          allowsPictureInPicture={false}
-          // Over a background video both must be TextureViews (two
-          // SurfaceViews don't stack reliably). A flipped (mirrored) picture
-          // needs one too: Android ignores transforms on a SurfaceView.
-          surfaceType={
-            textureView || mainBox || hasMirror ? "textureView" : undefined
-          }
-        />
-        {effectsPreview && (
+      <View
+        // Kept as a real view: when Android merged it away (the mirror going
+        // off), the paused picture was lost.
+        collapsable={false}
+        style={[styles.video, isMirrored && styles.mirrored]}
+      >
+        <Animated.View
+          style={[styles.video, { transform: [{ scale: holdZoom }] }]}
+        >
+          <VideoView
+            player={player}
+            style={styles.video}
+            contentFit={mainBox ? "fill" : "contain"}
+            nativeControls={false}
+            allowsPictureInPicture={false}
+            // Over a background video both must be TextureViews (two
+            // SurfaceViews don't stack reliably). A flipped (mirrored) picture
+            // needs one too: Android ignores transforms on a SurfaceView.
+            surfaceType={
+              textureView || mainBox || hasMirror || hasFreezes
+                ? "textureView"
+                : undefined
+            }
+          />
+        </Animated.View>
+        {effectsPreview && loadedUri === videoUri && (
           <EffectsPreviewOverlay
             player={player}
+            // (A joined or moved video: see joinVideo.ts.)
+            wholeSeconds={/original\.[a-z]\d+\.mp4$/.test(uri)}
             freezes={effectsPreview.freezes}
             transitions={effectsPreview.transitions}
           />
-        )}
-        {playerRepair.waiting && (
-          <View style={styles.loadFailed} pointerEvents="none">
-            <Text style={styles.loadFailedTitle}>
-              The video comes back when the export is finished
-            </Text>
-          </View>
-        )}
-        {loadFailed && duration <= 0 && (
-          <View style={styles.loadFailed} pointerEvents="none">
-            <Text style={styles.loadFailedTitle}>
-              This video can&apos;t be played on this phone
-            </Text>
-            <Text style={styles.loadFailedText}>
-              The file may be damaged or in a format the phone can&apos;t
-              read. Try saving it again (for example as a normal MP4) and
-              import it again.
-            </Text>
-          </View>
         )}
       </View>
     );
@@ -1412,6 +1812,7 @@ export default function VideoPreview({
           currentTime={currentTime}
           isPlaying={isPlaying}
           speed={playbackSpeed}
+          slowParts={dubAudio?.slowParts}
         />
         <View
           style={{
@@ -1494,13 +1895,61 @@ export default function VideoPreview({
         >
           {/* eslint-disable-next-line react-hooks/refs */}
           {videoOverlay?.({
-            currentTime,
+            // During a freeze subtitles and layers go on.
+            currentTime: playback.holdTime ?? currentTime,
             rect: zoomedRect,
             mainRect: zoomedMainRect,
             isPlaying,
             blurTarget: liveBlur ? blurTargetRef : null,
           })}
         </Animated.View>
+
+        {/* Over the whole player area: inside the picture it was mirrored
+            with it (⇋) and squeezed into a narrow video. */}
+        {card && !locked && (
+          <View style={styles.preparing} pointerEvents="none">
+            <View style={styles.preparingRow}>
+              <ActivityIndicator color="#38BDF8" size="small" />
+              <Text style={styles.preparingTitle}>{card.title}</Text>
+              <Text style={styles.preparingTitle}>
+                {Math.round(card.progress * 100)}%
+              </Text>
+            </View>
+            <View style={styles.preparingTrack}>
+              <View
+                style={[
+                  styles.preparingFill,
+                  { width: `${Math.round(card.progress * 100)}%` },
+                ]}
+              />
+            </View>
+            {waitingToPlay && isPreparing && (
+              <Text style={styles.preparingText}>
+                It plays by itself when it&apos;s ready.
+              </Text>
+            )}
+          </View>
+        )}
+
+        {playerRepair.waiting && (
+          <View style={styles.loadFailed} pointerEvents="none">
+            <Text style={styles.loadFailedTitle}>
+              The video comes back when the export is finished
+            </Text>
+          </View>
+        )}
+        {failedUri === videoUri && duration <= 0 && !isPreparing && (
+          <View style={styles.loadFailed} pointerEvents="none">
+            <Text style={styles.loadFailedTitle}>
+              This video can&apos;t be played on this phone
+            </Text>
+            <Text style={styles.loadFailedText}>
+              The file may be damaged or in a format the phone can&apos;t read.
+              Try saving it again (for example as a normal MP4) and import it
+              again.
+            </Text>
+          </View>
+        )}
 
         {/* Zoom (view only: the exported video is not zoomed). */}
         <View style={styles.zoomBar}>
@@ -1580,7 +2029,7 @@ export default function VideoPreview({
 
         <View style={styles.timeRow}>
           <LiveTime
-            seconds={sourceToStrip(strip, currentTime)}
+            seconds={sourceToStrip(strip, shownTime)}
             setterRef={liveTimeRef}
             format={formatTime}
             style={styles.timeText}
@@ -1590,7 +2039,7 @@ export default function VideoPreview({
       </View>
 
       {aboveTimeline?.({
-        currentTime,
+        currentTime: shownTime,
         duration,
         dragFraction: ballDragging ? layerFraction : null,
       })}
@@ -1676,29 +2125,9 @@ export default function VideoPreview({
               ]}
             />
 
-            {/* ✂ Split parts (the strip shows only kept video): a line at
-                each join, the part under the playhead outlined. */}
-            {duration > 0 &&
-              shownParts.length > 1 &&
-              (() => {
-                const part = shownParts[partIndexAt(shownParts, currentTime)];
-                if (!part || part.deleted) return null;
-                const span = keptSpan(part);
-                const from = onStrip(span.from);
-                const to = onStrip(span.to);
-                return (
-                  <View
-                    pointerEvents="none"
-                    style={[
-                      styles.selectedPart,
-                      {
-                        left: `${from * 100}%`,
-                        width: `${(to - from) * 100}%`,
-                      },
-                    ]}
-                  />
-                );
-              })()}
+            {/* ✂ Split parts (the strip shows only kept video): rounded
+                parts with a blue border and a dark gap between them; the part
+                under the playhead has a yellow border. */}
             {duration > 0 &&
               shownParts
                 .filter((p) => !p.deleted)
@@ -1708,11 +2137,47 @@ export default function VideoPreview({
                     key={p.id}
                     pointerEvents="none"
                     style={[
-                      styles.splitLine,
+                      styles.splitGap,
                       { left: `${onStrip(keptSpan(p).from) * 100}%` },
                     ]}
-                  />
+                  >
+                    <View style={styles.gapHalf}>
+                      <View style={[styles.partEdge, styles.partEdgeEnd]} />
+                    </View>
+                    <View style={styles.gapHalf}>
+                      <View style={[styles.partEdge, styles.partEdgeStart]} />
+                    </View>
+                  </View>
                 ))}
+            {duration > 0 &&
+              shownParts.length > 1 &&
+              shownParts.map((part, i) => {
+                if (part.deleted) return null;
+                const span = keptSpan(part);
+                const from = onStrip(span.from);
+                const to = onStrip(span.to);
+                return (
+                  <View
+                    key={part.id}
+                    pointerEvents="none"
+                    style={[
+                      styles.partOutline,
+                      {
+                        left: `${from * 100}%`,
+                        width: `${(to - from) * 100}%`,
+                      },
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.partBorder,
+                        i === partIndexAt(shownParts, currentTime) &&
+                          styles.partBorderSelected,
+                      ]}
+                    />
+                  </View>
+                );
+              })}
 
             {/* ✋ A part being moved: its place dimmed, the part following
                 the finger, and a yellow line where it will go. */}
@@ -1864,11 +2329,14 @@ export default function VideoPreview({
               })()}
           </View>
         ) : (
-          !isGeneratingFrames && (
-            <Text style={styles.emptyTimeline}>
-              Timeline previews are not available.
-            </Text>
-          )
+          // The strip's place, so the page doesn't move when they come.
+          <View style={[styles.timelineViewport, styles.emptyViewport]}>
+            {(framesFailed || failedUri === videoUri) && !isPreparing && (
+              <Text style={styles.emptyTimeline}>
+                Timeline previews are not available.
+              </Text>
+            )}
+          </View>
         )}
 
         <View style={styles.timelineFooter}>
@@ -1932,6 +2400,43 @@ function LiveTime({
 }
 
 const styles = StyleSheet.create({
+  preparing: {
+    position: "absolute",
+    bottom: 12,
+    alignSelf: "center",
+    width: 250,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 8,
+    borderRadius: 12,
+    backgroundColor: "rgba(16,16,20,0.88)",
+  },
+  preparingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  preparingTitle: {
+    color: "#FFFFFF",
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  preparingTrack: {
+    height: 4,
+    borderRadius: 2,
+    overflow: "hidden",
+    backgroundColor: "#3F3F46",
+  },
+  preparingFill: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#38BDF8",
+  },
+  preparingText: {
+    color: "#D4D4D8",
+    fontSize: 12,
+    textAlign: "center",
+  },
   loadFailed: {
     position: "absolute",
     top: 0,
@@ -2114,6 +2619,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   timelineHeader: {
+    minHeight: 22, // the "Generating frames..." wheel must not push the page
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -2132,6 +2638,10 @@ const styles = StyleSheet.create({
   loadingText: {
     color: "#A0A0A8",
     fontSize: 11,
+  },
+  emptyViewport: {
+    alignItems: "center",
+    justifyContent: "center",
   },
   timelineViewport: {
     height: 62,
@@ -2170,14 +2680,19 @@ const styles = StyleSheet.create({
     borderBottomWidth: 2,
     borderColor: C.primary,
   },
-  selectedPart: {
+  partOutline: {
     position: "absolute",
-    top: 3,
-    bottom: 3,
-    borderWidth: 2,
-    borderRadius: 4,
-    borderColor: "#FBBF24",
+    top: 0,
+    bottom: 0,
+    paddingHorizontal: PART_GAP / 2,
   },
+  partBorder: {
+    flex: 1,
+    borderWidth: 2,
+    borderRadius: PART_RADIUS,
+    borderColor: "#38BDF8",
+  },
+  partBorderSelected: { borderColor: "#FBBF24" },
   partHandleTouch: {
     position: "absolute",
     top: 0,
@@ -2224,17 +2739,28 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     backgroundColor: "#FBBF24",
   },
-  splitLine: {
+  // The dark gap at a split, with the rounded corners of the parts beside
+  // it: each edge is a thick dark border around a rounded, see-through hole.
+  splitGap: {
     position: "absolute",
     top: 0,
     bottom: 0,
-    width: 3,
-    marginLeft: -1.5,
-    backgroundColor: "#FFFFFF",
-    borderLeftWidth: 0.5,
-    borderRightWidth: 0.5,
-    borderColor: "#000000",
+    width: PART_GAP + 2 * PART_RADIUS,
+    marginLeft: -(PART_GAP / 2 + PART_RADIUS),
+    flexDirection: "row",
   },
+  gapHalf: { flex: 1, overflow: "hidden" },
+  partEdge: {
+    position: "absolute",
+    top: -EDGE_BORDER,
+    bottom: -EDGE_BORDER,
+    width: 100,
+    borderWidth: EDGE_BORDER,
+    borderRadius: PART_RADIUS + EDGE_BORDER,
+    borderColor: "#101014", // as timelineContainer
+  },
+  partEdgeEnd: { right: PART_GAP / 2 - EDGE_BORDER },
+  partEdgeStart: { left: PART_GAP / 2 - EDGE_BORDER },
   handleTouchArea: {
     position: "absolute",
     top: 0,

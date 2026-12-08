@@ -176,8 +176,21 @@ const RECAP_SCHEMA = {
         required: ["start", "end", "scene", "burmese"],
       },
     },
+    skip: {
+      type: "array",
+      description:
+        "Stretches where the picture shows ONLY a logo, channel name, title card, advert or end screen. Empty if there are none.",
+      items: {
+        type: "object",
+        properties: {
+          start: { type: "number", description: "Start in seconds." },
+          end: { type: "number", description: "End in seconds." },
+        },
+        required: ["start", "end"],
+      },
+    },
   },
-  required: ["language", "segments"],
+  required: ["language", "segments", "skip"],
 };
 
 /**
@@ -214,13 +227,23 @@ export function recapPrompt(options: RecapOptions, duration: number): string {
     "points (a reveal, a key look or object): the video freezes there while the narrator",
     "adds a short comment, explanation or question to the viewer. For those lines set",
     '"freeze" to 3-6 (seconds) and "start" to the exact moment; for all other lines "freeze" is 0.',
-    "Keep names of people and places.",
+    "A commentary is EXTRA: it takes no time of the video. After the freeze the video goes on",
+    "from the same moment, so also write a normal line (freeze 0) with the same start that",
+    "tells the scene that follows, until the next line.",
+    "Keep the names of people and places in the story.",
+    "The video may carry the name, logo, watermark, website or social account of the channel",
+    "that uploaded it, or ask to like, subscribe or follow. That is NOT part of the story:",
+    "never mention, read out or describe any of it, and write no lines about it.",
+    'In "skip", list the start and end (seconds) of every stretch where the picture shows ONLY',
+    "such a logo, channel name, title card, advert or end screen and nothing of the story,",
+    "and write no lines for those stretches. A small logo in a corner of a normal scene does",
+    'not count. If there are none, "skip" is [].',
     options.tone?.trim()
       ? `Tone wished by the creator: ${options.tone.trim()}.`
       : "",
     "For each line also give, in English, a few words about what is on screen.",
     "Answer only with JSON in this shape:",
-    '{"language": "Chinese", "segments": [{"start": 0.0, "end": 4.0, "scene": "...", "burmese": "..."}]}',
+    '{"language": "Chinese", "segments": [{"start": 0.0, "end": 4.0, "scene": "...", "burmese": "..."}], "skip": []}',
   ]
     .filter(Boolean)
     .join(" ");
@@ -404,6 +427,43 @@ export function parseTime(value: unknown): number {
 
 const round = (value: number) => Math.round(value * 100) / 100;
 
+/** Shorter "only a logo" stretches aren't worth a cut. */
+const MIN_SKIP = 0.5;
+/** More than this much of the video can't be only logos: not believed. */
+const MAX_SKIP_SHARE = 0.4;
+
+/** The stretches that show only a logo / channel name, clean and in order. */
+export function parseSkip(
+  value: unknown,
+  duration: number,
+): { start: number; end: number }[] {
+  if (!Array.isArray(value)) return [];
+  const ranges = value
+    .map((item) => {
+      const r = (item ?? {}) as Record<string, unknown>;
+      return {
+        start: round(Math.max(0, parseTime(r.start))),
+        end: round(Math.min(duration, parseTime(r.end))),
+      };
+    })
+    .filter((r) => r.end - r.start >= MIN_SKIP)
+    .sort((a, b) => a.start - b.start);
+  const merged: { start: number; end: number }[] = [];
+  for (const r of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && r.start <= last.end + MIN_SKIP)
+      last.end = Math.max(last.end, r.end);
+    else merged.push(r);
+  }
+  const total = merged.reduce((n, r) => n + r.end - r.start, 0);
+  return total > duration * MAX_SKIP_SHARE ? [] : merged;
+}
+
+/** A commentary with more silent video (s) after it becomes a normal line. */
+const MAX_SILENT_AFTER_FREEZE = 2;
+/** Such a line lasts this long at most (s). */
+const MAX_SCENE_LINE = 8;
+
 /**
  * Read Gemini's answer into clean, ordered, non-overlapping lines inside
  * the audio's length. Throws GeminiError when the answer is unusable.
@@ -412,7 +472,11 @@ export function parseTranscribeResponse(
   response: unknown,
   duration: number,
   makeId: (index: number) => string = (i) => `line-${i + 1}`,
-): { language: string; segments: DubSegment[] } {
+): {
+  language: string;
+  segments: DubSegment[];
+  skip: { start: number; end: number }[];
+} {
   const r = response as {
     candidates?: {
       content?: { parts?: { text?: string; thought?: boolean }[] };
@@ -443,7 +507,7 @@ export function parseTranscribeResponse(
     );
   }
 
-  let data: { language?: unknown; segments?: unknown };
+  let data: { language?: unknown; segments?: unknown; skip?: unknown };
   try {
     // Plain-JSON mode sometimes wraps the JSON in ``` fences.
     data = JSON.parse(
@@ -487,17 +551,32 @@ export function parseTranscribeResponse(
       };
     })
     .filter((s) => Number.isFinite(s.start) && s.burmese.length > 0)
-    .sort((a, b) => a.start - b.start);
+    // (At the same moment: first the freeze, then the scene goes on.)
+    .sort((a, b) => a.start - b.start || b.freeze - a.freeze);
+  const skip = parseSkip(data.skip, duration);
   const voiced = smoothSpeakers(cleaned);
 
   const segments: DubSegment[] = [];
   voiced.forEach((s, i) => {
-    const start = Math.max(0, Math.min(s.start, duration));
+    let start = Math.max(0, Math.min(s.start, duration));
+    // At the moment of a freeze: after it (not two voices at once).
+    const before = segments[segments.length - 1];
+    if (before?.freeze) start = Math.max(start, before.end);
     const next = voiced[i + 1];
     let end = Number.isFinite(s.end) && s.end > start ? s.end : start + 2;
     if (next) end = Math.min(end, Math.max(start + 0.3, next.start));
     end = Math.min(end, duration);
-    if (s.freeze > 0) {
+    // Until when nobody else speaks (or a logo scene begins).
+    const free = Math.min(
+      next?.start ?? duration,
+      duration,
+      ...skip.filter((r) => r.end > start).map((r) => r.start),
+    );
+    if (s.freeze > 0 && free - start > MAX_SILENT_AFTER_FREEZE) {
+      // Gemini made the only line of a whole scene a commentary: after the
+      // freeze that scene had no voice and no subtitle. A normal line then.
+      end = Math.min(free, start + MAX_SCENE_LINE);
+    } else if (s.freeze > 0) {
       // A commentary: the video freezes at `start` while it is said.
       segments.push({
         id: makeId(segments.length),
@@ -526,5 +605,6 @@ export function parseTranscribeResponse(
         ? data.language.trim()
         : "Unknown",
     segments,
+    skip,
   };
 }

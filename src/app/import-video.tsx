@@ -53,14 +53,14 @@ export default function ImportVideoScreen() {
       // Saved: the picker's temporary copy is gone, so it can't be saved twice.
       setVideo(null);
 
-      // AI Dub runs by itself the first time this video is opened in the editor.
+      // The Default Edit is added the first time this video is opened.
       await saveAppSetting(`autoDub:${project.id}`, "1").catch(() => {});
 
       Alert.alert(
         "Project Saved",
         `${project.name} has been saved. When you open it, the Default Edit ` +
-          "(transitions and zoom-in freezes) is applied and AI Dub translates it into " +
-          "Burmese with the Burmese voice automatically (AI Dub needs your Gemini key).",
+          "(transitions and zoom-in freezes) is added. For Burmese, choose " +
+          "Translate dialogue or Suggest story in AI Dub (needs your Gemini key).",
         [
           { text: "Later", style: "cancel" },
           {

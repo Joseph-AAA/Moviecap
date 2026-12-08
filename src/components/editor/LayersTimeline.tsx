@@ -10,9 +10,16 @@ import {
 
 import { MovieCapColors as C } from "@/constants/theme";
 import { MIN_LAYER_SECONDS, packLanes } from "@/services/timeline/layers";
+import {
+  outputDuration,
+  outputToSource,
+  sourceToOutput,
+  type SlowPart,
+} from "@/services/timeline/stretch";
 
 const ROW_HEIGHT = 30;
 const ROW_GAP = 4;
+const NO_SLOW_PARTS: SlowPart[] = [];
 
 /** One bar: a blur, a text, ... */
 export interface TimelineBar {
@@ -33,7 +40,9 @@ const clampTimes = (start: number, end: number, duration: number) => {
  * LAYERS timeline: every layer (blur, text, ...) as a coloured bar at the
  * time it shows. Tap a bar to pick it, drag it sideways to move it in
  * time, drag its ends to make it shorter/longer. Bars that overlap in time
- * get their own rows.
+ * get their own rows. Places are the FINISHED video's times (`slowParts`:
+ * freezes and slowed parts take more space, cuts none), so the white line
+ * never stands still; layers themselves keep source times.
  */
 export default function LayersTimeline({
   bars,
@@ -44,7 +53,10 @@ export default function LayersTimeline({
   onChangeTimes,
   onDraggingChange,
   dragFraction,
+  slowParts = NO_SLOW_PARTS,
 }: {
+  /** Freezes, slowed and cut parts of the voice (source times). */
+  slowParts?: SlowPart[];
   bars: TimelineBar[];
   duration: number;
   currentTime: number;
@@ -58,6 +70,7 @@ export default function LayersTimeline({
   const [width, setWidth] = useState(0);
   if (bars.length === 0 || duration <= 0) return null;
   const { lanes, rows } = packLanes(bars);
+  const total = outputDuration(duration, slowParts);
 
   return (
     <View style={styles.container}>
@@ -77,6 +90,7 @@ export default function LayersTimeline({
               row={lanes[bar.id] ?? 0}
               width={width}
               duration={duration}
+              slowParts={slowParts}
               isSelected={bar.id === selectedId}
               onSelect={onSelect}
               onChangeTimes={onChangeTimes}
@@ -91,7 +105,8 @@ export default function LayersTimeline({
               {
                 left: dragFraction
                   ? Animated.add(Animated.multiply(dragFraction, width), -1)
-                  : (currentTime / duration) * width - 1,
+                  : (sourceToOutput(currentTime, slowParts) / total) * width -
+                    1,
               },
             ]}
           />
@@ -108,6 +123,7 @@ function Bar({
   row,
   width,
   duration,
+  slowParts,
   isSelected,
   onSelect,
   onChangeTimes,
@@ -117,6 +133,7 @@ function Bar({
   row: number;
   width: number;
   duration: number;
+  slowParts: SlowPart[];
   isSelected: boolean;
   onSelect: (id: string | null) => void;
   onChangeTimes: (id: string, start: number, end: number) => void;
@@ -131,6 +148,7 @@ function Bar({
     bar,
     width,
     duration,
+    slowParts,
     onSelect,
     onChangeTimes,
     onDraggingChange,
@@ -140,6 +158,7 @@ function Bar({
       bar,
       width,
       duration,
+      slowParts,
       onSelect,
       onChangeTimes,
       onDraggingChange,
@@ -168,10 +187,21 @@ function Bar({
         latest.current.onDraggingChange?.(true);
       },
       onPanResponderMove: (_, g) => {
-        const { width: w, duration: d } = latest.current;
+        // Moved on the finished video's clock, saved as source times.
+        const {
+          width: w,
+          duration: sourceEnd,
+          slowParts: slow,
+        } = latest.current;
+        const d = outputDuration(sourceEnd, slow);
         const dt = (g.dx / Math.max(1, w)) * d;
-        const s = startRef.current;
-        const next =
+        const s = {
+          start: sourceToOutput(startRef.current.start, slow),
+          end: sourceToOutput(startRef.current.end, slow),
+        };
+        const toSource = (t: number) =>
+          t >= d - 0.001 ? sourceEnd : outputToSource(t, slow);
+        const moved =
           grip === "move"
             ? clampTimes(s.start + dt, s.end + dt, d)
             : grip === "start"
@@ -189,6 +219,12 @@ function Bar({
                     Math.max(s.end + dt, s.start + MIN_LAYER_SECONDS),
                   ),
                 };
+        // (An end that isn't dragged stays exactly where it was.)
+        const next = {
+          start:
+            grip === "end" ? startRef.current.start : toSource(moved.start),
+          end: grip === "start" ? startRef.current.end : toSource(moved.end),
+        };
         currentRef.current = next;
         setDrag(next);
       },
@@ -216,8 +252,11 @@ function Bar({
     move: makeResponder("move"),
   }));
 
-  const left = (times.start / duration) * width;
-  const barWidth = Math.max(16, ((times.end - times.start) / duration) * width);
+  const total = outputDuration(duration, slowParts);
+  const from = sourceToOutput(times.start, slowParts);
+  const to = sourceToOutput(times.end, slowParts);
+  const left = (from / total) * width;
+  const barWidth = Math.max(16, ((to - from) / total) * width);
 
   return (
     <View

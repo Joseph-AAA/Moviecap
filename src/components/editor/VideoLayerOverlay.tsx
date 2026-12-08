@@ -16,6 +16,7 @@ import {
   logoAspect,
   panCrop,
 } from "@/services/timeline/logoShape";
+import { clipTime, type SlowPart } from "@/services/timeline/stretch";
 import type { LogoCrop, VideoLayer } from "@/types/edit";
 
 type Patch = Pick<VideoLayer, "x" | "y" | "width">;
@@ -45,6 +46,7 @@ export default function VideoLayerOverlay({
   selectedId,
   isPlaying,
   speed = 1,
+  slowParts,
   onSelect,
   onCommit,
   onCrop,
@@ -59,6 +61,8 @@ export default function VideoLayerOverlay({
   isPlaying: boolean;
   /** Whole-video speed (1 = normal). */
   speed?: number;
+  /** ✂ Cut to voice: the clip plays on over the cuts. */
+  slowParts?: SlowPart[];
   onSelect: (id: string | null) => void;
   onCommit: (id: string, patch: Patch) => void;
   /** ✋ The part shown inside a ▢ / ◯ logo was dragged. */
@@ -92,6 +96,7 @@ export default function VideoLayerOverlay({
           currentTime={currentTime}
           isPlaying={isPlaying}
           speed={speed}
+          slowParts={slowParts}
           isActive={active.includes(i)}
           isEditing={i.id === selectedId && !isPlaying}
           canSelect={!isPlaying}
@@ -113,6 +118,7 @@ function ImageItem({
   currentTime,
   isPlaying,
   speed,
+  slowParts,
   isActive,
   isEditing,
   canSelect,
@@ -128,6 +134,7 @@ function ImageItem({
   currentTime: number;
   isPlaying: boolean;
   speed: number;
+  slowParts?: SlowPart[];
   isActive: boolean;
   isEditing: boolean;
   canSelect: boolean;
@@ -149,7 +156,10 @@ function ImageItem({
   });
   const fileTime = Math.max(
     0,
-    Math.min(layer.fileDuration, layer.offset + (currentTime - layer.start)),
+    Math.min(
+      layer.fileDuration,
+      layer.offset + clipTime(slowParts, layer.start, currentTime),
+    ),
   );
   useEffect(() => {
     player.volume = layer.hasAudio ? Math.max(0, Math.min(1, layer.volume)) : 0;

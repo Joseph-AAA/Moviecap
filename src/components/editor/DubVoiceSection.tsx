@@ -22,7 +22,8 @@ import {
   DUB_VOICES,
   SPEAKER_VOICES,
 } from "@/services/dub/geminiTts";
-import type { DubVoice } from "@/types/edit";
+import CutToVoice from "@/components/editor/CutToVoice";
+import type { CutSettings, DubVoice } from "@/types/edit";
 
 interface DubVoiceSectionProps {
   voice: DubVoice | null;
@@ -36,7 +37,12 @@ interface DubVoiceSectionProps {
   voiceVolume: number;
   onMake: (voiceName: string) => void;
   /** Lines edited since the voice was made: total, and how many need new words spoken. */
-  pending: { total: number; respeak: number };
+  pending: { total: number; respeak: number; cut?: boolean };
+  /** ✂ Cut to voice as chosen (null = off). */
+  cut: CutSettings | null;
+  /** Length of the original video (seconds). */
+  duration: number;
+  onCut: (cut: CutSettings | null) => void;
   /** Update the voice for the edited lines only. */
   onApplyChanges: () => void;
   /**
@@ -66,6 +72,9 @@ export default function DubVoiceSection({
   voiceVolume,
   onMake,
   pending,
+  cut,
+  duration,
+  onCut,
   onApplyChanges,
   typedCount = 0,
   onCancel,
@@ -222,9 +231,9 @@ export default function DubVoiceSection({
           </View>
           {typedFirst && (
             <Text style={styles.meta}>
-              {typedCount} new {typedCount === 1 ? "voice" : "voices"} · pick
-              a voice above, then Apply changes. No voice needed? Skip
-              it: your subtitles still show.
+              {typedCount} new {typedCount === 1 ? "voice" : "voices"} · pick a
+              voice above, then Apply changes. No voice needed? Skip it: your
+              subtitles still show.
             </Text>
           )}
           {changing && (
@@ -246,30 +255,46 @@ export default function DubVoiceSection({
         </View>
       )}
 
-      {voice && !busy && !changing && (voice.slowParts?.length ?? 0) > 0 && (
-        <Text style={styles.meta}>
-          🐢 Video slowed in {voice.slowParts!.length}{" "}
-          {voice.slowParts!.length === 1 ? "place" : "places"} so the voice fits
-          at normal speed (+
-          {voice
-            .slowParts!.reduce(
-              (sum, p) => sum + (p.end - p.start) * (1 / p.speed - 1),
-              0,
-            )
-            .toFixed(1)}{" "}
-          s)
-        </Text>
+      {voice && !busy && !changing && (
+        <CutToVoice
+          cut={cut}
+          voice={voice}
+          duration={duration}
+          waiting={pending.respeak > 0 && Boolean(pending.cut)}
+          onChange={onCut}
+        />
       )}
 
-      {voice && !busy && !changing && pending.total > 0 && (
+      {voice &&
+        !busy &&
+        !changing &&
+        !voice.cut &&
+        (voice.slowParts?.length ?? 0) > 0 && (
+          <Text style={styles.meta}>
+            🐢 Video slowed in {voice.slowParts!.length}{" "}
+            {voice.slowParts!.length === 1 ? "place" : "places"} so the voice
+            fits at normal speed (+
+            {voice
+              .slowParts!.reduce(
+                (sum, p) => sum + (p.end - p.start) * (1 / p.speed - 1),
+                0,
+              )
+              .toFixed(1)}{" "}
+            s)
+          </Text>
+        )}
+
+      {voice && !busy && !changing && (pending.total > 0 || pending.cut) && (
         <Pressable
           onPress={onApplyChanges}
           disabled={disabled}
           style={[styles.changesButton, disabled && { opacity: 0.5 }]}
         >
           <Text style={styles.makeText}>
-            🗣 Apply changes ({pending.total}{" "}
-            {pending.total === 1 ? "line" : "lines"})
+            🗣 Apply changes
+            {pending.total > 0
+              ? ` (${pending.total} ${pending.total === 1 ? "line" : "lines"})`
+              : ""}
           </Text>
           <Text style={styles.changesHint}>
             {pending.respeak > 0
