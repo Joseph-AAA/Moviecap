@@ -14,9 +14,12 @@ import AudioLayersPlayback from "@/components/editor/AudioLayersPlayback";
 import AudioPanel from "@/components/editor/AudioPanel";
 import { File } from "expo-file-system";
 import AddSubtitleModal from "@/components/editor/AddSubtitleModal";
-import { deleteWhenFree } from "@/services/render/activeRenders";
+import {
+  deleteWhenFree,
+  isExportRunning,
+} from "@/services/render/activeRenders";
 import CommentaryModal from "@/components/editor/CommentaryModal";
-import JoinProgressModal from "@/components/editor/JoinProgressModal";
+import ProgressModal from "@/components/editor/ProgressModal";
 import {
   JoinCancelledError,
   joinClipToMain,
@@ -1796,6 +1799,9 @@ export default function EditorScreen() {
   const [showEdited, setShowEdited] = useState(true);
   const [previewRun, setPreviewRun] = useState(0);
   const previewHandleRef = useRef<RenderHandle | null>(null);
+  // 🔒 An export runs: the video is paused and no preview is made.
+  const [exporting, setExporting] = useState(false);
+  const exportingRef = useRef(false);
   // Blur is NOT rendered into the preview: it's drawn live on top, so
   // moving, resizing or changing a blur never re-runs "Applying effects".
   // (Export still renders everything together.)
@@ -1860,7 +1866,13 @@ export default function EditorScreen() {
 
     let active = true;
     let handle: RenderHandle | null = null;
-    const timer = setTimeout(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const begin = () => {
+      // Never next to an export, a join or a move (one video chip).
+      if (exportingRef.current || isExportRunning()) {
+        timer = setTimeout(begin, 500);
+        return;
+      }
       // Same video and same cuts: the preview there is now goes on until the
       // new one is ready (playing never has to stop for it).
       const shown = editedPreviewRef.current;
@@ -1907,7 +1919,8 @@ export default function EditorScreen() {
             from: mainUri,
           });
         });
-    }, 700);
+    };
+    timer = setTimeout(begin, 700);
 
     return () => {
       active = false;
@@ -2050,6 +2063,20 @@ export default function EditorScreen() {
                 uri={showingEdited ? editedPreview.uri! : mainUri}
                 smooth={smoothPreview}
                 preparing={smoothPreparing ? editedPreview.progress : null}
+                updating={
+                  // (At 0 it may only be fetching a finished one.)
+                  wantsEditedPreview &&
+                  editedPreview.status === "rendering" &&
+                  editedPreview.progress > 0
+                    ? {
+                        title: showingEdited
+                          ? "Updating the preview"
+                          : "Applying effects",
+                        progress: editedPreview.progress,
+                      }
+                    : null
+                }
+                locked={exporting || joinProgress !== null}
                 onTrimChange={handleTrimChange}
                 onDraggingChange={handleDraggingChange}
                 onDurationLoaded={setVideoDuration}
@@ -2237,7 +2264,6 @@ export default function EditorScreen() {
               {wantsEditedPreview && (
                 <EditedPreviewBar
                   status={editedPreview.status}
-                  progress={editedPreview.progress}
                   showEdited={showEdited}
                   onShowEditedChange={setShowEdited}
                   smooth={smoothParts !== null}
@@ -2278,8 +2304,16 @@ export default function EditorScreen() {
                   videoDuration={videoDuration}
                   // Pause the background preview while exporting (CPU and the
                   // export's cleanup), then resume it.
-                  onExportStart={() => previewHandleRef.current?.cancel()}
-                  onExportEnd={() => setPreviewRun((n) => n + 1)}
+                  onExportStart={() => {
+                    exportingRef.current = true;
+                    setExporting(true);
+                    previewHandleRef.current?.cancel();
+                  }}
+                  onExportEnd={() => {
+                    exportingRef.current = false;
+                    setExporting(false);
+                    setPreviewRun((n) => n + 1);
+                  }}
                   prepareSubtitles={prepareSubtitles}
                   prepareLayers={prepareLayers}
                   onSpeedChange={(speed) =>
@@ -2495,8 +2529,10 @@ export default function EditorScreen() {
         onClose={() => setSubtitleAt(null)}
         onAdd={handleAddSubtitle}
       />
-      <JoinProgressModal
+      <ProgressModal
+        visible={joinProgress !== null}
         title={joinTitle}
+        hint="The whole video is saved again once. Please keep MovieCap open."
         progress={joinProgress}
         onCancel={() => joinCancelRef.current?.()}
       />

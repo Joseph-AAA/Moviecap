@@ -10,22 +10,30 @@ import {
 import { MovieCapColors as C } from "@/constants/theme";
 
 /**
- * "Joining videos… 45%" while ➕ Join to end of main video runs (or
- * "Moving parts…" while ✋ a moved part is saved).
+ * "Joining videos… 45%", "Moving parts… 45%" or "Exporting… 45%": work that
+ * must not be disturbed. Covers the whole page, only Cancel can be touched.
  */
-export default function JoinProgressModal({
-  title = "Joining videos…",
+export default function ProgressModal({
+  visible,
+  title,
+  hint,
   progress,
+  cancelling = false,
   onCancel,
 }: {
-  title?: string;
-  /** 0..1, or null = closed. */
+  visible: boolean;
+  title: string;
+  hint: string;
+  /** 0..1, or null: not known. */
   progress: number | null;
-  onCancel: () => void;
+  /** Cancel was tapped, it is stopping. */
+  cancelling?: boolean;
+  /** Left out: it can't be cancelled (a moment's work). */
+  onCancel?: () => void;
 }) {
   return (
     <Modal
-      visible={progress !== null}
+      visible={visible}
       transparent
       animationType="fade"
       onRequestClose={() => {}}
@@ -34,22 +42,27 @@ export default function JoinProgressModal({
         <View style={styles.sheet}>
           <ActivityIndicator size="large" color={C.primaryLight} />
           <Text style={styles.title}>
-            {title} {Math.round((progress ?? 0) * 100)}%
+            {title}
+            {progress !== null && ` ${Math.round(progress * 100)}%`}
           </Text>
-          <View style={styles.bar}>
-            <View
-              style={[
-                styles.fill,
-                { width: `${Math.round((progress ?? 0) * 100)}%` },
-              ]}
-            />
-          </View>
-          <Text style={styles.hint}>
-            The whole video is saved again once. Please keep MovieCap open.
-          </Text>
-          <Pressable onPress={onCancel} hitSlop={8}>
-            <Text style={styles.cancel}>Cancel</Text>
-          </Pressable>
+          {progress !== null && (
+            <View style={styles.bar}>
+              <View
+                style={[
+                  styles.fill,
+                  { width: `${Math.round(progress * 100)}%` },
+                ]}
+              />
+            </View>
+          )}
+          <Text style={styles.hint}>{hint}</Text>
+          {onCancel && (
+            <Pressable onPress={onCancel} disabled={cancelling} hitSlop={8}>
+              <Text style={styles.cancel}>
+                {cancelling ? "Cancelling…" : "Cancel"}
+              </Text>
+            </Pressable>
+          )}
         </View>
       </View>
     </Modal>

@@ -28,8 +28,12 @@ import { partIndexAt, partsOf } from "./parts.ts";
 
 const round = (v: number) => Math.round(v * 1000) / 1000;
 const same = (a: number, b: number) => Math.abs(a - b) < 0.0005;
-/** "Until the end" (a layer ending this close to the video's end). */
-const END_SLACK = 0.05;
+/**
+ * "Until the end" (a layer ending this close to the video's end). Every move
+ * or join saves the file again, a few hundredths of a second longer: after
+ * some moves a whole-video logo ended 0.07 s too early and was cut.
+ */
+const END_SLACK = 0.3;
 
 /** The parts after moving `partId` to place `toIndex` (0 = first). */
 export interface PartMove {
@@ -95,12 +99,12 @@ export function partMapper(
     const i = partIndexAt(from, t);
     return i === -1 ? t : round(t + shift[i]);
   };
-  /** null: keep it as it is (a layer lasting until the end). */
+  /** `untilEndStays`: a layer lasting until the end still does. */
   const range = (
     start: number,
     end: number,
     untilEndStays: boolean,
-  ): { start: number; end: number } | null => {
+  ): { start: number; end: number } => {
     const i = partIndexAt(from, start);
     if (i === -1) return { start, end };
     const j = Math.max(i, partIndexAt(from, Math.max(start, end - 0.0005)));
@@ -108,7 +112,8 @@ export function partMapper(
     let k = i;
     while (k < j && same(shift[k + 1], shift[i])) k++;
     if (k === j) return { start: round(start + shift[i]), end: round(end + shift[i]) };
-    if (untilEndStays && end >= duration - END_SLACK) return null;
+    if (untilEndStays && end >= duration - END_SLACK)
+      return { start, end: Math.max(end, duration) };
     return {
       start: round(start + shift[i]),
       end: round(Math.min(end, from[k].end) + shift[i]),
@@ -142,10 +147,10 @@ function moveLayers<T extends { start: number; end: number }>(
   items: T[] | undefined,
   map: Mapper,
 ): T[] | undefined {
-  return items?.map((item) => {
-    const r = map.range(item.start, item.end, true);
-    return r ? { ...item, ...r } : item;
-  });
+  return items?.map((item) => ({
+    ...item,
+    ...map.range(item.start, item.end, true),
+  }));
 }
 
 function moveTransitions(items: TransitionEffect[], map: Mapper) {
@@ -155,9 +160,7 @@ function moveTransitions(items: TransitionEffect[], map: Mapper) {
 function moveFreezes(items: FreezeEffect[], map: Mapper) {
   return items.map((f) => {
     const r = map.range(f.sourceTime, f.sourceTime + f.duration, false);
-    return r
-      ? { ...f, sourceTime: r.start, duration: round(r.end - r.start) }
-      : f;
+    return { ...f, sourceTime: r.start, duration: round(r.end - r.start) };
   });
 }
 

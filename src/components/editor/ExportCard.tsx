@@ -10,6 +10,7 @@ import {
   View,
 } from "react-native";
 
+import ProgressModal from "@/components/editor/ProgressModal";
 import { MovieCapColors as C } from "@/constants/theme";
 import { keepExportAlive } from "../../../modules/moviecap-ffmpeg";
 import {
@@ -75,7 +76,7 @@ const WHOLE_VIDEO_TOLERANCE = 0.25;
 /**
  * The ONE Export button. Always exports the trim selection as a new clip:
  * - with effects (cuts, transitions, freezes) when any are applied, via the
- *   FFmpeg renderer, with progress and Cancel;
+ *   FFmpeg renderer, with progress and Cancel (nothing else can be touched);
  * - otherwise a quick trim.
  * The original video is never changed.
  */
@@ -97,6 +98,14 @@ export default function ExportCard({
   // What to export: the video (picture + sound) or only its sound (.m4a).
   const [kind, setKind] = useState<"video" | "audio" | "text">("video");
   const renderRef = useRef<RenderHandle | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  // (Also while the subtitles are still being drawn: no render to stop yet.)
+  const cancelledRef = useRef(false);
+  const cancelExport = () => {
+    cancelledRef.current = true;
+    setCancelling(true);
+    renderRef.current?.cancel();
+  };
 
   const speed = config?.speed ?? 1;
   const withEffects = config !== null && exportNeedsRender(config);
@@ -243,7 +252,9 @@ export default function ExportCard({
     try {
       const handle = renderProjectAudio(projectId, config, setProgress, range);
       renderRef.current = handle;
-      audioDone(await handle.done);
+      const uri = await handle.done;
+      setProgress(null); // the window is gone before the question comes
+      audioDone(uri);
     } catch (error) {
       if (!(error instanceof RenderCancelledError)) {
         console.error("Audio export failed:", error);
@@ -306,6 +317,7 @@ export default function ExportCard({
           );
         }
       }
+      if (cancelledRef.current) throw new RenderCancelledError();
       const handle = renderProjectEdit(
         projectId,
         config,
@@ -315,7 +327,9 @@ export default function ExportCard({
         layers,
       );
       renderRef.current = handle;
-      done(await handle.done);
+      const uri = await handle.done;
+      setProgress(null); // the window is gone before the question comes
+      done(uri);
     } catch (error) {
       if (!(error instanceof RenderCancelledError)) {
         console.error("Render failed:", error);
@@ -338,6 +352,14 @@ export default function ExportCard({
     }
   };
 
+  /** The page is locked (and its video paused) until `work` is done. */
+  const runExport = (work: () => Promise<void>) => {
+    cancelledRef.current = false;
+    setCancelling(false);
+    onExportStart?.();
+    void work().finally(() => onExportEnd?.());
+  };
+
   const onExport = () => {
     if (isBusy) return;
     // An export started earlier (e.g. before leaving this page) still runs.
@@ -357,8 +379,7 @@ export default function ExportCard({
       return;
     }
     if (audioOnly) {
-      onExportStart?.();
-      void exportAudio().finally(() => onExportEnd?.());
+      runExport(exportAudio);
       return;
     }
     if (withEffects && !canRender) {
@@ -367,15 +388,15 @@ export default function ExportCard({
         "Install the latest app build to export effects. Export this part without effects instead?",
         [
           { text: "Cancel", style: "cancel" },
-          { text: "Export without effects", onPress: () => void exportQuick() },
+          {
+            text: "Export without effects",
+            onPress: () => runExport(exportQuick),
+          },
         ],
       );
       return;
     }
-    onExportStart?.();
-    void (withEffects ? exportWithEffects() : exportQuick()).finally(() =>
-      onExportEnd?.(),
-    );
+    runExport(withEffects ? exportWithEffects : exportQuick);
   };
 
   return (
@@ -482,80 +503,46 @@ export default function ExportCard({
         </View>
       )}
 
-      {progress !== null ? (
-        <View style={{ gap: 8 }}>
-          <View
-            style={{
-              height: 8,
-              borderRadius: 4,
-              backgroundColor: C.elevated,
-              overflow: "hidden",
-            }}
-          >
-            <View
-              style={{
-                width: `${Math.round(progress * 100)}%`,
-                height: "100%",
-                backgroundColor: C.primary,
-              }}
-            />
-          </View>
-          <View
-            style={{
-              flexDirection: "row",
-              justifyContent: "space-between",
-              alignItems: "center",
-            }}
-          >
-            <Text style={{ color: C.text, fontSize: 13 }}>
-              Rendering… {Math.round(progress * 100)}%
-            </Text>
-            <Pressable onPress={() => renderRef.current?.cancel()} hitSlop={8}>
-              <Text
-                style={{ color: C.danger, fontSize: 14, fontWeight: "600" }}
-              >
-                Cancel
-              </Text>
-            </Pressable>
-          </View>
-          <Text style={{ color: C.secondaryText, fontSize: 11 }}>
-            Keep MovieCap open while rendering.
-          </Text>
-        </View>
-      ) : (
-        <Pressable
-          onPress={onExport}
-          disabled={isBusy || length < MIN_EXPORT_SECONDS}
+      <ProgressModal
+        visible={isBusy}
+        title="Exporting…"
+        hint="You can use other apps meanwhile, but please don't close MovieCap."
+        progress={progress}
+        cancelling={cancelling}
+        onCancel={progress !== null ? cancelExport : undefined}
+      />
+      <Pressable
+        onPress={onExport}
+        disabled={isBusy || length < MIN_EXPORT_SECONDS}
+        style={{
+          minHeight: 48,
+          borderRadius: 10,
+          backgroundColor: C.primary,
+          alignItems: "center",
+          justifyContent: "center",
+          flexDirection: "row",
+          gap: 8,
+          opacity: isBusy || length < MIN_EXPORT_SECONDS ? 0.6 : 1,
+        }}
+      >
+        {isTrimming && <ActivityIndicator color="#fff" />}
+        <Text
           style={{
-            minHeight: 48,
-            borderRadius: 10,
-            backgroundColor: C.primary,
-            alignItems: "center",
-            justifyContent: "center",
-            flexDirection: "row",
-            gap: 8,
-            opacity: isBusy || length < MIN_EXPORT_SECONDS ? 0.6 : 1,
+            color: "#fff",
+            fontSize: 16,
+            fontWeight: "700",
+            textAlign: "center",
           }}
         >
-          {isTrimming && <ActivityIndicator color="#fff" />}
-          <Text
-            style={{
-              color: "#fff",
-              fontSize: 16,
-              fontWeight: "700",
-              textAlign: "center",
-            }}
-          >
-            {isTrimming
-              ? "Exporting…"
-              : textOnly
-                ? "Export subtitles (.txt)"
-                : audioOnly
-                  ? "Export audio"
-                  : "Export"}
-          </Text>
-        </Pressable>
-      )}
+          {isTrimming
+            ? "Exporting…"
+            : textOnly
+              ? "Export subtitles (.txt)"
+              : audioOnly
+                ? "Export audio"
+                : "Export"}
+        </Text>
+      </Pressable>
     </View>
   );
 }

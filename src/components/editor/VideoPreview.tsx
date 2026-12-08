@@ -77,6 +77,10 @@ interface VideoPreviewProps {
   smooth?: { parts: SlowPart[]; duration: number } | null;
   /** The smooth preview is being made (0-1): ▶ waits for it. null: no. */
   preparing?: number | null;
+  /** A preview is being made, playing goes on meanwhile. null: no. */
+  updating?: { title: string; progress: number } | null;
+  /** An export, join or move runs: nothing plays. */
+  locked?: boolean;
   /** Approximate live preview of timeline effects; null/undefined = none. */
   effectsPreview?: {
     freezes: FreezeEffect[];
@@ -222,6 +226,8 @@ export default function VideoPreview({
   seekRequest,
   smooth = null,
   preparing = null,
+  updating = null,
+  locked = false,
   effectsPreview,
   videoOverlay,
   aboveTimeline,
@@ -707,6 +713,18 @@ export default function VideoPreview({
     // Only when the making starts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPreparing]);
+  useEffect(() => {
+    if (!locked) return;
+    playback.cancelStart();
+    playback.stopHold();
+    player.pause();
+    playback.pauseVoice();
+    // (Not suddenly playing after a long export.)
+    const timer = setTimeout(() => setWaitingToPlay(false), 0);
+    return () => clearTimeout(timer);
+    // Only when the lock begins.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locked]);
   useEffect(() => {
     if (!waitingToPlay || isPreparing) return;
     const began = clockMs();
@@ -1740,6 +1758,12 @@ export default function VideoPreview({
     ),
   );
 
+  // The small card on the video while a preview is being made.
+  const card =
+    preparing !== null
+      ? { title: "Making a smooth preview", progress: preparing }
+      : updating;
+
   const mainPicture = (textureView: boolean) => {
     // The flip covers the freeze/transition preview too.
     const video = (
@@ -1882,24 +1906,24 @@ export default function VideoPreview({
 
         {/* Over the whole player area: inside the picture it was mirrored
             with it (⇋) and squeezed into a narrow video. */}
-        {isPreparing && (
+        {card && !locked && (
           <View style={styles.preparing} pointerEvents="none">
             <View style={styles.preparingRow}>
               <ActivityIndicator color="#38BDF8" size="small" />
-              <Text style={styles.preparingTitle}>Making a smooth preview</Text>
+              <Text style={styles.preparingTitle}>{card.title}</Text>
               <Text style={styles.preparingTitle}>
-                {Math.round((preparing ?? 0) * 100)}%
+                {Math.round(card.progress * 100)}%
               </Text>
             </View>
             <View style={styles.preparingTrack}>
               <View
                 style={[
                   styles.preparingFill,
-                  { width: `${Math.round((preparing ?? 0) * 100)}%` },
+                  { width: `${Math.round(card.progress * 100)}%` },
                 ]}
               />
             </View>
-            {waitingToPlay && (
+            {waitingToPlay && isPreparing && (
               <Text style={styles.preparingText}>
                 It plays by itself when it&apos;s ready.
               </Text>
