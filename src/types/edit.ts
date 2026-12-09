@@ -416,7 +416,7 @@ export interface DubVoice {
   }[];
   /** ✂ The Cut to voice setting this voice was placed with (missing = off). */
   cut?: CutSettings | null;
-  /** When each line is heard (OUTPUT times), only with Cut to voice. */
+  /** When each line's subtitle shows (OUTPUT times): while it is heard. Missing on older voices. */
   spoken?: Record<string, { start: number; end: number }>;
   /**
    * Voice pieces of DELETED lines (not in the track), kept so a restored

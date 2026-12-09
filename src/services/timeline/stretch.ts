@@ -377,6 +377,27 @@ export function planVoice(
 }
 
 /**
+ * When each subtitle is shown (OUTPUT times) for a voice placed by
+ * planVoice: from the moment its voice starts (a line that had to wait for
+ * the one before starts late too) until its own end, or until its voice
+ * ends if that is later; never after the next line's voice starts.
+ */
+export function shownTimes(
+  lines: { end: number; seconds: number }[],
+  placements: { at: number; speed: number }[],
+  slowParts: SlowPart[],
+): { start: number; end: number }[] {
+  return lines.map((line, i) => {
+    const start = placements[i].at;
+    const voiceEnd = start + line.seconds / placements[i].speed;
+    const ownEnd = sourceToOutput(line.end, slowParts);
+    const next = placements[i + 1]?.at ?? Infinity;
+    const end = Math.min(next, Math.max(voiceEnd, ownEnd));
+    return { start: round(start), end: round(Math.max(start + 0.1, end)) };
+  });
+}
+
+/**
  * How long the video must hold still at its end for a voice of `seconds`
  * starting at source time `start` with `room` s of video left (0 = none):
  * after slowing to MIN_VIDEO_SPEED and speeding the voice up to

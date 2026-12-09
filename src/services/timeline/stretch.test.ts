@@ -11,6 +11,7 @@ import {
   partsInRange,
   pausePart,
   planVoice,
+  shownTimes,
   setptsExpression,
   sourceToOutput,
   speedAt,
@@ -163,5 +164,36 @@ describe("commentary freezes inside an export range", () => {
     const inRange = partsInRange(parts, 0, 24.87);
     assert.equal(inRange[0].pause, true);
     assert.equal(inRange[1].pause, undefined);
+  });
+});
+
+describe("subtitle times follow the voice", () => {
+  it("a line that waits for a long line before it shows late too", () => {
+    // Line 1 is too long even after slowing: line 2 (at 3 s) has to wait.
+    const lines = [
+      { start: 0, end: 3, seconds: 10 },
+      { start: 3, end: 6, seconds: 1 },
+    ];
+    const plan = planVoice(lines, 20);
+    const shown = shownTimes(lines, plan.placements, plan.slowParts);
+    close(shown[1].start, plan.placements[1].at);
+    assert.ok(shown[1].start > sourceToOutput(3, plan.slowParts) + 0.5);
+    // Line 1 stays while its voice is heard, never into line 2.
+    const voiceEnd = plan.placements[0].at + 10 / plan.placements[0].speed;
+    assert.ok(Math.abs(shown[0].end - voiceEnd) < 0.001);
+    assert.ok(shown[0].end <= shown[1].start);
+  });
+
+  it("a short voice keeps the subtitle until the line's own end", () => {
+    const lines = [
+      { start: 1, end: 4, seconds: 1 },
+      { start: 5, end: 7, seconds: 1 },
+    ];
+    const plan = planVoice(lines, 10);
+    const shown = shownTimes(lines, plan.placements, plan.slowParts);
+    assert.deepEqual(shown, [
+      { start: 1, end: 4 },
+      { start: 5, end: 7 },
+    ]);
   });
 });

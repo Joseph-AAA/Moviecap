@@ -9,6 +9,7 @@ import {
   autoLineSeconds,
   deleteLine,
   keepTypedLines,
+  soundsRepeated,
   speakSeconds,
   typedLinePlan,
   typedStartAt,
@@ -328,5 +329,19 @@ describe("✏️ typed subtitles", () => {
       typed,
     ]);
     assert.deepEqual(out.map((s) => s.id), ["x", "t", "y"]);
+  });
+});
+
+describe("a voice line said twice", () => {
+  const text = "ဒီနေ့ သူ အလုပ်ကို စောစော သွားခဲ့တယ်"; // about 3 s
+  it("normal length: fine", () => {
+    assert.equal(soundsRepeated(text, speakSeconds(text)), false);
+    assert.equal(soundsRepeated(text, speakSeconds(text) * 1.4), false);
+  });
+  it("about twice as long: said twice", () => {
+    assert.equal(soundsRepeated(text, speakSeconds(text) * 2 + 0.5), true);
+  });
+  it("a very short line is not flagged for a small pause", () => {
+    assert.equal(soundsRepeated("ဟုတ်", 2), false);
   });
 });
