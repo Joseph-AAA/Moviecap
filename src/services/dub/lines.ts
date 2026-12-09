@@ -116,6 +116,16 @@ export function speakSeconds(text: string): number {
   return Math.round((t.length / rate + 0.3) * 10) / 10;
 }
 
+/**
+ * A spoken line far longer than its words need: Gemini most likely said it
+ * twice (or added words). It is then asked once more.
+ */
+export function soundsRepeated(text: string, seconds: number): boolean {
+  const expected = speakSeconds(text);
+  if (expected <= 0) return false;
+  return seconds > Math.max(expected * 1.5, expected + 2);
+}
+
 /** Length chosen by "Auto" for a typed line: its voice plus a little. */
 export function autoLineSeconds(text: string): number {
   const s = speakSeconds(text);

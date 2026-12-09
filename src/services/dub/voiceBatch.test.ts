@@ -73,6 +73,19 @@ describe("cutting a group at the pauses", () => {
     assert.ok(Math.abs(seconds[1] - 2.1) < 0.15, `line 2 ${seconds[1]}`);
     assert.equal(pieces![2][1], samples.length);
   });
+  it("a short pause between lines wins over a longer pause inside a line", () => {
+    // As heard on the phone: line 1 (52 letters) 2.9 s, a 0.2 s pause, then
+    // line 2 (91 letters) with a 0.35 s pause inside it.
+    const samples = speech([
+      { talk: 2.9, gap: 0.2 },
+      { talk: 1.5, gap: 0.35 },
+      { talk: 3.4, gap: 0 },
+    ]);
+    const pieces = splitAtPauses(samples, RATE, 2, [52, 91]);
+    assert.ok(pieces, "split found");
+    const first = (pieces![0][1] - pieces![0][0]) / RATE;
+    assert.ok(Math.abs(first - 3.0) < 0.15, `line 1 ${first}`);
+  });
   it("gives up (one by one instead) when the pauses don't fit the lines", () => {
     // 3 lines but only one clear pause.
     const samples = speech([

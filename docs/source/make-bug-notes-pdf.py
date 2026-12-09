@@ -274,6 +274,72 @@ bugs = [
         lesson="A simple rule can fail at the edges. Test items that cross a border. The first explanation, 'this part has no voice "
                "line', was probably wrong too: check the data before you say that something is normal.",
     ),
+    dict(
+        n=22, title="A tool did nothing for 26 seconds while the video played", commit="a11512b",
+        problem="Apply Default was tapped while the video was playing. The change came 26 seconds later, or after pausing.",
+        found="We measured on the phone. In the development build one redraw of the player took about 150 ms, and it was redrawn 10 times "
+              "a second. That is more work than one second has room for.",
+        cause="The JavaScript thread was always busy, so the answer from the database had to wait. The page showed the change only after "
+              "it was saved.",
+        fix="Show the change at once and save it in the background. Redraw the player about 4 times a second while it plays. "
+            "The old preview also plays on until the new one is ready: the stop went from about 3 s to 0.7 s.",
+        lesson="JavaScript does one thing at a time. If drawing fills all its time, everything else waits. Show the result first, save after.",
+    ),
+    dict(
+        n=23, title="A freeze of Default Edit was black", commit="a11512b",
+        problem="Some freezes showed a black picture for seconds instead of the scene.",
+        found="We looked at the video picture by picture: at some scene changes there was one single black picture.",
+        cause="The freeze held exactly the first picture of the scene. One black picture is too short to see in a playing video, but a "
+              "freeze holds it for seconds.",
+        fix="The freeze takes the picture 0.1 s later. We checked an exported video: no freeze was black.",
+        lesson="Real videos are not perfect. Do not trust the first picture after a cut.",
+    ),
+    dict(
+        n=24, title="Green pictures after moving a part", commit="a11512b, 9fe8415",
+        problem="After a part was moved, some small pictures on the Trim strip were solid green. A freeze could be green too.",
+        found="We copied the moved video to the computer and checked it: it was healthy. The phone log showed no error either. So only "
+              "the phone's way of taking single pictures failed.",
+        cause="A video stores a full picture (a <b>key frame</b>) only sometimes, and small changes between them. For videos that our app "
+              "wrote, this phone gave green for some pictures between two key frames.",
+        fix="Our videos have a key frame every second, so the app now takes these pictures at whole seconds.",
+        lesson="'No error' does not mean 'correct'. Test the file and the tool that reads it separately, to see which one is wrong.",
+    ),
+    dict(
+        n=25, title="'This video can't be played', but the video was fine", commit="9fe8415",
+        problem="After a part was moved, the screen said the video can't be played. When the preview reached 100%, everything worked.",
+        found="Our log had a line 'loaded' for the finished preview, but never for the moved video. The library's code showed that "
+              "'loaded' is sent only once. After the fix, a new log line proved it: <i>loaded, but the event was missed</i>.",
+        cause="The phone was so busy that the video was loaded <b>before</b> the page started to listen. The page waited 20 seconds and "
+              "then showed the error.",
+        fix="The page still listens, but it also asks the player: 'do you have a video now?'. While a preview is being made, "
+            "a small progress card is shown and this error can't appear.",
+        lesson="An event can come before you listen. This is a <b>race condition</b>. We had seen this message before and thought it only "
+               "happened during development. That was wrong: check such guesses too.",
+    ),
+    dict(
+        n=26, title="After several moves, the logo was only in one part", commit="fc29071",
+        problem="In a test, a logo, a blur and a text covered the whole video. After the third move they covered only the last part.",
+        found="We saw it in a screenshot while testing something else. The log showed the video's length growing: "
+              "59.56 s, 59.57 s, 59.63 s.",
+        cause="Every move saves the video again, and the new file is a tiny bit longer. The rule 'this layer lasts until the end' allowed "
+              "only 0.05 s of difference. After some moves the difference was bigger, so the logo was cut like a short layer.",
+        fix="The rule allows 0.3 s, and such a layer is made as long as the video again at each move, so the difference can't grow. "
+            "A test moves a part 10 times. It fails with the old limit and passes now.",
+        lesson="Small errors add up when an action is repeated. Test an action many times, not only once.",
+    ),
+    dict(
+        n=27, title="Suggest story: 6 seconds without voice and subtitle", commit="39e7929",
+        problem="In a new story the voice and the subtitles were missing from about second 18 to 24.",
+        found="We read the saved lines in the phone's database. Nothing was lost: the line for that scene was there, but it was marked "
+              "as a <b>commentary</b>.",
+        cause="A commentary freezes the picture while it is spoken. Gemini used it for the only line of a whole scene. After the freeze "
+              "the scene played, and no line was left for it.",
+        fix="If a commentary would leave more than 2 s of silence, the app makes it a normal line. Gemini is also told to write a line "
+            "for the scene after a freeze. Tests use the times from this video; a new answer from Gemini was not checked yet "
+            "when this was written.",
+        lesson="Do not trust the answer of an AI or a server without checking it. Better instructions help, but the app must also "
+               "handle an answer that does not follow them.",
+    ),
 ]
 story = []
 
@@ -283,7 +349,7 @@ story += [
     P("MovieCap: Bugs We Fixed", title),
     P("How each problem was found, why it happened, how it was fixed, and what it teaches", sub),
     Spacer(1, 8 * mm),
-    P("Learning notes, December 2026 (3 to 7 Dec). Written in simple English for interview practice.", sub),
+    P("Learning notes, December 2026 (3 to 9 Dec). Written in simple English for interview practice.", sub),
     Spacer(1, 12 * mm),
     P("<b>How to use these notes</b>", h2),
     *B([
@@ -302,6 +368,7 @@ story += [
         f"Part B: The bug stories ({len(bugs)})",
         "Part C: A simple debugging checklist",
         "Part D: Telling a bug story in an interview",
+        "Part E: What we made smoother on 9 Dec",
     ]),
     PageBreak(),
 ]
@@ -443,7 +510,7 @@ story += [
         "<b>Make it happen again.</b> Find the smallest steps that always show the bug (e.g. 'only videos with My Default').",
         "<b>Compare a working case with a broken one.</b> Reels worked, the 10-minute video did not (bug 10).",
         "<b>Look at the logs.</b> Metro for app messages, logcat for the player and Android (Part A).",
-        "<b>Look at the real data.</b> Copy the file or database from the phone and inspect it (bugs 10, 11, 21).",
+        "<b>Look at the real data.</b> Copy the file or database from the phone and inspect it (bugs 10, 11, 21, 24, 27).",
         "<b>Measure.</b> Times, sizes, counts (39 reloads, 196 pieces, 29 dp). Numbers beat guesses (bugs 2, 8, 13).",
         "<b>Form one guess and test it.</b> If the fix does not remove the error, the guess was wrong (bugs 11, 15).",
         "<b>Fix the cause, not the symptom.</b> Then add a test if possible, check nothing else broke, and read the log again (bug 20).",
@@ -455,7 +522,10 @@ story += [
         "<b>Missing await</b> on a function that returns a Promise (bug 11).",
         "<b>Values that bounce</b> between the app and a native library (bugs 1, 7).",
         "<b>Loops</b> where event A triggers B and B triggers A (bug 2).",
-        "<b>Too many redraws</b> in React during gestures (bug 5).",
+        "<b>Too many redraws</b> in React during gestures (bug 5) or while playing (bug 22).",
+        "<b>An event that comes before you listen</b> (bug 25).",
+        "<b>Small differences that add up</b> (bug 26).",
+        "<b>An AI answer that was not checked</b> (bug 27).",
         "<b>Two values that must change in the same frame</b> (bug 6).",
         "<b>Unusual input files</b>: different format, size or shape (bugs 10, 12).",
         "<b>Different phones / Android versions</b> (bug 9).",
@@ -490,12 +560,56 @@ story += [
         "<b>\"How do you know the export is not affected?\"</b> (bug 13) The changes are options used only by the preview; the "
         "export code path still uses one piece at a time and the full final encode. Tests check the command lines.",
         "<b>\"What would you do next?\"</b> Find bug 14's component with the logger.",
-        "<b>\"How do you stop old bugs from coming back?\"</b> Automatic tests. The project has 241 (on 7 Dec), and some of them "
-        "copy real bugs, such as 18 and 21.",
+        "<b>\"How do you stop old bugs from coming back?\"</b> Automatic tests. The project has 274 (on 9 Dec), and some of them "
+        "copy real bugs, such as 18, 21, 26 and 27.",
     ]),
     Spacer(1, 6 * mm),
     P("Practice idea: each day, pick one bug and explain it out loud in one minute, without reading. "
       "Then open the commit on GitHub and find the lines that fixed it.", note),
+    PageBreak(),
+]
+
+# ---------------- Part E ----------------
+smoother = [
+    ["Where", "Before", "Now"],
+    ["Tools while the video plays", "A change could wait 26 s or more", "It shows at once and is saved in the background"],
+    ["A new effects preview", "The video stopped for about 3 s", "The old preview plays on; one stop of about 0.7 s"],
+    ["Making a smooth preview", "A dark screen over the video", "A small card with a progress bar; the picture stays visible"],
+    ["Applying effects", "A line of text under the video", "The same small card; you can keep playing and editing"],
+    ["Export", "You could still play and edit, and that could disturb the export",
+     "A card over the page: only Cancel works, and the video pauses"],
+    ["Cancel an export", "Did nothing while the subtitles were being drawn", "Should work then too (changed in the code, not tried on the phone at that moment yet)"],
+    ["Export and preview together", "Both could run and fight for the phone's video hardware", "The preview waits until the export is finished"],
+    ["Trim strip", "Disappeared for a moment after a move, and the page jumped", "Keeps its place until the pictures come"],
+    ["Split parts", "Hard to see where one part ends", "Round corners and a blue border; the selected part is yellow"],
+    ["AI Dub after an import", "Started by itself", "You choose Translate dialogue or Suggest story first"],
+]
+e = Table(
+    [smoother[0]] + [[P(f"<b>{r[0]}</b>", cell), P(r[1], cell), P(r[2], cell)] for r in smoother[1:]],
+    colWidths=[42 * mm, 60 * mm, 65 * mm],
+)
+e.setStyle(TableStyle([
+    ("BACKGROUND", (0, 0), (-1, 0), PURPLE),
+    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+    ("FONTSIZE", (0, 0), (-1, -1), 9),
+    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D1D5DB")),
+    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F9FAFB")]),
+]))
+story += [
+    P("Part E: What we made smoother on 9 Dec", h1),
+    P("Not everything here was a bug. Some of it worked, but did not feel good. We tested on the real phone (a Galaxy A05s): "
+      "we tapped, took screenshots, read the log, and looked at the files the app made."),
+    e,
+    Spacer(1, 4 * mm),
+    P("How we decided what to lock", h2),
+    *B([
+        "<b>Lock the page</b> when the work must not be disturbed and the user waits for a result: export, join, move.",
+        "<b>Do not lock</b> when the work is only a preview. It runs after many small changes, and it can be made again at any time.",
+    ]),
+    P("In an interview: \"I worried that using other tools during an export could cause bugs. We locked the page for exports, "
+      "but not for previews, because a lock there would stop the user after every small change.\"", note),
 ]
 
 

@@ -1569,8 +1569,9 @@ export default function EditorScreen() {
         const lines = wraps[splitKey(s, look)];
         const parts = lines ? groupIntoParts(lines) : [s.text];
         const texts = parts.length ? parts : [s.text];
-        // ✂ Cut to voice: shown exactly while the line is spoken (an edited
-        // line: at its own times until the changes are applied).
+        // Shown while the line is heard (a line that waits for the one
+        // before shows late too; an edited line: at its own times until the
+        // changes are applied). Older voices: at the line's own times.
         const placed = dub?.voice?.lines?.[s.id];
         const spoken = dub?.voice?.spoken?.[s.id];
         if (

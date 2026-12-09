@@ -23,9 +23,9 @@ import {
   type TtsApi,
 } from "@/services/dub/geminiTts";
 import { createProjectDirectory } from "@/services/videoStorage";
-import { voiceChanges } from "@/services/dub/lines";
+import { soundsRepeated, voiceChanges } from "@/services/dub/lines";
 import { planCutVoice } from "@/services/timeline/cutPlan";
-import { planVoice } from "@/services/timeline/stretch";
+import { planVoice, shownTimes } from "@/services/timeline/stretch";
 import {
   groupLines,
   groupText,
@@ -46,6 +46,8 @@ export class VoiceCancelledError extends Error {
   }
 }
 
+/** How long a piece of voice lasts (s). */
+const seconds = (pcm: Pcm) => pcm.samples.length / pcm.sampleRate;
 const toFsPath = (uri: string) => decodeURI(uri.replace(/^file:\/\//, ""));
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
@@ -499,13 +501,18 @@ export function makeBurmeseVoice(
       // One line on its own (also the fallback when a group can't be cut).
       const speakOne = async (item: (typeof groups)[number][number]) => {
         try {
-          const pcm = await speakLine(
-            item.text,
-            item.voice,
-            apiKey,
-            abort.signal,
-            onStatus,
-          );
+          const say = () =>
+            speakLine(item.text, item.voice, apiKey, abort.signal, onStatus);
+          let pcm = await say();
+          // Far too long for its words: Gemini likely said it twice. Asked
+          // once more; the shorter answer is kept.
+          if (soundsRepeated(item.text, seconds(pcm))) {
+            console.log(
+              `Voice line ${item.segment.id} is ${seconds(pcm).toFixed(1)} s, too long: asked again`,
+            );
+            const again = await say();
+            if (seconds(again) < seconds(pcm)) pcm = again;
+          }
           await savePiece(item.segment, item.voice, pcm);
         } catch (error) {
           lineFailed(error);
@@ -539,6 +546,14 @@ export function makeBurmeseVoice(
           console.log(
             `Voice group of ${group.length} lines: ${cut ? "cut OK" : "fallback, one by one"}`,
           );
+          // A piece far too long for its words: a line said twice, or the
+          // cut is wrong (its neighbour then misses words): one by one.
+          if (
+            cut?.some((pcm, i) => soundsRepeated(group[i].text, seconds(pcm)))
+          ) {
+            console.log("Voice group: a piece is too long, one by one");
+            cut = null;
+          }
           if (cut) {
             for (let i = 0; i < group.length; i++)
               await savePiece(group[i].segment, group[i].voice, cut[i]);
@@ -688,6 +703,9 @@ export function makeBurmeseVoice(
         }
       }
 
+      const shown =
+        cutPlan?.spoken ??
+        shownTimes(spokenLines, plan.placements, plan.slowParts);
       if (failed > 0)
         console.warn(`${failed} line(s) got no voice:`, firstError);
       return {
@@ -698,11 +716,10 @@ export function makeBurmeseVoice(
         lines: pieces,
         slowParts: plan.slowParts,
         cut,
-        spoken: cutPlan
-          ? Object.fromEntries(
-              ordered.map(({ segment }, i) => [segment.id, cutPlan.spoken[i]]),
-            )
-          : undefined,
+        // When each line is heard, so its subtitle shows at that moment.
+        spoken: Object.fromEntries(
+          ordered.map(({ segment }, i) => [segment.id, shown[i]]),
+        ),
         spare,
       };
     } finally {

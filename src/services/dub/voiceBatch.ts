@@ -40,6 +40,9 @@ export function groupLines<T extends { text: string; voice: string }>(
 }
 
 /** The text of a group: one line per paragraph (Gemini pauses between them). */
+/** How much a longer pause counts when choosing where lines end (s per s). */
+const PAUSE_WEIGHT = 1;
+
 export const groupText = (texts: string[]) =>
   texts.map((t) => t.trim()).join("\n\n");
 
@@ -89,12 +92,52 @@ export function splitAtPauses(
   }
   if (runs.length < count - 1) return null;
 
-  // The count-1 longest pauses, in time order; cut in their middle.
-  const cuts = [...runs]
-    .sort((a, b) => b.end - b.start - (a.end - a.start))
-    .slice(0, count - 1)
-    .sort((a, b) => a.start - b.start)
-    .map((r) => Math.round(((r.start + r.end) / 2) * frame));
+  // Where each line should end, by its share of the letters. For each of
+  // those moments the pause nearest to it is used (a longer pause counts a
+  // little more): Gemini's pause BETWEEN two lines can be shorter than a
+  // pause inside a line, so "the longest pauses" cut lines in the wrong place.
+  const weightSum = weights.reduce((a, b) => a + Math.max(1, b), 0);
+  const expectedEnds: number[] = [];
+  let sum = 0;
+  for (let k = 0; k < count - 1; k++) {
+    sum += Math.max(1, weights[k] ?? 1);
+    expectedEnds.push((sum / weightSum) * frames);
+  }
+  const framesPerSecond = 1 / 0.02;
+  const cost = (k: number, r: { start: number; end: number }) =>
+    (Math.abs((r.start + r.end) / 2 - expectedEnds[k]) -
+      PAUSE_WEIGHT * (r.end - r.start)) /
+    framesPerSecond;
+  // Best choice of count-1 pauses in time order (k-th boundary at run j).
+  const n = runs.length;
+  const best: number[][] = [];
+  const from: number[][] = [];
+  for (let k = 0; k < count - 1; k++) {
+    best.push(new Array<number>(n).fill(Infinity));
+    from.push(new Array<number>(n).fill(-1));
+    for (let j = k; j < n; j++) {
+      if (k === 0) {
+        best[k][j] = cost(k, runs[j]);
+        continue;
+      }
+      for (let i = k - 1; i < j; i++) {
+        const c = best[k - 1][i] + cost(k, runs[j]);
+        if (c < best[k][j]) {
+          best[k][j] = c;
+          from[k][j] = i;
+        }
+      }
+    }
+  }
+  let last = -1;
+  for (let j = 0; j < n; j++)
+    if (last < 0 || best[count - 2][j] < best[count - 2][last]) last = j;
+  const chosen: number[] = [];
+  for (let k = count - 2, j = last; k >= 0; j = from[k][j], k--)
+    chosen.unshift(j);
+  const cuts = chosen.map((j) =>
+    Math.round(((runs[j].start + runs[j].end) / 2) * frame),
+  );
 
   const bounds = [0, ...cuts, samples.length];
   const pieces: [number, number][] = [];
@@ -103,7 +146,6 @@ export function splitAtPauses(
   // Each piece must be about as long as its line (else the pauses were
   // inside a line, not between lines).
   const total = samples.length;
-  const weightSum = weights.reduce((a, b) => a + Math.max(1, b), 0);
   for (let i = 0; i < count; i++) {
     const [a, b] = pieces[i];
     if ((b - a) / sampleRate < 0.25) return null;
