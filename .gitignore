@@ -48,3 +48,6 @@ moviecap-inspect.db
 # Native build output of local Expo modules
 modules/*/android/build/
 modules/*/android/.gradle/
+
+# Personal study notes and guides: kept on this computer only
+docs/
