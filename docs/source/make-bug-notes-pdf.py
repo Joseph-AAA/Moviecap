@@ -340,6 +340,44 @@ bugs = [
         lesson="Do not trust the answer of an AI or a server without checking it. Better instructions help, but the app must also "
                "handle an answer that does not follow them.",
     ),
+    dict(
+        n=28, title="The voice said a line twice, and a subtitle came too early", commit="33002e5",
+        problem="In the APK, at about 7 s the subtitle came before its voice. After the user edited two subtitles, the voice said "
+                "the end of the 7 s line again while the next subtitle (11 s) was shown.",
+        found="We read the project from the phone's database and measured every voice file. The 11 s line has 69 letters, but its "
+              "voice was 9.4 s long, about twice what it needs. We compared the sound: the start of the 11 s file matched the end of "
+              "the 7 s file. The user heard the same words, so the guess was confirmed twice.",
+        cause="To save requests, Gemini speaks up to 6 lines in one answer, and the app cuts the answer into one piece per line at "
+              "the pauses. It used the <b>longest</b> pauses. But Gemini's pause <b>between</b> two lines can be shorter than a pause "
+              "<b>inside</b> a line, so the end of one line went into the next line's piece. When the user edited the 7 s line, it "
+              "was spoken again with all its words, so those words were now in two files.",
+        fix="The app now cuts at the pause <b>nearest</b> to where each line should end, judged by its share of the letters (a longer "
+            "pause counts a little more). A piece that is far too long for its words is spoken again. A new test copies this case: "
+            "it fails with the old code and passes now. A new voice for the same video was cut correctly.",
+        lesson="'Pick the biggest' is a weak rule when you know where the answer should be. Use what you know (here: the length of "
+               "each line). And measure the data: a file twice as long as expected told us where to look.",
+    ),
+    dict(
+        n=29, title="Subtitle before the voice when a line has to wait", commit="33002e5",
+        problem="With Cut to voice set to Off, a subtitle could show before its voice.",
+        found="Not seen by the user first: found by reading the code while looking for bug 28.",
+        cause="Two voices never play at the same time. When a line is long, the next voice waits until it ends (the video waits too). "
+              "But the subtitle always started at the line's own time. Cut to voice already used the time the voice was really "
+              "heard; Off did not.",
+        fix="Every voice now saves when each line is really heard, and the subtitle uses that time. A line that waits shows its "
+            "subtitle late too. Tests check both a waiting line and a short one.",
+        lesson="When two modes do the same job, check that both use the same rule. Here one mode was right and the other was not.",
+    ),
+    dict(
+        n=30, title="The phone stuck on 'Reloading...' (our test setup, not the app)", commit="none (setup)",
+        problem="The development app on the phone showed 'Reloading...' and never opened.",
+        found="Metro's log said: <i>Failed to connect to 192.168.0.158:8081 ... ECONNABORTED</i>. So the app was fine; the phone could "
+              "not reach the computer over Wi-Fi.",
+        cause="The Wi-Fi connection between the phone and the computer was refused or dropped (for example by the network or a firewall).",
+        fix="We sent the connection through the debugging link instead: <i>adb reverse tcp:8081 tcp:8081</i>, then opened the app "
+            "with <i>localhost:8081</i>. It loaded at once.",
+        lesson="Read the first error line before changing code. Not every problem is in the app: the tools and the network can fail too.",
+    ),
 ]
 story = []
 
@@ -510,7 +548,7 @@ story += [
         "<b>Make it happen again.</b> Find the smallest steps that always show the bug (e.g. 'only videos with My Default').",
         "<b>Compare a working case with a broken one.</b> Reels worked, the 10-minute video did not (bug 10).",
         "<b>Look at the logs.</b> Metro for app messages, logcat for the player and Android (Part A).",
-        "<b>Look at the real data.</b> Copy the file or database from the phone and inspect it (bugs 10, 11, 21, 24, 27).",
+        "<b>Look at the real data.</b> Copy the file or database from the phone and inspect it (bugs 10, 11, 21, 24, 27, 28).",
         "<b>Measure.</b> Times, sizes, counts (39 reloads, 196 pieces, 29 dp). Numbers beat guesses (bugs 2, 8, 13).",
         "<b>Form one guess and test it.</b> If the fix does not remove the error, the guess was wrong (bugs 11, 15).",
         "<b>Fix the cause, not the symptom.</b> Then add a test if possible, check nothing else broke, and read the log again (bug 20).",
@@ -526,6 +564,9 @@ story += [
         "<b>An event that comes before you listen</b> (bug 25).",
         "<b>Small differences that add up</b> (bug 26).",
         "<b>An AI answer that was not checked</b> (bug 27).",
+        "<b>'Pick the biggest' instead of 'pick the closest'</b> when you know where the answer should be (bug 28).",
+        "<b>Two modes that should follow the same rule, but don't</b> (bug 29).",
+        "<b>The tools, not the app</b>: the phone can't reach the computer (bug 30).",
         "<b>Two values that must change in the same frame</b> (bug 6).",
         "<b>Unusual input files</b>: different format, size or shape (bugs 10, 12).",
         "<b>Different phones / Android versions</b> (bug 9).",
@@ -560,8 +601,8 @@ story += [
         "<b>\"How do you know the export is not affected?\"</b> (bug 13) The changes are options used only by the preview; the "
         "export code path still uses one piece at a time and the full final encode. Tests check the command lines.",
         "<b>\"What would you do next?\"</b> Find bug 14's component with the logger.",
-        "<b>\"How do you stop old bugs from coming back?\"</b> Automatic tests. The project has 274 (on 9 Dec), and some of them "
-        "copy real bugs, such as 18, 21, 26 and 27.",
+        "<b>\"How do you stop old bugs from coming back?\"</b> Automatic tests. The project has 280 (on 10 Dec), and some of them "
+        "copy real bugs, such as 18, 21, 26, 27 and 28.",
     ]),
     Spacer(1, 6 * mm),
     P("Practice idea: each day, pick one bug and explain it out loud in one minute, without reading. "
