@@ -603,6 +603,7 @@ function startRender(job: RenderJob): RenderHandle {
                 }
               : null,
           subtitleBottomY: config.subtitles.bottomY,
+          subtitleZoom: config.subtitles.scale,
           slowParts: rangeSlowParts,
           voiceStart: outputStart,
           // Your own audio inside the exported range (cut to fit it).

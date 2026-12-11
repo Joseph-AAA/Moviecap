@@ -64,4 +64,13 @@ describe("same video again: reuse its translation", () => {
     none({ id: "new", ...same, config: config("dialogue", "x") });
     none({ id: "d", ...same, config: null });
   });
+
+  it("never uses an English story again (only Burmese lines)", () => {
+    const english = config("recap", "2026-12-11");
+    english.dub!.storyLanguage = "english";
+    assert.equal(
+      pickSameVideo(target, [{ id: "en", ...same, config: english }], "recap"),
+      null,
+    );
+  });
 });

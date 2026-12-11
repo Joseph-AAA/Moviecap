@@ -16,7 +16,7 @@ import {
 
 import { useIsPlayingLine } from "@/components/editor/playingLine";
 import { MovieCapColors as C } from "@/constants/theme";
-import type { RecapOptions } from "@/services/dub/gemini";
+import type { RecapOptions, StoryLanguage } from "@/services/dub/gemini";
 import { SPEAKER_LABELS } from "@/services/dub/geminiTts";
 import { strangeLetters } from "@/services/dub/lines";
 import type { SubtitleLook } from "@/components/editor/subtitleText";
@@ -64,6 +64,13 @@ interface DubPanelProps {
   /** Burn the Burmese subtitles into the exported video. */
   burnIn: boolean;
   onBurnInChange: (value: boolean) => void;
+  /** Show each line's 2nd language under it (preview and export). */
+  both?: boolean;
+  onBothChange?: (value: boolean) => void;
+  /** 🗣 Speak the story in its other language (makes the voice again). */
+  onSwapVoice?: () => void;
+  /** A voice is being made: the voice language can't change now. */
+  voiceBusy?: boolean;
   /** Subtitle size / colour / box. */
   look: SubtitleLook;
   onLookChange: (look: SubtitleLook) => void;
@@ -115,9 +122,10 @@ function SubtitleStyleRow({
       <View style={styles.styleRow}>
         {(["S", "M", "L"] as const).map((size) =>
           chip(
-            look.size === size,
+            // A size set with the corner handle: none of them is lit.
+            look.scale === undefined && look.size === size,
             size === "S" ? "Small" : size === "M" ? "Medium" : "Large",
-            () => onChange({ ...look, size }),
+            () => onChange({ ...look, size, scale: undefined }),
           ),
         )}
       </View>
@@ -196,6 +204,10 @@ export default function DubPanel({
   editedIds,
   burnIn,
   onBurnInChange,
+  both = false,
+  onBothChange,
+  onSwapVoice,
+  voiceBusy = false,
   look,
   onLookChange,
   children,
@@ -221,10 +233,27 @@ export default function DubPanel({
     "detailed",
   );
   const [tone, setTone] = useState("");
+  // The story's language (Burmese unless English is picked; "again" keeps it).
+  const [pickedLanguage, setLanguage] = useState<StoryLanguage | null>(null);
+  const storyLanguage: StoryLanguage =
+    pickedLanguage ??
+    (dub?.storyLanguage === "english" ? "english" : "burmese");
+  const english = dub?.storyLanguage === "english";
+  // The story has its lines in the other language too (2nd subtitle).
+  const hasSecond = dub?.segments.some((s) => Boolean(s.second)) ?? false;
+  const askSwap = (lang: StoryLanguage) =>
+    Alert.alert(
+      lang === "english" ? "Speak in English?" : "Speak in Burmese?",
+      `The ${lang === "english" ? "English" : "Burmese"} lines you already have are used (no new story). A new voice is made for them, which uses Gemini voice credit.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Make voice", onPress: () => onSwapVoice?.() },
+      ],
+    );
   const begin = () =>
     onStart(
       style === "recap"
-        ? { length: recapLength, tone: tone.trim() }
+        ? { length: recapLength, tone: tone.trim(), language: storyLanguage }
         : undefined,
     );
 
@@ -236,7 +265,7 @@ export default function DubPanel({
     if (hasAiLines) {
       Alert.alert(
         style === "recap" ? "Suggest a new story?" : "Translate again?",
-        "The current Burmese lines (and any changes you made) will be replaced and a new voice is made (uses Gemini credit). Subtitles you typed yourself are kept.",
+        "The current lines (and any changes you made) will be replaced and a new voice is made (uses Gemini credit). Subtitles you typed yourself are kept.",
         [
           { text: "Cancel", style: "cancel" },
           { text: "Make new lines", style: "destructive", onPress: begin },
@@ -250,7 +279,9 @@ export default function DubPanel({
   return (
     <View style={styles.card}>
       <View style={styles.header}>
-        <Text style={styles.title}>AI DUB · BURMESE</Text>
+        <Text style={styles.title}>
+          AI DUB · {english ? "ENGLISH" : "BURMESE"}
+        </Text>
         <View style={styles.switchRow}>
           {enabled && dub ? (
             <Text style={styles.badgeText}>{dub.segments.length} LINES</Text>
@@ -310,6 +341,33 @@ export default function DubPanel({
                   <View style={styles.styleRow}>
                     {(
                       [
+                        { id: "burmese", label: "🇲🇲 Burmese" },
+                        { id: "english", label: "🇬🇧 English" },
+                      ] as const
+                    ).map((o) => (
+                      <Pressable
+                        key={o.id}
+                        onPress={() => setLanguage(o.id)}
+                        accessibilityLabel={`Story in ${o.id}`}
+                        style={[
+                          styles.styleChip,
+                          storyLanguage === o.id && styles.styleChipOn,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.styleChipText,
+                            storyLanguage === o.id && styles.styleChipTextOn,
+                          ]}
+                        >
+                          {o.label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <View style={styles.styleRow}>
+                    {(
+                      [
                         { id: "short", label: "Short summary" },
                         { id: "detailed", label: "Detailed (follows scenes)" },
                       ] as const
@@ -348,7 +406,7 @@ export default function DubPanel({
             {style === null
               ? "Choose one: translate what the actors say, or let Gemini tell the story. Nothing is sent until you start."
               : style === "recap"
-                ? "Gemini watches and listens to the video and suggests a story-style Burmese narration, each line timed to its scene. Then it makes the voice."
+                ? `Gemini watches and listens to the video and suggests a story-style ${storyLanguage === "english" ? "English" : "Burmese"} narration, each line timed to its scene. Then it makes the voice and subtitles in the same language.`
                 : "Gemini listens to the video and writes each line in Burmese. Then it makes the voice."}
           </Text>
 
@@ -401,7 +459,8 @@ export default function DubPanel({
                   {wrongLineCount === 1
                     ? "1 line has"
                     : `${wrongLineCount} lines have`}{" "}
-                  wrong letters (not Burmese) · tap ✎ Edit to fix
+                  wrong letters ({english ? "another script" : "not Burmese"}) ·
+                  tap ✎ Edit to fix
                 </Text>
               )}
               {dub.segments.length === 0 ? (
@@ -455,6 +514,11 @@ export default function DubPanel({
                           </View>
                         </View>
                         <Text style={styles.lineText}>{s.text}</Text>
+                        {s.second ? (
+                          <Text style={styles.lineOriginal}>
+                            2nd: {s.second}
+                          </Text>
+                        ) : null}
                         {strange.length > 0 && (
                           <Text style={styles.error}>
                             ⚠ Wrong letters: {strange.join(" ")}
@@ -540,11 +604,75 @@ export default function DubPanel({
                 </View>
               )}
               {dub.segments.length > 0 && (
-                <View style={styles.burnRow}>
-                  <Text style={styles.burnText}>
-                    Burmese subtitles in exported video
+                <View style={{ gap: 6 }}>
+                  {/* 🗣 Which language is spoken (a story in both languages). */}
+                  {hasSecond && onSwapVoice && (
+                    <View style={styles.burnRow}>
+                      <Text style={styles.burnText}>🗣 Voice</Text>
+                      <View style={styles.styleRow}>
+                        {(["english", "burmese"] as const).map((lang) => {
+                          const on = (lang === "english") === english;
+                          return (
+                            <Pressable
+                              key={lang}
+                              disabled={on || voiceBusy || disabled}
+                              onPress={() => askSwap(lang)}
+                              accessibilityLabel={`Speak in ${lang}`}
+                              style={[
+                                styles.styleChip,
+                                on && styles.styleChipOn,
+                                !on &&
+                                  (voiceBusy || disabled) && { opacity: 0.5 },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.styleChipText,
+                                  on && styles.styleChipTextOn,
+                                ]}
+                              >
+                                {lang === "english" ? "English" : "Burmese"}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  )}
+                  {/* Each switch: those subtitles in the preview AND the export. */}
+                  <View style={styles.burnRow}>
+                    <Text style={styles.burnText}>
+                      {english ? "English" : "Burmese"} subtitles
+                    </Text>
+                    <Switch
+                      value={burnIn}
+                      onValueChange={onBurnInChange}
+                      accessibilityLabel={`${english ? "English" : "Burmese"} subtitles`}
+                    />
+                  </View>
+                  {hasSecond && onBothChange && (
+                    <View style={styles.burnRow}>
+                      <Text style={styles.burnText}>
+                        {english ? "Burmese" : "English"} subtitles
+                      </Text>
+                      <Switch
+                        value={both}
+                        onValueChange={onBothChange}
+                        accessibilityLabel={`${english ? "Burmese" : "English"} subtitles`}
+                      />
+                    </View>
+                  )}
+                  <Text style={styles.hint}>
+                    {hasSecond
+                      ? "Each switch shows its subtitles in the preview and the exported video. The spoken language is on top."
+                      : "Shows the subtitles in the preview and the exported video."}
                   </Text>
-                  <Switch value={burnIn} onValueChange={onBurnInChange} />
+                  {dub.mode === "recap" && !hasSecond && (
+                    <Text style={styles.hint}>
+                      This story has only one language. Tap “Suggest story
+                      again” to get English and Burmese.
+                    </Text>
+                  )}
                 </View>
               )}
               {dub.segments.length > 0 && (

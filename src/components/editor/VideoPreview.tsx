@@ -135,6 +135,14 @@ interface VideoPreviewProps {
   }) => ReactNode;
   /** Fixed picture height (landscape: smaller, so the timelines fit). */
   videoHeight?: number;
+  /** The page is being measured (just turned): the picture is hidden. */
+  measuring?: boolean;
+  /**
+   * The video's upright shape saved with the project (e.g. 720 × 1280), used
+   * until the player knows it: without a shape the picture filled the whole
+   * width for a moment after opening.
+   */
+  pictureSize?: { width: number; height: number } | null;
   /** Whole-video speed for the preview (1 = normal). */
   playbackSpeed?: number;
   /** AI Dub: Burmese voice track played with the video, and both volumes (0-1). */
@@ -238,6 +246,8 @@ export default function VideoPreview({
   partVolumes,
   belowTimeline,
   videoHeight,
+  measuring = false,
+  pictureSize,
   playbackSpeed = 1,
   onZoomChange,
   dubAudio,
@@ -1004,6 +1014,7 @@ export default function VideoPreview({
     const videoDuration = smoothRef.current?.duration || fileDuration;
     const size = availableVideoTracks?.[0]?.size;
     if (size && size.width > 0 && size.height > 0) {
+      trace(`track size ${size.width}x${size.height}`);
       setTrackSize(size);
       // The original is the biggest (the edited preview is smaller).
       setOriginalSize((old) =>
@@ -1639,7 +1650,12 @@ export default function VideoPreview({
   const picture =
     frame && frame.width > 0
       ? { width: frame.width, height: frame.height }
-      : trackSize;
+      : (trackSize ??
+        (pictureSize && pictureSize.width > 0 && pictureSize.height > 0
+          ? pictureSize
+          : null));
+  // Its size on screen and its shape are both known (else it is hidden).
+  const pictureReady = areaSize.width > 0 && picture !== null;
   const contentRect: VideoContentRect = (() => {
     const { width: aw, height: ah } = areaSize;
     if (!picture || aw === 0 || ah === 0)
@@ -1803,6 +1819,11 @@ export default function VideoPreview({
         )}
       </View>
     );
+    // Not measured yet (just opened or turned): hidden for that moment. It
+    // showed the plain video over the whole area, without its background
+    // box, frame and layers, and then jumped into place.
+    if (measuring || !pictureReady || (bg && !mainBox))
+      return <View style={[styles.video, styles.hidden]}>{video}</View>;
     if (!bg || !mainBox) return video;
     return (
       <>
@@ -1890,7 +1911,12 @@ export default function VideoPreview({
         {/* The ref object is handed over (read later by the blur view),
             not read here. */}
         <Animated.View
-          style={[StyleSheet.absoluteFill, overlayShift]}
+          style={[
+            StyleSheet.absoluteFill,
+            overlayShift,
+            // (Hidden with the picture while its size is not known yet.)
+            (measuring || !pictureReady) && styles.hidden,
+          ]}
           pointerEvents="box-none"
         >
           {/* eslint-disable-next-line react-hooks/refs */}
@@ -2400,6 +2426,7 @@ function LiveTime({
 }
 
 const styles = StyleSheet.create({
+  hidden: { opacity: 0 },
   preparing: {
     position: "absolute",
     bottom: 12,

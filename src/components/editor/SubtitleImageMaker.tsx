@@ -16,7 +16,10 @@ import {
   DEFAULT_SUBTITLE_LOOK,
   type SubtitleLook,
 } from "@/components/editor/subtitleText";
-import type { SubtitleCue } from "@/services/dub/subtitleStyle";
+import {
+  SECOND_SUBTITLE_SCALE,
+  type SubtitleCue,
+} from "@/services/dub/subtitleStyle";
 
 /** A subtitle line drawn as a transparent PNG, for burning into the export. */
 export interface SubtitleImage {
@@ -39,7 +42,7 @@ export interface SubtitleImageMakerHandle {
 /**
  * The subtitle area is drawn this wide (dp); the export scales the image
  * to 94% of the video width, so the text keeps the same size relative to
- * the picture as in the preview (font = 5.85% of the area width).
+ * the picture as in the preview (font = 5.3% of the area width at Medium).
  */
 const AREA_WIDTH = SUBTITLE_REF_WIDTH;
 
@@ -60,6 +63,10 @@ export default function SubtitleImageMaker({
 }) {
   const viewRef = useRef<ComponentRef<typeof View>>(null);
   const [text, setText] = useState("");
+  // The 2nd language under it ("" = none).
+  const [second, setSecond] = useState("");
+  // Texts still being fitted before the capture (1, or 2 with a 2nd one).
+  const waitingRef = useRef(0);
   const [look, setLook] = useState<SubtitleLook>(DEFAULT_SUBTITLE_LOOK);
   const drawnRef = useRef<(() => void) | null>(null);
 
@@ -67,6 +74,9 @@ export default function SubtitleImageMaker({
   const handleFitted = () => {
     const resolve = drawnRef.current;
     if (!resolve) return;
+    // Both texts must be fitted before the picture is taken.
+    waitingRef.current -= 1;
+    if (waitingRef.current > 0) return;
     drawnRef.current = null;
     // Two more frames: the fitted text becomes visible (opacity 1) first.
     void nextFrame().then(nextFrame).then(resolve);
@@ -81,8 +91,10 @@ export default function SubtitleImageMaker({
         if (!line.text.trim()) continue;
         await new Promise<void>((resolve) => {
           drawnRef.current = resolve;
+          waitingRef.current = line.second ? 2 : 1;
           // A tiny change forces a redraw even when two lines share the same text.
           setText(`${line.text}${i % 2 ? "​" : ""}`);
+          setSecond(line.second ?? "");
         });
         const uri = await captureRef(viewRef, {
           format: "png",
@@ -111,6 +123,15 @@ export default function SubtitleImageMaker({
             onFitted={handleFitted}
           />
         ) : null}
+        {text && second ? (
+          <FitSubtitleText
+            key={`2|${text}|${second}`}
+            text={second}
+            baseSize={subtitleFontSize(look) * SECOND_SUBTITLE_SCALE}
+            style={[subtitleTextStyle(look), styles.second]}
+            onFitted={handleFitted}
+          />
+        ) : null}
       </View>
     </View>
   );
@@ -119,6 +140,8 @@ export default function SubtitleImageMaker({
 const styles = StyleSheet.create({
   // Far off-screen: laid out and drawable, but never seen.
   offscreen: { position: "absolute", left: -AREA_WIDTH * 3, top: 0 },
+  // The 2nd subtitle: a small gap under the main one (as in the preview).
+  second: { marginTop: 4 },
   area: {
     width: AREA_WIDTH,
     alignItems: "center",

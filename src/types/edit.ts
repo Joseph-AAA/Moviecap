@@ -328,6 +328,12 @@ export interface DubSegment {
   original: string;
   /** Burmese (Myanmar Unicode); the user can edit it. */
   text: string;
+  /**
+   * A story's line in the other language (Burmese story: English; English
+   * story: Burmese), shown as a smaller 2nd subtitle when switched on. Never
+   * spoken.
+   */
+  second?: string;
   /** Who speaks it (from Gemini; the user can change it). Missing = man. */
   speaker?: Speaker;
   /**
@@ -365,6 +371,8 @@ export interface DubTrack {
   sourceLanguage: string;
   /** "recap": a story narration written by AI (missing = translated dialogue). */
   mode?: "dialogue" | "recap";
+  /** "english": the story, voice and subtitles are in English (missing = Burmese). */
+  storyLanguage?: "english";
   segments: DubSegment[];
   /**
    * Scenes with only a logo, channel name or end screen (source times, found
@@ -461,10 +469,17 @@ export interface SubtitleSettings {
   bottomY?: number;
   /** Subtitle look (missing = Medium, white, with box). */
   size?: "S" | "M" | "L";
+  /**
+   * Zoom set with the subtitle's corner handle (missing = 1): the whole
+   * subtitle bigger/smaller, the same words on each line.
+   */
+  scale?: number;
   color?: "white" | "yellow";
   box?: boolean;
   /** Subtitle font (missing = the phone's font). */
   font?: "system" | "noto" | "padauk";
+  /** Also show each line's 2nd language under it (missing = off). */
+  both?: boolean;
 }
 
 export interface EditConfig {

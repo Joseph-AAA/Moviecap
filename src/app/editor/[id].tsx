@@ -63,11 +63,17 @@ import {
   subtitleLook,
   type SubtitleLook,
 } from "@/components/editor/subtitleText";
-import { groupIntoParts, timeParts } from "@/services/dub/subtitleStyle";
+import {
+  groupIntoParts,
+  splitSecond,
+  timeParts,
+} from "@/services/dub/subtitleStyle";
 import {
   addCommentary,
   addTypedLine,
+  hasBothLanguages,
   keepTypedLines,
+  swapLanguages,
   typedStartAt,
   deleteLine,
   restoreLine,
@@ -1182,15 +1188,21 @@ export default function EditorScreen() {
       Alert.alert(
         recap ? "Send the video to Gemini?" : "Send the sound to Gemini?",
         recap
-          ? "A small copy of the video (pictures and sound) is sent to Google Gemini, which suggests a Burmese story narration. Then the Burmese voice is made."
+          ? `A small copy of the video (pictures and sound) is sent to Google Gemini, which suggests ${recap.language === "english" ? "an English" : "a Burmese"} story narration. Then the voice is made.`
           : "The video's sound is sent to Google Gemini to be understood and translated. Then the Burmese voice is made.",
         [
           { text: "Cancel", style: "cancel" },
           { text: "Send", onPress: () => handleStartDub(recap) },
         ],
       );
-    // Typed subtitles or other wishes than last time: always new lines.
-    if (lines.length > 0 || recap?.length === "short" || recap?.tone) {
+    // Typed subtitles or other wishes than last time (an English story is
+    // never an old Burmese one): always new lines.
+    if (
+      lines.length > 0 ||
+      recap?.length === "short" ||
+      recap?.tone ||
+      recap?.language === "english"
+    ) {
       askToSend();
       return;
     }
@@ -1358,6 +1370,30 @@ export default function EditorScreen() {
   useEffect(() => {
     makeVoiceRef.current = handleMakeVoice;
   });
+  // 🗣 Speak the story in its other language: the two texts swap places
+  // (and so do their subtitle switches), then the voice is made again. No
+  // new story from Gemini; lines that keep their words keep their voice.
+  const handleSwapVoice = () => {
+    const current = latestEditRef.current?.dub;
+    if (!current || !hasBothLanguages(current) || voiceProgress) return;
+    const swapped = swapLanguages(current);
+    editNow((base) =>
+      base.dub
+        ? {
+            ...base,
+            dub: swapLanguages(base.dub),
+            subtitles: {
+              ...base.subtitles,
+              burnIn: base.subtitles.both === true,
+              both: base.subtitles.burnIn !== false,
+            },
+          }
+        : base,
+    );
+    handleMakeVoice(voiceTrack?.name ?? DEFAULT_VOICE, swapped.segments, {
+      existing: voiceTrack,
+    });
+  };
   const handleCancelVoice = () => {
     voiceHandleRef.current?.cancel();
     voiceHandleRef.current = null;
@@ -1459,6 +1495,7 @@ export default function EditorScreen() {
   };
   const handleSaveLine = (patch: {
     text: string;
+    second?: string;
     start: number;
     end: number;
     speaker?: Speaker;
@@ -1599,6 +1636,7 @@ export default function EditorScreen() {
       subtitles: {
         ...base.subtitles,
         size: next.size,
+        scale: next.scale,
         color: next.color,
         box: next.box,
         font: next.font,
@@ -1608,6 +1646,10 @@ export default function EditorScreen() {
   const handleMeasured = useCallback((key: string, lines: string[]) => {
     setWraps((w) => (w[key] ? w : { ...w, [key]: lines }));
   }, []);
+  // Two subtitle switches, each for the preview AND the export: the spoken
+  // language's (on top) and the 2nd language's (a story's translation).
+  const showMain = editConfig?.subtitles.burnIn !== false;
+  const showBoth = editConfig?.subtitles.both === true;
   const subtitleCues = useMemo(
     () =>
       (dub?.segments ?? []).flatMap((s) => {
@@ -1619,30 +1661,39 @@ export default function EditorScreen() {
         // changes are applied). Older voices: at the line's own times.
         const placed = dub?.voice?.lines?.[s.id];
         const spoken = dub?.voice?.spoken?.[s.id];
-        if (
+        const slowParts = dub?.voice?.slowParts ?? [];
+        const cues =
           dubOn &&
           spoken &&
           placed &&
           placed.start === s.start &&
           placed.end === s.end
-        ) {
-          const slowParts = dub?.voice?.slowParts ?? [];
-          return timeParts(texts, spoken.start, spoken.end).map((cue) => ({
-            ...cue,
-            start: outputToSource(cue.start, slowParts),
-            end: outputToSource(cue.end, slowParts),
-          }));
-        }
-        return timeParts(texts, s.start, s.end);
+            ? timeParts(texts, spoken.start, spoken.end).map((cue) => ({
+                ...cue,
+                start: outputToSource(cue.start, slowParts),
+                end: outputToSource(cue.end, slowParts),
+              }))
+            : timeParts(texts, s.start, s.end);
+        // The 2nd language goes with the parts, split at spaces.
+        const seconds =
+          showBoth && s.second ? splitSecond(s.second, cues.length) : null;
+        if (showMain)
+          return seconds
+            ? cues.map((cue, i) => ({ ...cue, second: seconds[i] }))
+            : cues;
+        // Only the 2nd language: it alone, at the normal size.
+        return seconds
+          ? cues.map((cue, i) => ({ ...cue, text: seconds[i] }))
+          : [];
       }),
-    [dub?.segments, dub?.voice, dubOn, wraps, look],
+    [dub?.segments, dub?.voice, dubOn, wraps, look, showMain, showBoth],
   );
 
   // Burmese subtitles burned into the export: drawn as images on Export.
   const subtitleMakerRef = useRef<SubtitleImageMakerHandle>(null);
-  const burnIn = editConfig?.subtitles.burnIn !== false;
+  const burnIn = showMain;
   const prepareSubtitles =
-    burnIn && liveDub && liveDub.segments.length > 0
+    liveDub && subtitleCues.length > 0
       ? async () => {
           const maker = subtitleMakerRef.current;
           if (!maker)
@@ -1656,16 +1707,6 @@ export default function EditorScreen() {
       subtitles: { ...base.subtitles, burnIn: value },
     }));
 
-  // Burmese subtitles on the preview (CC), drawn above the blur boxes.
-  const showSubtitles = editConfig?.subtitles.showInPreview ?? true;
-  const toggleSubtitles = () =>
-    editNow((base) => ({
-      ...base,
-      subtitles: {
-        ...base.subtitles,
-        showInPreview: !base.subtitles.showInPreview,
-      },
-    }));
   const [seekRequest, setSeekRequest] = useState<{
     time: number;
     key: number;
@@ -1769,7 +1810,13 @@ export default function EditorScreen() {
   const isLandscape = window.width > window.height;
   // Landscape: each column scrolls inside the visible page height.
   const [pageHeight, setPageHeight] = useState(0);
-  const [pageWidth, setPageWidth] = useState(0);
+  // The page width as measured, and whether the phone was turned sideways
+  // then. Right after turning it is still the old one for a moment: both
+  // columns were made for the old width (too narrow) and jumped. Until the
+  // new width is measured, the window's width is used instead.
+  const [measured, setMeasured] = useState({ width: 0, landscape: false });
+  const pageMeasured = measured.width > 0 && measured.landscape === isLandscape;
+  const pageWidth = pageMeasured ? measured.width : window.width;
   // Video side's share of the width in landscape (drag the divider; remembered).
   const [split, setSplit] = useState(DEFAULT_SPLIT);
   useEffect(() => {
@@ -2090,7 +2137,12 @@ export default function EditorScreen() {
                 : undefined
             }
             // Measured here (after turning), not from the outer page.
-            onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
+            onLayout={(e) =>
+              setMeasured({
+                width: e.nativeEvent.layout.width,
+                landscape: isLandscape,
+              })
+            }
           >
             <LockableScrollView
               lock={scrollLockRef}
@@ -2107,6 +2159,13 @@ export default function EditorScreen() {
               {/* key resets the player for another project's video */}
               <VideoPreview
                 key={mainUri}
+                // Just turned: hidden until the new size is measured.
+                measuring={!pageMeasured}
+                pictureSize={
+                  project.width && project.height
+                    ? { width: project.width, height: project.height }
+                    : null
+                }
                 uri={showingEdited ? editedPreview.uri! : mainUri}
                 smooth={smoothPreview}
                 preparing={smoothPreparing ? editedPreview.progress : null}
@@ -2260,9 +2319,14 @@ export default function EditorScreen() {
                         currentTime={currentTime}
                         slowParts={dubOn ? voiceTrack?.slowParts : undefined}
                         rect={rect}
-                        visible={showSubtitles}
-                        onToggle={toggleSubtitles}
+                        visible
                         bottomY={editConfig?.subtitles.bottomY}
+                        onResize={(scale) =>
+                          editNow((base) => ({
+                            ...base,
+                            subtitles: { ...base.subtitles, scale },
+                          }))
+                        }
                         onMove={(bottomY) =>
                           editNow((base) => ({
                             ...base,
@@ -2529,11 +2593,21 @@ export default function EditorScreen() {
                 }}
                 burnIn={burnIn}
                 onBurnInChange={setBurnIn}
+                both={showBoth}
+                onSwapVoice={handleSwapVoice}
+                voiceBusy={Boolean(voiceProgress)}
+                onBothChange={(value) =>
+                  editNow((base) => ({
+                    ...base,
+                    subtitles: { ...base.subtitles, both: value },
+                  }))
+                }
                 look={look}
                 onLookChange={handleLookChange}
               >
                 <DubVoiceSection
                   voice={voiceTrack}
+                  english={dub?.storyLanguage === "english"}
                   progress={voiceProgress}
                   status={voiceStatus}
                   error={voiceError}

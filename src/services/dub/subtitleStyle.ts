@@ -94,6 +94,45 @@ export interface SubtitleCue {
   start: number;
   end: number;
   text: string;
+  /** The 2nd language, drawn smaller under `text` (both subtitles on). */
+  second?: string;
+}
+
+/** The 2nd subtitle is drawn at this share of the main size. */
+export const SECOND_SUBTITLE_SCALE = 0.72;
+
+/**
+ * Split the 2nd subtitle into `count` parts, to go with a main line that is
+ * shown in that many parts: at spaces, about the same amount of text in
+ * each. Without spaces to split at, every part shows all of it.
+ */
+export function splitSecond(text: string, count: number): string[] {
+  const clean = text.trim();
+  if (count <= 1 || !clean)
+    return Array.from({ length: Math.max(1, count) }, () => clean);
+  const words = clean.split(/\s+/);
+  if (words.length < count) return Array.from({ length: count }, () => clean);
+  const total = words.reduce((n, w) => n + visibleLength(w), 0);
+  const parts: string[] = [];
+  let current: string[] = [];
+  let done = 0;
+  words.forEach((word, i) => {
+    current.push(word);
+    done += visibleLength(word);
+    const left = words.length - i - 1;
+    const partsLeft = count - parts.length - 1;
+    // End this part at its share of the text, keeping a word for each part after it.
+    if (
+      partsLeft > 0 &&
+      left >= partsLeft &&
+      (done >= (total * (parts.length + 1)) / count || left === partsLeft)
+    ) {
+      parts.push(current.join(" "));
+      current = [];
+    }
+  });
+  if (current.length) parts.push(current.join(" "));
+  return parts;
 }
 
 /**

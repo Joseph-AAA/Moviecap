@@ -56,6 +56,8 @@ interface DubVoiceSectionProps {
   /** Live while dragging (heard immediately) and on release (saved). */
   onVolume: (kind: "original" | "voice", value: number, final: boolean) => void;
   onDraggingChange?: (dragging: boolean) => void;
+  /** The lines are an English story (texts say "English", not "Burmese"). */
+  english?: boolean;
 }
 
 /**
@@ -72,6 +74,7 @@ export default function DubVoiceSection({
   voiceVolume,
   onMake,
   pending,
+  english,
   cut,
   duration,
   onCut,
@@ -82,6 +85,7 @@ export default function DubVoiceSection({
   onVolume,
   onDraggingChange,
 }: DubVoiceSectionProps) {
+  const lang = english ? "English" : "Burmese";
   const [chosen, setChosen] = useState(voice?.name ?? DEFAULT_VOICE);
   const [trying, setTrying] = useState<string | null>(null);
   // After the voice is applied, the picker is hidden unless "Change voice".
@@ -132,11 +136,11 @@ export default function DubVoiceSection({
       return;
     }
     Alert.alert(
-      "Apply the Burmese voice?",
+      `Apply the ${lang} voice?`,
       (chosen === AUTO_VOICE
-        ? "Each Burmese line is spoken by a man, woman or child voice " +
+        ? `Each ${lang} line is spoken by a man, woman or child voice ` +
           `(${SPEAKER_VOICES.man}, ${SPEAKER_VOICES.woman}, ${SPEAKER_VOICES.child}) and added to the video. `
-        : `Every Burmese line is spoken by “${chosen}” and added to the video. `) +
+        : `Every ${lang} line is spoken by “${chosen}” and added to the video. `) +
         "The text of the lines is sent to Google Gemini." +
         (voice ? " The current voice is replaced." : ""),
       [
@@ -225,7 +229,7 @@ export default function DubVoiceSection({
               <Text style={styles.makeText}>
                 {typedFirst
                   ? `🗣 Apply changes (${typedCount} ${typedCount === 1 ? "line" : "lines"})`
-                  : "🗣 Apply Burmese voice"}
+                  : `🗣 Apply ${lang} voice`}
               </Text>
             </Pressable>
           </View>
@@ -247,7 +251,7 @@ export default function DubVoiceSection({
       ) : (
         <View style={styles.appliedRow}>
           <Text style={styles.appliedText}>
-            ✓ Burmese voice applied · {voice!.name} · {voice!.lineCount} lines
+            ✓ {lang} voice applied · {voice!.name} · {voice!.lineCount} lines
           </Text>
           <Pressable onPress={() => setChanging(true)} hitSlop={8}>
             <Text style={styles.link}>Change voice</Text>
@@ -315,7 +319,7 @@ export default function DubVoiceSection({
             onDraggingChange={onDraggingChange}
           />
           <VolumeSlider
-            label="🗣 Burmese voice"
+            label={`🗣 ${lang} voice`}
             value={voiceVolume}
             onChange={(v, final) => onVolume("voice", v, final)}
             onDraggingChange={onDraggingChange}
