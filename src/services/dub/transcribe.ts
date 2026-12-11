@@ -12,6 +12,7 @@ import {
   recapPrompt,
   SCHEMA_STYLES,
   type RecapOptions,
+  type StoryLanguage,
   type SchemaStyle,
 } from "@/services/dub/gemini";
 import type { DubTrack } from "@/types/edit";
@@ -136,6 +137,7 @@ export function transcribeToBurmese(
               recap
                 ? {
                     prompt: recapPrompt(recap, duration),
+                    language: recap.language,
                     mimeType: "video/mp4",
                   }
                 : undefined,
@@ -144,10 +146,14 @@ export function transcribeToBurmese(
               result,
               duration,
               (i) => `line-${Date.now()}-${i}`,
+              recap ? (recap.language ?? "burmese") : undefined,
             );
             return {
               sourceLanguage: language,
               mode: recap ? ("recap" as const) : ("dialogue" as const),
+              ...(recap?.language === "english"
+                ? { storyLanguage: "english" as const }
+                : {}),
               segments,
               ...(recap && skip.length > 0 ? { skip } : {}),
               model,
@@ -189,7 +195,7 @@ async function callGemini(
   audioBase64: string,
   signal: AbortSignal,
   onSent: () => void,
-  recap?: { prompt: string; mimeType: string },
+  recap?: { prompt: string; mimeType: string; language?: StoryLanguage },
 ): Promise<unknown> {
   let response: Response;
   try {
@@ -201,7 +207,9 @@ async function callGemini(
           audioBase64,
           recap?.mimeType ?? "audio/m4a",
           style,
-          recap ? { prompt: recap.prompt } : undefined,
+          recap
+            ? { prompt: recap.prompt, language: recap.language }
+            : undefined,
         ),
       ),
       signal,

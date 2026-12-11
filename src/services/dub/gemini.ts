@@ -135,93 +135,128 @@ export interface RecapOptions {
   length: "short" | "detailed";
   /** Extra wishes for the tone, e.g. "funny", "dramatic suspense". */
   tone?: string;
+  /** Language of the story, voice and subtitles (missing = Burmese). */
+  language?: StoryLanguage;
 }
 
-const RECAP_SCHEMA = {
-  type: "object",
-  properties: {
-    language: {
-      type: "string",
-      description: "Language spoken in the video, in English (e.g. Chinese).",
-    },
-    segments: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          start: {
-            type: "number",
-            description:
-              "Start (seconds) of the scene this narration line talks about.",
+/** The language a suggested story is told in. */
+export type StoryLanguage = "burmese" | "english";
+
+/** The JSON shape of a recap; the narration is under `burmese` or `english`. */
+export function recapSchema(language: StoryLanguage = "burmese") {
+  const key = language;
+  const other: StoryLanguage = language === "english" ? "burmese" : "english";
+  return {
+    type: "object",
+    properties: {
+      language: {
+        type: "string",
+        description: "Language spoken in the video, in English (e.g. Chinese).",
+      },
+      segments: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            start: {
+              type: "number",
+              description:
+                "Start (seconds) of the scene this narration line talks about.",
+            },
+            end: {
+              type: "number",
+              description: "End (seconds) of that scene.",
+            },
+            scene: {
+              type: "string",
+              description: "In English, a few words: what is on screen then.",
+            },
+            [key]: {
+              type: "string",
+              description:
+                language === "english"
+                  ? "The narration line in natural spoken English."
+                  : "The narration line in natural spoken Burmese (Myanmar Unicode).",
+            },
+            [other]: {
+              type: "string",
+              description:
+                other === "english"
+                  ? "The same narration line translated into natural English (a second subtitle)."
+                  : "The same narration line translated into natural spoken Burmese (Myanmar Unicode; a second subtitle).",
+            },
+            freeze: {
+              type: "number",
+              description:
+                "0 for a normal line. For a commentary moment: how many seconds (3-6) the video freezes while this line is said; start = the exact moment.",
+            },
           },
-          end: {
-            type: "number",
-            description: "End (seconds) of that scene.",
-          },
-          scene: {
-            type: "string",
-            description: "In English, a few words: what is on screen then.",
-          },
-          burmese: {
-            type: "string",
-            description:
-              "The narration line in natural spoken Burmese (Myanmar Unicode).",
-          },
-          freeze: {
-            type: "number",
-            description:
-              "0 for a normal line. For a commentary moment: how many seconds (3-6) the video freezes while this line is said; start = the exact moment.",
-          },
+          required: ["start", "end", "scene", key, other],
         },
-        required: ["start", "end", "scene", "burmese"],
+      },
+      skip: {
+        type: "array",
+        description:
+          "Stretches where the picture shows ONLY a logo, channel name, title card, advert or end screen. Empty if there are none.",
+        items: {
+          type: "object",
+          properties: {
+            start: { type: "number", description: "Start in seconds." },
+            end: { type: "number", description: "End in seconds." },
+          },
+          required: ["start", "end"],
+        },
       },
     },
-    skip: {
-      type: "array",
-      description:
-        "Stretches where the picture shows ONLY a logo, channel name, title card, advert or end screen. Empty if there are none.",
-      items: {
-        type: "object",
-        properties: {
-          start: { type: "number", description: "Start in seconds." },
-          end: { type: "number", description: "End in seconds." },
-        },
-        required: ["start", "end"],
-      },
-    },
-  },
-  required: ["language", "segments", "skip"],
-};
+    required: ["language", "segments", "skip"],
+  };
+}
 
 /**
  * The words for a recap narration: Gemini watches AND listens to the video
- * and writes a story-style Burmese narration, timed to the scenes.
+ * and writes a story-style narration (Burmese, or English if chosen), timed
+ * to the scenes.
  */
 export function recapPrompt(options: RecapOptions, duration: number): string {
   const minutes = Math.max(0.2, duration / 60);
-  // Burmese is spoken at about 12-13 letters a second. Detailed: the
-  // narrator talks almost all the time (~90%), like recap channels; short:
-  // a calmer summary with pauses.
+  const en = options.language === "english";
+  // Burmese is spoken at about 12-13 letters a second, English at about 15.
+  // Detailed: the narrator talks almost all the time (~90%), like recap
+  // channels; short: a calmer summary with pauses.
   const lines =
     options.length === "short"
       ? Math.max(3, Math.round(minutes * 10))
       : Math.max(5, Math.round(minutes * 18));
+  const key = en ? "english" : "burmese";
+  const other = en ? "burmese" : "english";
   return [
-    "You are the narrator of a popular Burmese movie-recap channel.",
+    en
+      ? "You are the narrator of a popular English movie-recap channel."
+      : "You are the narrator of a popular Burmese movie-recap channel.",
     "Watch AND listen to this whole video and write a recap narration in natural,",
-    "everyday spoken Burmese (Myanmar Unicode, never Zawgyi), told like a story in",
+    en
+      ? "everyday spoken English, told like a story in"
+      : "everyday spoken Burmese (Myanmar Unicode, never Zawgyi), told like a story in",
     "the third person: who the characters are, what happens, why it matters, with",
     "short explanations and a little commentary that keep viewers curious.",
-    "Do NOT translate the dialogue line by line; tell the story in your own words.",
+    en
+      ? "Do NOT repeat or translate the dialogue line by line, even if the video is in English; tell the story in your own words."
+      : "Do NOT translate the dialogue line by line; tell the story in your own words.",
     "Each narration line belongs to the scene it talks about: give the start and end",
     "time (seconds) of that scene, so the narration matches what is on screen.",
     `Write about ${lines} lines in time order, from the beginning to the end of the video,`,
     "without overlapping times and without gaps: each line's time runs until the next",
     "line starts, so the narration covers the whole video.",
     options.length === "short"
-      ? "Keep a calm pace: each line fills about two thirds of its time (Burmese is spoken at about 12 letters a second)."
-      : "Talk almost continuously like a recap narrator: each line fills nearly all of its time (Burmese is spoken at about 12 letters a second, so a 4-second scene gets about 45 letters).",
-    "Never more than about 55 Myanmar letters in one line; split longer thoughts into more lines.",
+      ? en
+        ? "Keep a calm pace: each line fills about two thirds of its time (English is spoken at about 15 letters a second)."
+        : "Keep a calm pace: each line fills about two thirds of its time (Burmese is spoken at about 12 letters a second)."
+      : en
+        ? "Talk almost continuously like a recap narrator: each line fills nearly all of its time (English is spoken at about 15 letters a second, so a 4-second scene gets about 55 letters)."
+        : "Talk almost continuously like a recap narrator: each line fills nearly all of its time (Burmese is spoken at about 12 letters a second, so a 4-second scene gets about 45 letters).",
+    en
+      ? "Never more than about 80 letters in one line; split longer thoughts into more lines."
+      : "Never more than about 55 Myanmar letters in one line; split longer thoughts into more lines.",
     "End with one closing line (e.g. what happens next or a question to the viewer).",
     `Also add about ${Math.max(1, Math.round(minutes * 1.5))} COMMENTARY moments at the most important`,
     "points (a reveal, a key look or object): the video freezes there while the narrator",
@@ -242,8 +277,11 @@ export function recapPrompt(options: RecapOptions, duration: number): string {
       ? `Tone wished by the creator: ${options.tone.trim()}.`
       : "",
     "For each line also give, in English, a few words about what is on screen.",
+    en
+      ? 'Also give each line translated into natural, everyday spoken Burmese (Myanmar Unicode, never Zawgyi) in "burmese", for a second subtitle; it is not spoken.'
+      : 'Also give each line translated into natural English in "english", for a second subtitle; it is not spoken.',
     "Answer only with JSON in this shape:",
-    '{"language": "Chinese", "segments": [{"start": 0.0, "end": 4.0, "scene": "...", "burmese": "..."}], "skip": []}',
+    `{"language": "Chinese", "segments": [{"start": 0.0, "end": 4.0, "scene": "...", "${key}": "...", "${other}": "..."}], "skip": []}`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -279,9 +317,9 @@ export function buildTranscribeRequest(
   mimeType: string,
   style: SchemaStyle,
   /** Recap narration instead of translating the dialogue. */
-  recap?: { prompt: string },
+  recap?: { prompt: string; language?: StoryLanguage },
 ): Record<string, unknown> {
-  const schema = recap ? RECAP_SCHEMA : RESULT_SCHEMA;
+  const schema = recap ? recapSchema(recap.language) : RESULT_SCHEMA;
   const prompt = recap ? recap.prompt : TRANSCRIBE_PROMPT;
   const generationConfig: Record<string, unknown> = {
     temperature: recap ? 0.6 : 0.2,
@@ -472,6 +510,8 @@ export function parseTranscribeResponse(
   response: unknown,
   duration: number,
   makeId: (index: number) => string = (i) => `line-${i + 1}`,
+  /** A story: which language is spoken (the other one is the 2nd subtitle). */
+  storyLanguage?: StoryLanguage,
 ): {
   language: string;
   segments: DubSegment[];
@@ -528,6 +568,11 @@ export function parseTranscribeResponse(
   const cleaned = raw
     .map((item) => {
       const s = item as Record<string, unknown>;
+      const say = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+      const [main, other] =
+        storyLanguage === "english"
+          ? [say(s.english) || say(s.burmese), say(s.burmese)]
+          : [say(s.burmese) || say(s.english), say(s.english)];
       return {
         start: parseTime(s.start),
         end: parseTime(s.end),
@@ -538,7 +583,10 @@ export function parseTranscribeResponse(
             : typeof s.scene === "string"
               ? s.scene.trim()
               : "",
-        burmese: typeof s.burmese === "string" ? s.burmese.trim() : "",
+        // The line to show and speak (an English story has it in "english").
+        burmese: main,
+        // The same line in the other language (a story's 2nd subtitle).
+        second: storyLanguage && other && other !== main ? other : "",
         speaker: parseSpeaker(s.speaker),
         freeze:
           typeof s.freeze === "number" && s.freeze > 0
@@ -584,6 +632,7 @@ export function parseTranscribeResponse(
         end: round(start + 0.04),
         original: s.original,
         text: s.burmese,
+        ...(s.second ? { second: s.second } : {}),
         freeze: round(s.freeze),
       });
       return;
@@ -595,6 +644,7 @@ export function parseTranscribeResponse(
       end: round(end),
       original: s.original,
       text: s.burmese,
+      ...(s.second ? { second: s.second } : {}),
       ...(s.speaker ? { speaker: s.speaker } : {}),
     });
   });

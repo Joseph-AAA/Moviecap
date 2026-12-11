@@ -346,3 +346,115 @@ describe("one person keeps one voice", () => {
     );
   });
 });
+
+describe("story in English", () => {
+  it("asks for an English narration, with Burmese only as the 2nd subtitle", () => {
+    const prompt = recapPrompt({ length: "detailed", language: "english" }, 60);
+    assert.match(prompt, /English movie-recap channel/);
+    assert.match(prompt, /spoken English/);
+    assert.match(prompt, /"english": "\.\.\.", "burmese": "\.\.\."/);
+    assert.match(prompt, /Burmese .*second subtitle; it is not spoken/);
+    assert.doesNotMatch(prompt, /Burmese movie-recap channel/);
+  });
+
+  it("keeps the Burmese story as before when no language is chosen", () => {
+    const prompt = recapPrompt({ length: "detailed" }, 60);
+    assert.match(prompt, /Burmese movie-recap channel/);
+    assert.match(prompt, /"burmese": "\.\.\."/);
+  });
+
+  it("asks for the narration under the chosen language's name", () => {
+    const body = buildTranscribeRequest(
+      "x",
+      "video/mp4",
+      "responseJsonSchema",
+      {
+        prompt: "p",
+        language: "english",
+      },
+    ) as {
+      generationConfig: {
+        responseJsonSchema: {
+          properties: {
+            segments: {
+              items: { properties: object; required: string[] };
+            };
+          };
+        };
+      };
+    };
+    const items =
+      body.generationConfig.responseJsonSchema.properties.segments.items;
+    assert.ok("english" in items.properties);
+    // Both languages: the other one is the 2nd subtitle.
+    assert.ok("burmese" in items.properties);
+    assert.ok(items.required.includes("english"));
+    assert.ok(items.required.includes("burmese"));
+  });
+
+  it("reads English lines from the answer", () => {
+    const { segments } = parseTranscribeResponse(
+      answer({
+        language: "Chinese",
+        segments: [
+          { start: 0, end: 4, scene: "a man runs", english: "He runs." },
+        ],
+        skip: [],
+      }),
+      10,
+    );
+    assert.deepEqual(
+      segments.map((s) => [s.start, s.text]),
+      [[0, "He runs."]],
+    );
+  });
+});
+
+describe("2nd subtitle (the story in the other language)", () => {
+  const both = answer({
+    language: "Chinese",
+    segments: [
+      {
+        start: 0,
+        end: 4,
+        scene: "s",
+        burmese: "သူပြေးတယ်။",
+        english: "He runs.",
+      },
+    ],
+    skip: [],
+  });
+
+  it("a Burmese story: speaks Burmese, English is the 2nd subtitle", () => {
+    const { segments } = parseTranscribeResponse(
+      both,
+      10,
+      undefined,
+      "burmese",
+    );
+    assert.equal(segments[0].text, "သူပြေးတယ်။");
+    assert.equal(segments[0].second, "He runs.");
+  });
+
+  it("an English story: speaks English, Burmese is the 2nd subtitle", () => {
+    const { segments } = parseTranscribeResponse(
+      both,
+      10,
+      undefined,
+      "english",
+    );
+    assert.equal(segments[0].text, "He runs.");
+    assert.equal(segments[0].second, "သူပြေးတယ်။");
+  });
+
+  it("translated dialogue gets no 2nd subtitle", () => {
+    const { segments } = parseTranscribeResponse(both, 10);
+    assert.equal(segments[0].text, "သူပြေးတယ်။");
+    assert.equal(segments[0].second, undefined);
+  });
+
+  it("a Burmese story asks for English too", () => {
+    const prompt = recapPrompt({ length: "detailed" }, 60);
+    assert.match(prompt, /"burmese": "\.\.\.", "english": "\.\.\."/);
+  });
+});

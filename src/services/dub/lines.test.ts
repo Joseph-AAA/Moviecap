@@ -19,6 +19,8 @@ import {
   removeSegment,
   restoreLine,
   subtitlesAsText,
+  swapLanguages,
+  hasBothLanguages,
   updateSegment,
   voiceChanges,
 } from "./lines.ts";
@@ -370,5 +372,62 @@ describe("strangeLetters", () => {
 
   it("lists each strange letter once, and finds Chinese and Thai too", () => {
     assert.deepEqual(strangeLetters("ကား车车 ไป"), ["车", "ไ", "ป"]);
+  });
+});
+
+describe("editing the 2nd subtitle", () => {
+  const withSecond = [{ ...seg("a", 1, 3, "က"), second: "Car" }];
+
+  it("changes it and trims spaces", () => {
+    const [a] = updateSegment(withSecond, "a", { second: "  Bus " }, 40);
+    assert.equal(a.second, "Bus");
+    assert.equal(a.text, "က");
+  });
+
+  it("keeps it when only the words are edited", () => {
+    const [a] = updateSegment(withSecond, "a", { text: "ကား" }, 40);
+    assert.equal(a.second, "Car");
+  });
+
+  it("an emptied 2nd subtitle is removed", () => {
+    const [a] = updateSegment(withSecond, "a", { second: "  " }, 40);
+    assert.equal(a.second, undefined);
+  });
+});
+
+describe("speak the story in its other language", () => {
+  const story = {
+    sourceLanguage: "Chinese",
+    mode: "recap" as const,
+    storyLanguage: "english" as const,
+    model: "m",
+    generatedAt: "x",
+    segments: [
+      { ...seg("a", 1, 3, "He runs."), second: "သူပြေးတယ်။" },
+      { ...seg("b", 4, 6, "typed by me"), typed: true },
+    ],
+  };
+
+  it("the 2nd language becomes the spoken one (and back)", () => {
+    const burmese = swapLanguages(story);
+    assert.equal(burmese.storyLanguage, undefined);
+    assert.equal(burmese.segments[0].text, "သူပြေးတယ်။");
+    assert.equal(burmese.segments[0].second, "He runs.");
+    const english = swapLanguages(burmese);
+    assert.equal(english.storyLanguage, "english");
+    assert.deepEqual(english.segments, story.segments);
+  });
+
+  it("a line without a 2nd language stays as it is", () => {
+    assert.deepEqual(swapLanguages(story).segments[1], story.segments[1]);
+  });
+
+  it("knows when a story has both languages", () => {
+    assert.equal(hasBothLanguages(story), true);
+    assert.equal(
+      hasBothLanguages({ ...story, segments: [story.segments[1]] }),
+      false,
+    );
+    assert.equal(hasBothLanguages(null), false);
   });
 });

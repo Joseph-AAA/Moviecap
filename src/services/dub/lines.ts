@@ -3,7 +3,7 @@
  * Pure (no React Native imports) so it runs in `npm test`.
  */
 
-import type { DubSegment, DubVoiceLine } from "../../types/edit.ts";
+import type { DubSegment, DubTrack, DubVoiceLine } from "../../types/edit.ts";
 import {
   endHoldSeconds,
   MAX_VOICE_SPEEDUP,
@@ -20,13 +20,28 @@ const round = (value: number) => Math.round(value * 100) / 100;
  * Change one line's text and/or times. Times stay inside the video and the
  * line stays at least MIN_LINE_SECONDS long; lines are kept in time order.
  */
+/** The 2nd subtitle after an edit (emptied = removed). */
+function secondOf(
+  s: DubSegment,
+  patch: { second?: string },
+): { second?: string } {
+  if (patch.second === undefined) return { second: s.second };
+  return { second: patch.second.trim() || undefined };
+}
+
 export function updateSegment(
   segments: DubSegment[],
   id: string,
   patch: Partial<
     Pick<
       DubSegment,
-      "text" | "start" | "end" | "speaker" | "speakerFixed" | "freeze"
+      | "text"
+      | "second"
+      | "start"
+      | "end"
+      | "speaker"
+      | "speakerFixed"
+      | "freeze"
     >
   >,
   duration: number,
@@ -42,6 +57,7 @@ export function updateSegment(
         return {
           ...s,
           text: patch.text !== undefined ? patch.text.trim() : s.text,
+          ...secondOf(s, patch),
           start,
           end: round(start + 0.04),
           freeze: round(
@@ -62,6 +78,7 @@ export function updateSegment(
       return {
         ...s,
         text: patch.text !== undefined ? patch.text.trim() : s.text,
+        ...secondOf(s, patch),
         speaker: patch.speaker ?? s.speaker,
         speakerFixed: patch.speakerFixed ?? s.speakerFixed,
         start: round(Math.max(0, start)),
@@ -367,4 +384,25 @@ export function subtitlesAsText(
     .map((s) => s.text.replace(/\s+/g, " ").trim())
     .filter((t) => t.length > 0)
     .join("\n");
+}
+
+/**
+ * 🗣 Speak the story in its other language: each line's 2nd subtitle
+ * becomes the spoken text (on top) and the old text the 2nd subtitle. Lines
+ * without a 2nd language (typed ones) stay as they are. Nothing is sent to
+ * Gemini here; the voice is made again afterwards.
+ */
+export function swapLanguages(dub: DubTrack): DubTrack {
+  return {
+    ...dub,
+    storyLanguage: dub.storyLanguage === "english" ? undefined : "english",
+    segments: dub.segments.map((s) =>
+      s.second ? { ...s, text: s.second, second: s.text } : s,
+    ),
+  };
+}
+
+/** The story has its lines in both languages (it can switch voice). */
+export function hasBothLanguages(dub: DubTrack | null | undefined): boolean {
+  return dub?.segments.some((s) => Boolean(s.second)) ?? false;
 }

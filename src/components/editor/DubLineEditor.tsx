@@ -22,6 +22,8 @@ const SPEAKERS: Speaker[] = ["man", "woman", "child"];
 
 type SavePatch = {
   text: string;
+  /** The 2nd subtitle (a story's other language; never spoken). */
+  second?: string;
   start: number;
   end: number;
   /** Commentary lines: freeze length (seconds). */
@@ -91,6 +93,7 @@ function EditorBody({
   onDelete: () => void;
 }) {
   const [text, setText] = useState(line.text);
+  const [second, setSecond] = useState(line.second ?? "");
   const [start, setStart] = useState(line.start);
   const [end, setEnd] = useState(line.end);
   // The line's current voice is selected (none if it is another voice, e.g. Kore).
@@ -112,7 +115,7 @@ function EditorBody({
   return (
     <ScrollableBackdrop style={styles.backdrop} onClose={onClose}>
       <Pressable style={styles.sheet} onPress={() => {}}>
-        <Text style={styles.title}>Edit Burmese line</Text>
+        <Text style={styles.title}>Edit line</Text>
         {/* Voice for this line: the current one is selected. */}
         <View style={styles.speakerRow}>
           {SPEAKERS.map((sp) => {
@@ -147,9 +150,23 @@ function EditorBody({
           onChangeText={setText}
           multiline
           style={styles.input}
-          placeholder="Burmese text"
+          placeholder="Text (spoken)"
           placeholderTextColor={C.secondaryText}
         />
+        {line.second !== undefined && (
+          <>
+            <Text style={styles.hint}>2nd subtitle (not spoken)</Text>
+            <TextInput
+              value={second}
+              onChangeText={setSecond}
+              multiline
+              style={styles.input}
+              placeholder="2nd subtitle"
+              placeholderTextColor={C.secondaryText}
+              accessibilityLabel="2nd subtitle"
+            />
+          </>
+        )}
 
         {isComment && (
           <View style={styles.timeRow}>
@@ -233,6 +250,7 @@ function EditorBody({
               onPress={() =>
                 onSave({
                   text,
+                  ...(line.second !== undefined ? { second } : {}),
                   start,
                   end,
                   ...(isComment ? { freeze } : {}),

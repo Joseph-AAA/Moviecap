@@ -630,6 +630,8 @@ export interface FinalArgsInput {
   }[];
   /** Bottom edge of the subtitles as a fraction of the height (default 0.95). */
   subtitleBottomY?: number;
+  /** The subtitles' zoom (corner handle; missing = 1). */
+  subtitleZoom?: number;
   /**
    * Parts played slower (times relative to the range start) so long Burmese
    * lines fit; the output gets longer. Applied after the blur, before the
@@ -1023,8 +1025,9 @@ export function buildFinalArgs(input: FinalArgsInput): string[] {
       videoLabel = label;
     }
     if (hasSubtitles) {
-      // Overlaid at the chosen height, centred, 94% of the width, during their line.
-      const subWidth = even(source.width * 0.94);
+      // Overlaid at the chosen height, centred, 94% of the width (times the
+      // corner handle's zoom), during their line.
+      const subWidth = even(source.width * 0.94 * (input.subtitleZoom ?? 1));
       const subtitleY = clampSubtitleY(
         input.subtitleBottomY ?? DEFAULT_SUBTITLE_Y,
       );

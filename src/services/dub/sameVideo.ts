@@ -37,7 +37,9 @@ export function pickSameVideo(
       Math.abs(c.duration - target.duration) <= DURATION_TOLERANCE &&
       !!c.config?.dub &&
       c.config.dub.segments.length > 0 &&
-      (c.config.dub.mode ?? "dialogue") === mode,
+      (c.config.dub.mode ?? "dialogue") === mode &&
+      // Only Burmese lines are used again (an English story never is).
+      !c.config.dub.storyLanguage,
   );
   matches.sort((a, b) =>
     (b.config.updatedAt ?? "").localeCompare(a.config.updatedAt ?? ""),

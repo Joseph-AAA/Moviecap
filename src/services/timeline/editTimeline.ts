@@ -264,11 +264,16 @@ export function hasEditEffects(config: EditConfig): boolean {
   );
 }
 
-/** Burmese subtitles will be written into the exported video. */
+/**
+ * Subtitles will be written into the exported video: the spoken language's
+ * (switch on unless turned off) or the 2nd language's (switched on).
+ */
 export function hasBurnInSubtitles(config: EditConfig): boolean {
+  const dub = activeDub(config);
+  if (!dub?.segments.length) return false;
   return (
-    Boolean(activeDub(config)?.segments.length) &&
-    config.subtitles.burnIn !== false
+    config.subtitles.burnIn !== false ||
+    (config.subtitles.both === true && dub.segments.some((s) => s.second))
   );
 }
 

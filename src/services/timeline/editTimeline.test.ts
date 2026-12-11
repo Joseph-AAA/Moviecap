@@ -462,3 +462,40 @@ describe("AI Dub switch", () => {
     assert.equal(off.dub, dub, "kept for switching back on");
   });
 });
+
+describe("two subtitle switches (spoken language, 2nd language)", () => {
+  const dub = {
+    sourceLanguage: "Chinese",
+    model: "m",
+    generatedAt: "x",
+    segments: [
+      { id: "a", start: 1, end: 2, original: "", text: "Run.", second: "ပြေး" },
+    ],
+  };
+  const withSubs = (burnIn: boolean, both?: boolean): EditConfig => {
+    const c = config(10);
+    return { ...c, dub, subtitles: { ...c.subtitles, burnIn, both } };
+  };
+
+  it("either switch on: subtitles go into the export", () => {
+    assert.equal(hasBurnInSubtitles(withSubs(true)), true);
+    assert.equal(hasBurnInSubtitles(withSubs(false, true)), true);
+    assert.equal(hasBurnInSubtitles(withSubs(true, true)), true);
+  });
+
+  it("both off: no subtitles", () => {
+    assert.equal(hasBurnInSubtitles(withSubs(false, false)), false);
+  });
+
+  it("2nd switch on but no 2nd language: nothing to show", () => {
+    const c = withSubs(false, true);
+    const noSecond = {
+      ...c,
+      dub: {
+        ...dub,
+        segments: [{ id: "a", start: 1, end: 2, original: "", text: "Run." }],
+      },
+    };
+    assert.equal(hasBurnInSubtitles(noSecond), false);
+  });
+});
