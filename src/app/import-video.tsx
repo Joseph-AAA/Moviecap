@@ -1,5 +1,5 @@
 import * as ImagePicker from "expo-image-picker";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 
@@ -9,6 +9,8 @@ import { createVideoProject } from "@/services/project-storage";
 
 export default function ImportVideoScreen() {
   const router = useRouter();
+  // open=dub (from Home's "AI Video Dubbing"): the editor opens at AI Dub.
+  const { open } = useLocalSearchParams<{ open?: string }>();
 
   const [video, setVideo] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -68,7 +70,10 @@ export default function ImportVideoScreen() {
             onPress: () =>
               router.replace({
                 pathname: "/editor/[id]",
-                params: { id: project.id },
+                params:
+                  open === "dub"
+                    ? { id: project.id, open: "dub" }
+                    : { id: project.id },
               }),
           },
         ],

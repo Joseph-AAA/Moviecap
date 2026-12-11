@@ -222,10 +222,18 @@ import {
   pickLayerVideo,
 } from "@/services/layerFiles";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+} from "react";
 import {
   ActivityIndicator,
   Alert,
+  Dimensions,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -242,7 +250,8 @@ const formatClock = (t: number) => {
 };
 
 export default function EditorScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  // open=dub: opened from Home's "AI Video Dubbing": show the AI Dub section.
+  const { id, open } = useLocalSearchParams<{ id: string; open?: string }>();
   const router = useRouter();
 
   const [project, setProject] = useState<VideoProject | null>(null);
@@ -314,6 +323,42 @@ export default function EditorScreen() {
   // Stop vertical scrolling while a trim handle or the playhead is dragged.
   // (Only the scroll views redraw, not the page: see LockableScrollView.)
   const scrollLockRef = useRef<ScrollLock>(new Set());
+
+  // Scroll once to the AI Dub section (opened from "AI Video Dubbing").
+  // Portrait: the whole page scrolls (tools sit below the video);
+  // landscape: only the tools column does.
+  const pageScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const toolsScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const toolsYRef = useRef(0);
+  const dubYRef = useRef<number | null>(null);
+  const scrolledToDubRef = useRef(open !== "dub");
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollToDubSoon = () => {
+    if (scrolledToDubRef.current) return;
+    // Wait until the page stops changing size (panels fill in as they load).
+    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = setTimeout(() => {
+      const dubY = dubYRef.current;
+      if (dubY === null || scrolledToDubRef.current) return;
+      scrolledToDubRef.current = true;
+      const landscape =
+        Dimensions.get("window").width > Dimensions.get("window").height;
+      if (landscape) {
+        toolsScrollRef.current?.scrollTo({ y: dubY, animated: true });
+      } else {
+        pageScrollRef.current?.scrollTo({
+          y: toolsYRef.current + dubY,
+          animated: true,
+        });
+      }
+    }, 700);
+  };
+  useEffect(
+    () => () => {
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    },
+    [],
+  );
   const handleDraggingChange = useCallback((isDragging: boolean) => {
     scrollLockRef.current.forEach((setLocked) => setLocked(isDragging));
   }, []);
@@ -2029,6 +2074,7 @@ export default function EditorScreen() {
         // reloads the video or loses the trim: portrait = the outer page
         // scrolls; landscape = video (left) and tools (right) scroll apart.
         <LockableScrollView
+          ref={pageScrollRef}
           lock={scrollLockRef}
           style={styles.scroll}
           contentContainerStyle={isLandscape ? styles.fill : undefined}
@@ -2283,6 +2329,11 @@ export default function EditorScreen() {
             />
 
             <ScrollView
+              ref={toolsScrollRef}
+              onLayout={(e) => {
+                toolsYRef.current = e.nativeEvent.layout.y;
+                scrollToDubSoon();
+              }}
               style={
                 isLandscape
                   ? [styles.fixedColumn, { width: toolsWidth }]
@@ -2437,6 +2488,13 @@ export default function EditorScreen() {
                 onJoinToEnd={handleJoinToEnd}
               />
 
+              <View
+                style={styles.dubMark}
+                onLayout={(e) => {
+                  dubYRef.current = e.nativeEvent.layout.y;
+                  scrollToDubSoon();
+                }}
+              />
               <DubPanel
                 dub={dub}
                 enabled={dubOn}
@@ -2646,6 +2704,8 @@ const styles = StyleSheet.create({
     padding: 16,
     gap: 16,
   },
+  // Empty marker just above the AI Dub section; cancels its own gap.
+  dubMark: { marginTop: -16 },
   info: {
     gap: 6,
   },

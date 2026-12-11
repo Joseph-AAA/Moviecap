@@ -4,7 +4,11 @@
  */
 
 import type { DubSegment, DubVoiceLine } from "../../types/edit.ts";
-import { endHoldSeconds, MAX_VOICE_SPEEDUP, MIN_VIDEO_SPEED } from "../timeline/stretch.ts";
+import {
+  endHoldSeconds,
+  MAX_VOICE_SPEEDUP,
+  MIN_VIDEO_SPEED,
+} from "../timeline/stretch.ts";
 import { voiceForLine } from "./geminiTts.ts";
 
 /** Shortest line allowed (seconds). */
@@ -112,7 +116,9 @@ const MYANMAR = /[က-႟ꩠ-ꩿ]/;
 export function speakSeconds(text: string): number {
   const t = text.trim().replace(/\s+/g, " ");
   if (!t) return 0;
-  const rate = MYANMAR.test(t) ? CHARS_PER_SECOND.burmese : CHARS_PER_SECOND.other;
+  const rate = MYANMAR.test(t)
+    ? CHARS_PER_SECOND.burmese
+    : CHARS_PER_SECOND.other;
   return Math.round((t.length / rate + 0.3) * 10) / 10;
 }
 
@@ -124,6 +130,27 @@ export function soundsRepeated(text: string, seconds: number): boolean {
   const expected = speakSeconds(text);
   if (expected <= 0) return false;
   return seconds > Math.max(expected * 1.5, expected + 2);
+}
+
+/**
+ * Letters that belong in a line: Burmese, English/numbers/punctuation,
+ * invisible joiners, typographic quotes/dashes and emoji.
+ */
+const ALLOWED_LETTER = /[ -~ က-႟ꧠ-꧿ꩠ-ꩿ​-‍‐-‧‰-›☀-➿️\s]/;
+
+/**
+ * Letters from another script that slipped into a Burmese line (Gemini
+ * sometimes mixes in an Arabic or Chinese letter, e.g. "ခြေထرفကောင်"),
+ * each listed once. Empty when the line is clean.
+ */
+export function strangeLetters(text: string): string[] {
+  const found = new Set<string>();
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code >= 0x1f000 && code <= 0x1faff) continue; // emoji
+    if (!ALLOWED_LETTER.test(ch)) found.add(ch);
+  }
+  return [...found];
 }
 
 /** Length chosen by "Auto" for a typed line: its voice plus a little. */
@@ -199,13 +226,24 @@ export function addTypedLine(
     if (s.freeze) return s;
     if (s.start < start && s.end > start)
       return { ...s, end: Math.max(round(s.start + MIN_LINE_SECONDS), start) };
-    if (s.start >= start - 0.001 && s.start < end && s.end - end >= MIN_LINE_SECONDS)
+    if (
+      s.start >= start - 0.001 &&
+      s.start < end &&
+      s.end - end >= MIN_LINE_SECONDS
+    )
       return { ...s, start: round(end) };
     return s;
   });
   return [
     ...cut,
-    { id, start: round(start), end: round(end), original: "", text: text.trim(), typed: true },
+    {
+      id,
+      start: round(start),
+      end: round(end),
+      original: "",
+      text: text.trim(),
+      typed: true,
+    },
   ].sort((a, b) => a.start - b.start);
 }
 

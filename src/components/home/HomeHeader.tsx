@@ -30,7 +30,12 @@ export default function HomeHeader() {
           <Text style={styles.settingsIcon}>⚙</Text>
         </Pressable>
 
-        <Pressable style={styles.profileButton}>
+        <Pressable
+          style={styles.profileButton}
+          onPress={() => router.push("/about")}
+          hitSlop={6}
+          accessibilityLabel="About MovieCap"
+        >
           <View style={styles.avatarHead} />
           <View style={styles.avatarBody} />
         </Pressable>
