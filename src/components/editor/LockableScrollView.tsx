@@ -1,5 +1,10 @@
-import { useEffect, useState, type RefObject } from "react";
-import { ScrollView, type ScrollViewProps } from "react-native";
+import {
+  useEffect,
+  useState,
+  type ComponentProps,
+  type RefObject,
+} from "react";
+import { ScrollView } from "react-native";
 
 /** Switch page scrolling off (true) / on (false) for every subscriber. */
 export type ScrollLock = Set<(locked: boolean) => void>;
@@ -14,7 +19,7 @@ export default function LockableScrollView({
   lock,
   scrollEnabled = true,
   ...props
-}: ScrollViewProps & { lock: RefObject<ScrollLock> }) {
+}: ComponentProps<typeof ScrollView> & { lock: RefObject<ScrollLock> }) {
   const [locked, setLocked] = useState(false);
   useEffect(() => {
     const listeners = lock.current;

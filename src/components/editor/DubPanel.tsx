@@ -18,6 +18,7 @@ import { useIsPlayingLine } from "@/components/editor/playingLine";
 import { MovieCapColors as C } from "@/constants/theme";
 import type { RecapOptions } from "@/services/dub/gemini";
 import { SPEAKER_LABELS } from "@/services/dub/geminiTts";
+import { strangeLetters } from "@/services/dub/lines";
 import type { SubtitleLook } from "@/components/editor/subtitleText";
 import type { TranscribeStage } from "@/services/dub/transcribe";
 import type { DubTrack } from "@/types/edit";
@@ -150,17 +151,23 @@ const formatTime = (seconds: number) => {
 function LineRow({
   start,
   end,
+  wrong,
   onPress,
   children,
 }: {
   start: number;
   end: number;
+  /** Has letters from another script: outlined in red. */
+  wrong?: boolean;
   onPress: () => void;
   children: ReactNode;
 }) {
   const isNow = useIsPlayingLine(start, end);
   return (
-    <Pressable onPress={onPress} style={[styles.line, isNow && styles.lineNow]}>
+    <Pressable
+      onPress={onPress}
+      style={[styles.line, isNow && styles.lineNow, wrong && styles.lineWrong]}
+    >
       {children}
     </Pressable>
   );
@@ -198,6 +205,10 @@ export default function DubPanel({
   const [keyOpen, setKeyOpen] = useState(false);
   const [showDeleted, setShowDeleted] = useState(false);
   const deleted = dub?.deleted ?? [];
+  // Lines where Gemini mixed in letters from another script.
+  const wrongLineCount = (dub?.segments ?? []).filter(
+    (s) => strangeLetters(s.text).length > 0,
+  ).length;
   const busy = stage !== null;
   const hasKey = Boolean(apiKey);
 
@@ -384,6 +395,15 @@ export default function DubPanel({
                 {dub.sourceLanguage ? `Heard: ${dub.sourceLanguage} · ` : ""}
                 {dub.segments.length} lines · tap a line to watch it
               </Text>
+              {wrongLineCount > 0 && (
+                <Text style={styles.error}>
+                  ⚠{" "}
+                  {wrongLineCount === 1
+                    ? "1 line has"
+                    : `${wrongLineCount} lines have`}{" "}
+                  wrong letters (not Burmese) · tap ✎ Edit to fix
+                </Text>
+              )}
               {dub.segments.length === 0 ? (
                 <Text style={styles.hint}>
                   No speech was found in this video. You can add your own
@@ -392,12 +412,14 @@ export default function DubPanel({
               ) : (
                 <ScrollView style={styles.list} nestedScrollEnabled>
                   {dub.segments.map((s) => {
+                    const strange = strangeLetters(s.text);
                     return (
                       <LineRow
                         key={s.id}
                         onPress={() => onSeek(s.start)}
                         start={s.start}
                         end={s.end}
+                        wrong={strange.length > 0}
                       >
                         <View style={styles.lineHeader}>
                           <Text style={styles.lineTime}>
@@ -433,6 +455,11 @@ export default function DubPanel({
                           </View>
                         </View>
                         <Text style={styles.lineText}>{s.text}</Text>
+                        {strange.length > 0 && (
+                          <Text style={styles.error}>
+                            ⚠ Wrong letters: {strange.join(" ")}
+                          </Text>
+                        )}
                         {s.original ? (
                           <Text style={styles.lineOriginal}>{s.original}</Text>
                         ) : null}
@@ -550,7 +577,8 @@ export default function DubPanel({
   );
 }
 
-function KeyModal({
+/** Enter, change or remove the Gemini key (also used on the About page). */
+export function KeyModal({
   visible,
   current,
   onClose,
@@ -741,6 +769,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   lineNow: { borderWidth: 1, borderColor: C.primaryLight },
+  lineWrong: { borderWidth: 1, borderColor: C.danger },
   styleBlock: { gap: 8 },
   styleTitle: { color: C.text, fontSize: 13, fontWeight: "600" },
   choice: {

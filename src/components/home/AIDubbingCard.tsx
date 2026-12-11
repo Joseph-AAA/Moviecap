@@ -1,10 +1,18 @@
+import { useRouter } from "expo-router";
 import { Pressable, Text, View } from "react-native";
 
 import { homeStyles as styles } from "@/styles/home.styles";
 
+/** Pick a video, then the Edit page opens at the AI Dub section. */
 export default function AIDubbingCard() {
+  const router = useRouter();
   return (
-    <Pressable style={styles.dubbingCard}>
+    <Pressable
+      style={styles.dubbingCard}
+      onPress={() =>
+        router.push({ pathname: "/import-video", params: { open: "dub" } })
+      }
+    >
       <View style={styles.dubbingIcon}>
         <Text style={styles.toolEmoji}>🎙</Text>
       </View>

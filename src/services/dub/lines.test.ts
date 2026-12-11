@@ -10,6 +10,7 @@ import {
   deleteLine,
   keepTypedLines,
   soundsRepeated,
+  strangeLetters,
   speakSeconds,
   typedLinePlan,
   typedStartAt,
@@ -311,7 +312,13 @@ describe("✏️ typed subtitles", () => {
     const touching = [seg("a", 1, 3), seg("b", 3, 6)];
     const plan = typedLinePlan(touching, 3, "hello there", 3, 20);
     assert.equal(plan.fit.kind, "pushes");
-    const out = addTypedLine(touching, plan.start, plan.end, "hello there", "t");
+    const out = addTypedLine(
+      touching,
+      plan.start,
+      plan.end,
+      "hello there",
+      "t",
+    );
     assert.deepEqual(
       out.map((s) => [s.id, s.start, s.end]),
       [
@@ -324,11 +331,14 @@ describe("✏️ typed subtitles", () => {
 
   it("typed lines are kept when the video is translated again", () => {
     const typed = { ...seg("t", 5, 6, "Mine"), typed: true };
-    const out = keepTypedLines([seg("x", 1, 2), seg("y", 8, 9)], [
-      seg("old", 1, 2),
-      typed,
-    ]);
-    assert.deepEqual(out.map((s) => s.id), ["x", "t", "y"]);
+    const out = keepTypedLines(
+      [seg("x", 1, 2), seg("y", 8, 9)],
+      [seg("old", 1, 2), typed],
+    );
+    assert.deepEqual(
+      out.map((s) => s.id),
+      ["x", "t", "y"],
+    );
   });
 });
 
@@ -343,5 +353,22 @@ describe("a voice line said twice", () => {
   });
   it("a very short line is not flagged for a small pause", () => {
     assert.equal(soundsRepeated("ဟုတ်", 2), false);
+  });
+});
+
+describe("strangeLetters", () => {
+  it("finds Arabic letters Gemini mixed into a Burmese word", () => {
+    assert.deepEqual(strangeLetters("ခြေထرفကောင်တွေ"), ["ر", "ف"]);
+  });
+
+  it("accepts clean Burmese, English, numbers, punctuation and emoji", () => {
+    assert.deepEqual(
+      strangeLetters("ပိုက်ကနေတစ်ဆင့် အောက်ဘက်ကို ၁၂ နာရီ… “OK” 3D – ဟုတ်ကဲ့! 😀👍"),
+      [],
+    );
+  });
+
+  it("lists each strange letter once, and finds Chinese and Thai too", () => {
+    assert.deepEqual(strangeLetters("ကား车车 ไป"), ["车", "ไ", "ป"]);
   });
 });
