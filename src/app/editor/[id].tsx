@@ -1810,7 +1810,13 @@ export default function EditorScreen() {
   const isLandscape = window.width > window.height;
   // Landscape: each column scrolls inside the visible page height.
   const [pageHeight, setPageHeight] = useState(0);
-  const [pageWidth, setPageWidth] = useState(0);
+  // The page width as measured, and whether the phone was turned sideways
+  // then. Right after turning it is still the old one for a moment: both
+  // columns were made for the old width (too narrow) and jumped. Until the
+  // new width is measured, the window's width is used instead.
+  const [measured, setMeasured] = useState({ width: 0, landscape: false });
+  const pageMeasured = measured.width > 0 && measured.landscape === isLandscape;
+  const pageWidth = pageMeasured ? measured.width : window.width;
   // Video side's share of the width in landscape (drag the divider; remembered).
   const [split, setSplit] = useState(DEFAULT_SPLIT);
   useEffect(() => {
@@ -2131,7 +2137,12 @@ export default function EditorScreen() {
                 : undefined
             }
             // Measured here (after turning), not from the outer page.
-            onLayout={(e) => setPageWidth(e.nativeEvent.layout.width)}
+            onLayout={(e) =>
+              setMeasured({
+                width: e.nativeEvent.layout.width,
+                landscape: isLandscape,
+              })
+            }
           >
             <LockableScrollView
               lock={scrollLockRef}
@@ -2148,6 +2159,13 @@ export default function EditorScreen() {
               {/* key resets the player for another project's video */}
               <VideoPreview
                 key={mainUri}
+                // Just turned: hidden until the new size is measured.
+                measuring={!pageMeasured}
+                pictureSize={
+                  project.width && project.height
+                    ? { width: project.width, height: project.height }
+                    : null
+                }
                 uri={showingEdited ? editedPreview.uri! : mainUri}
                 smooth={smoothPreview}
                 preparing={smoothPreparing ? editedPreview.progress : null}
