@@ -3,6 +3,8 @@ import * as ImageManipulator from "expo-image-manipulator";
 import { createVideoPlayer, type VideoPlayer } from "expo-video";
 import { Platform } from "react-native";
 
+import { looksBlank, thumbnailTimes } from "@/services/thumbnailPick";
+
 /** Never wait longer than this: a missing thumbnail must not block saving. */
 const READY_TIMEOUT_MS = 15000;
 
@@ -33,6 +35,15 @@ function waitForVideoReady(player: VideoPlayer): Promise<void> {
   });
 }
 
+/** Delete a temporary picture; a failure here never matters. */
+function removeQuietly(file: File | null) {
+  try {
+    file?.delete();
+  } catch {
+    // only a temporary copy
+  }
+}
+
 export async function createProjectThumbnail(
   videoUri: string,
   projectDirectory: Directory,
@@ -57,41 +68,46 @@ export async function createProjectThumbnail(
 
     await waitForVideoReady(player);
 
-    const thumbnails = await player.generateThumbnailsAsync([1000], {
-      maxWidth: 400,
-    });
+    // Try a few moments: if a picture comes out empty (all black), try a
+    // later one; if all are empty, keep the best (largest) one.
+    let best: File | null = null;
+    for (const time of thumbnailTimes(player.duration)) {
+      const thumbnails = await player.generateThumbnailsAsync([time], {
+        maxWidth: 400,
+      });
+      const thumbnail = thumbnails[0];
+      if (!thumbnail) continue;
 
-    const thumbnail = thumbnails[0];
+      // Convert the native thumbnail reference into a JPEG file.
+      const imageContext =
+        ImageManipulator.ImageManipulator.manipulate(thumbnail);
+      const renderedImage = await imageContext.renderAsync();
+      const savedImage = await renderedImage.saveAsync({
+        format: ImageManipulator.SaveFormat.JPEG,
+        compress: 0.85,
+      });
+      const candidate = new File(savedImage.uri);
+      console.log("Thumbnail at", time, "s:", candidate.size, "bytes");
 
-    if (!thumbnail) {
-      throw new Error("No thumbnail was generated.");
+      if (!best || candidate.size > best.size) {
+        removeQuietly(best);
+        best = candidate;
+      } else {
+        removeQuietly(candidate);
+      }
+      if (!looksBlank(best.size)) break;
     }
 
-    console.log("Thumbnail generated:", {
-      width: thumbnail.width,
-      height: thumbnail.height,
-    });
-
-    // Convert the native thumbnail reference into a JPEG file.
-    const imageContext =
-      ImageManipulator.ImageManipulator.manipulate(thumbnail);
-    const renderedImage = await imageContext.renderAsync();
-
-    const savedImage = await renderedImage.saveAsync({
-      format: ImageManipulator.SaveFormat.JPEG,
-      compress: 0.85,
-    });
+    if (!best) {
+      throw new Error("No thumbnail was generated.");
+    }
+    const temporaryFile = best;
 
     // Copy the JPEG into permanent project storage.
-    const temporaryFile = new File(savedImage.uri);
     const permanentFile = new File(projectDirectory, "thumbnail.jpg");
 
     await temporaryFile.copy(permanentFile);
-    try {
-      temporaryFile.delete();
-    } catch {
-      // only the temporary copy
-    }
+    removeQuietly(temporaryFile);
 
     if (!permanentFile.exists) {
       throw new Error("Permanent thumbnail file was not created.");
